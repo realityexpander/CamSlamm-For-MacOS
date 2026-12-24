@@ -588,7 +588,7 @@ enum BookmarkHelper {
 - [x] **Module 0 — Repository Scaffold & CI** *(AI Effort: **Low**)*
   - `project.yml` (XcodeGen), `CamSlamm.entitlements` (4 capabilities), `Info.plist` (camera/mic/speech usage + URL scheme), core v2 models, `BookmarkHelper`, Keychain wrapper, JSON store, and `.github/workflows/release.yml` (`macos-26`).
   - *Done when:* `xcodegen generate` + CI archive/type-check succeeds on `macos-26`.
-- [ ] **Module 1 — Capture & Multi-Mic Sync** *(AI Effort: **High**)*
+- [x] **Module 1 — Capture & Multi-Mic Sync** *(AI Effort: **High**)*
   - Per-camera `AVCaptureSession` manager (`32BGRA`), per-USB-mic `AVCaptureAudioDataOutput` manager, host-time-synced lock-free ring buffer + drift resampler, echo/feedback detector, `ScreenCaptureKit` + `SCContentSharingPicker` manager, image/animated GIF/video layer loaders.
 - [ ] **Module 2 — GPU Compositor & Crash-Safe Recorder** *(AI Effort: **High**)*
   - 60fps `Core Image` + `Metal` scene compositor (`CVPixelBufferPool`, `LayerAnimationState`, border/rotation/easing, camera zoom/crop/mirror, global `globalLayers` + scene `layers`, Preview Mode dual-state).

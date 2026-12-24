@@ -19,7 +19,7 @@ The Xcode project is generated dynamically from `project.yml` via **XcodeGen** a
 ## Implementation Progress
 
 - [x] **Module 0:** Repository scaffold (`project.yml`, 4-entitlement App Sandbox, `Info.plist`, v2 Swift models, `BookmarkHelper`, `KeychainStore`, `JSONStore`, unit tests, `ci.yml`, `release.yml`)
-- [ ] **Module 1:** Multi-Camera, Multi-Mic sync (`AVCaptureAudioDataOutput` + ring buffer/resampler), `ScreenCaptureKit` stream manager, Image/Video layer loaders
+- [x] **Module 1:** Multi-Camera, Multi-Mic sync (`AVCaptureAudioDataOutput` + ring buffer/resampler), Feedback Detector, `ScreenCaptureKit` stream manager, Image/Animated GIF/Video/Text layer loaders
 - [ ] **Module 2:** 60fps Core Image + Metal Scene Compositor & crash-safe fragmented `.mov` `AVAssetWriter` recorder
 - [ ] **Module 3:** Multi-Account Google OAuth (`ASWebAuthenticationSession` + PKCE custom URI scheme) & YouTube Resumable Upload Queue
 - [ ] **Module 4:** Optional On-Device Speech Transcription (`SpeechAnalyzer` / `SFSpeechRecognizer`) & BYOK AI Thumbnail Generator (`1280x720` JPEG)

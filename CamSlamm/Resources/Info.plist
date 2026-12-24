@@ -26,6 +26,8 @@
 	<string>CamSlamm uses your connected cameras to record video scenes and capture thumbnail frames.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>CamSlamm captures audio from your selected microphones to mix into recordings.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>CamSlamm captures selected displays, windows, and system audio for your recording scenes.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>CamSlamm uses on-device speech recognition to optionally draft YouTube titles, descriptions, and thumbnail prompts.</string>
 	<key>CFBundleURLTypes</key>
