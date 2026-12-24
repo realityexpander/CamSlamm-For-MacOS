@@ -28,3 +28,25 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Build downloadable CamSlamm.app preview (unsigned)
+        run: |
+          xcodebuild build \
+            -project CamSlamm.xcodeproj \
+            -scheme CamSlamm \
+            -configuration Release \
+            -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$RUNNER_TEMP/DerivedData/Build/Products/Release/CamSlamm.app" \
+            "$RUNNER_TEMP/CamSlamm-macOS-unsigned.zip"
+
+      - name: Upload CamSlamm.app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CamSlamm-macOS-unsigned
+          path: ${{ runner.temp }}/CamSlamm-macOS-unsigned.zip
+          retention-days: 14

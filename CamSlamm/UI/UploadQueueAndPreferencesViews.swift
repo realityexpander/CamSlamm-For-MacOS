@@ -1,0 +1,590 @@
+import AppKit
+import StoreKit
+import SwiftUI
+
+// MARK: - 6. Upload Queue Window
+
+public struct UploadQueueWindowView: View {
+    @Bindable var appState: AppState
+    @State private var selectedItemID: UUID?
+    @State private var actionError: String?
+
+    public init(appState: AppState) {
+        self.appState = appState
+    }
+
+    private var selectedItem: UploadQueueItem? {
+        if let id = selectedItemID,
+           let match = appState.uploadQueueManager.items.first(where: { $0.id == id }) {
+            return match
+        }
+        return appState.uploadQueueManager.items.first
+    }
+
+    public var body: some View {
+        HSplitView {
+            // Left: Recordings Queue List
+            List(selection: $selectedItemID) {
+                ForEach(appState.uploadQueueManager.items) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(item.title)
+                                .font(.headline)
+                                .lineLimit(1)
+                            Spacer()
+                            statusBadge(for: item.status)
+                        }
+                        HStack {
+                            Text(ByteCountFormatter.string(fromByteCount: item.fileSizeBytes, countStyle: .file))
+                            Text("•")
+                            Text(item.createdAt, style: .relative)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                        if item.status == .uploading {
+                            ProgressView(value: appState.uploadQueueManager.progressByItemID[item.id] ?? 0)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .tag(item.id)
+                }
+            }
+            .frame(minWidth: 250, maxWidth: 320)
+
+            // Right: Metadata, Transcription, AI Thumbnail & Upload Actions
+            if let item = selectedItem {
+                UploadQueueItemInspector(
+                    appState: appState,
+                    item: item,
+                    actionError: $actionError
+                )
+            } else {
+                ContentUnavailableView(
+                    "No Recordings in Queue",
+                    systemImage: "tray",
+                    description: Text("Stop a recording to add a draft here for review and YouTube upload.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(minWidth: 740, minHeight: 480)
+    }
+
+    private func statusBadge(for status: UploadItemStatus) -> some View {
+        let (label, color): (String, Color) = switch status {
+        case .draft: ("Draft", .secondary)
+        case .transcribing: ("Transcribing", .blue)
+        case .generatingThumbnail: ("Thumbnail", .purple)
+        case .queued: ("Queued", .teal)
+        case .uploading: ("Uploading", .orange)
+        case .waitingForQuota: ("Quota Wait", .yellow)
+        case .uploaded: ("Uploaded", .green)
+        case .failed: ("Failed", .red)
+        }
+        return Text(label)
+            .font(.caption2.bold())
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.2), in: Capsule())
+            .foregroundStyle(color)
+    }
+}
+
+private struct UploadQueueItemInspector: View {
+    @Bindable var appState: AppState
+    let item: UploadQueueItem
+    @Binding var actionError: String?
+
+    @State private var title: String = ""
+    @State private var descriptionText: String = ""
+    @State private var tagsText: String = ""
+    @State private var privacyStatus: YouTubePrivacyStatus = .private
+    @State private var categoryID: String = "22"
+    @State private var thumbnailConcept: String = ""
+    @State private var thumbnailNSImage: NSImage?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let err = actionError ?? item.lastError {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                }
+
+                // Thumbnail Preview + AI Actions
+                HStack(alignment: .top, spacing: 14) {
+                    Group {
+                        if let nsImage = thumbnailNSImage {
+                            Image(nsImage: nsImage)
+                                .resizable()
+                                .aspectRatio(16 / 9, contentMode: .fill)
+                        } else {
+                            ZStack {
+                                Color.secondary.opacity(0.15)
+                                VStack(spacing: 4) {
+                                    Image(systemName: "photo")
+                                        .font(.title2)
+                                    Text("No Thumbnail")
+                                        .font(.caption)
+                                }
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .frame(width: 224, height: 126)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button("Transcribe & Draft Metadata") {
+                            runTranscribeAndDraft()
+                        }
+                        .disabled(item.status == .transcribing || item.status == .uploading)
+
+                        Button("Generate AI Thumbnail (1280×720)") {
+                            runGenerateThumbnail()
+                        }
+                        .disabled(item.status == .generatingThumbnail || item.status == .uploading)
+
+                        Button("Reveal Recording in Finder") {
+                            revealInFinder()
+                        }
+
+                        if let videoID = item.uploadedVideoID,
+                           let studioURL = URL(string: "https://studio.youtube.com/video/\(videoID)/edit") {
+                            Link("Open in YouTube Studio", destination: studioURL)
+                        }
+                    }
+                }
+
+                Divider()
+
+                // Editable Metadata
+                TextField("Video Title", text: $title)
+                    .textFieldStyle(.roundedBorder)
+
+                TextField("Thumbnail Concept / Hook (2–4 words)", text: $thumbnailConcept)
+                    .textFieldStyle(.roundedBorder)
+
+                HStack {
+                    Picker("Privacy", selection: $privacyStatus) {
+                        Text("Private").tag(YouTubePrivacyStatus.private)
+                        Text("Unlisted").tag(YouTubePrivacyStatus.unlisted)
+                        Text("Public").tag(YouTubePrivacyStatus.public)
+                    }
+                    .frame(maxWidth: 200)
+
+                    TextField("Category ID", text: $categoryID)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 120)
+                }
+
+                TextField("Tags (comma separated)", text: $tagsText)
+                    .textFieldStyle(.roundedBorder)
+
+                Text("Description")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                TextEditor(text: $descriptionText)
+                    .font(.body)
+                    .frame(minHeight: 110)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+
+                HStack {
+                    Button("Save Draft") {
+                        saveEdits()
+                    }
+
+                    Spacer()
+
+                    Button(role: .destructive) {
+                        Task { try? await appState.uploadQueueManager.removeItem(id: item.id) }
+                    } label: {
+                        Text("Remove from Queue")
+                    }
+
+                    Button {
+                        triggerUpload()
+                    } label: {
+                        Label(
+                            item.status == .uploaded ? "Uploaded" : "Upload to YouTube",
+                            systemImage: "arrow.up.circle.fill"
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(item.status == .uploading || item.status == .uploaded)
+                }
+            }
+            .padding(16)
+        }
+        .onAppear { syncFieldsFromItem() }
+        .onChange(of: item.id) { _, _ in syncFieldsFromItem() }
+        .onChange(of: item.localThumbnailFilename) { _, _ in loadThumbnailPreview() }
+    }
+
+    private func syncFieldsFromItem() {
+        title = item.title
+        descriptionText = item.description
+        tagsText = item.tags.joined(separator: ", ")
+        privacyStatus = item.privacyStatus
+        categoryID = item.categoryID
+        thumbnailConcept = item.thumbnailPromptConcept ?? ""
+        actionError = nil
+        loadThumbnailPreview()
+    }
+
+    private func buildEditedItem() -> UploadQueueItem {
+        var copy = item
+        copy.title = title
+        copy.description = descriptionText
+        copy.tags = tagsText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        copy.privacyStatus = privacyStatus
+        copy.categoryID = categoryID
+        copy.thumbnailPromptConcept = thumbnailConcept.isEmpty ? nil : thumbnailConcept
+        return copy
+    }
+
+    private func saveEdits() {
+        let updated = buildEditedItem()
+        Task {
+            try? await appState.uploadQueueManager.updateItem(updated)
+        }
+    }
+
+    private func triggerUpload() {
+        guard appState.subscriptionManager.canRecordAndUpload else {
+            appState.showPaywallSheet = true
+            return
+        }
+        actionError = nil
+        let updated = buildEditedItem()
+        Task {
+            do {
+                try await appState.uploadQueueManager.updateItem(updated)
+                _ = try await appState.uploadQueueManager.uploadItem(id: updated.id)
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func runTranscribeAndDraft() {
+        actionError = nil
+        let profile = appState.profiles.first(where: { $0.id == item.profileID }) ?? appState.activeProfile
+        Task {
+            do {
+                let updated = try await appState.uploadQueueManager.transcribeAndDraftMetadata(
+                    itemID: item.id,
+                    profile: profile,
+                    metadataDrafter: BYOKMetadataDrafter()
+                )
+                title = updated.title
+                descriptionText = updated.description
+                tagsText = updated.tags.joined(separator: ", ")
+                thumbnailConcept = updated.thumbnailPromptConcept ?? ""
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func runGenerateThumbnail() {
+        actionError = nil
+        let edited = buildEditedItem()
+        let profile = appState.profiles.first(where: { $0.id == item.profileID }) ?? appState.activeProfile
+        Task {
+            do {
+                try await appState.uploadQueueManager.updateItem(edited)
+                _ = try await appState.uploadQueueManager.generateThumbnail(
+                    itemID: edited.id,
+                    profile: profile
+                )
+                loadThumbnailPreview()
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func loadThumbnailPreview() {
+        guard let filename = item.localThumbnailFilename else {
+            thumbnailNSImage = nil
+            return
+        }
+        Task {
+            if let dir = try? await appState.store.thumbnailsDirectory() {
+                let url = dir.appendingPathComponent(filename)
+                thumbnailNSImage = NSImage(contentsOf: url)
+            }
+        }
+    }
+
+    private func revealInFinder() {
+        var isStale = false
+        if let url = try? URL(resolvingBookmarkData: item.videoFileBookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &isStale) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else if let str = String(data: item.videoFileBookmark, encoding: .utf8), let url = URL(string: str) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+}
+
+// MARK: - 7. Preferences Window
+
+public struct PreferencesWindowView: View {
+    @Bindable var appState: AppState
+    @State private var geminiKey: String = ""
+    @State private var openAIKey: String = ""
+    @State private var keyStatus: String?
+    @State private var oauthStatus: String?
+
+    public init(appState: AppState) {
+        self.appState = appState
+    }
+
+    public var body: some View {
+        TabView {
+            profileOutputTab
+                .tabItem { Label("Recording", systemImage: "record.circle") }
+
+            youTubeOAuthTab
+                .tabItem { Label("YouTube", systemImage: "play.rectangle.fill") }
+
+            aiThumbnailTab
+                .tabItem { Label("AI & Thumbnails", systemImage: "sparkles") }
+
+            PaywallView(subscriptionManager: appState.subscriptionManager)
+                .tabItem { Label("Subscription", systemImage: "creditcard") }
+        }
+        .frame(minWidth: 560, minHeight: 420)
+        .onAppear {
+            geminiKey = (try? KeychainStore.loadAPIKey(for: .gemini)) ?? ""
+            openAIKey = (try? KeychainStore.loadAPIKey(for: .openAI)) ?? ""
+        }
+    }
+
+    private var profileOutputTab: some View {
+        Form {
+            TextField("Profile Name", text: Binding(
+                get: { appState.activeProfile.name },
+                set: { val in
+                    var p = appState.activeProfile
+                    p.name = val
+                    appState.activeProfile = p
+                }
+            ))
+
+            Picker("Resolution", selection: Binding(
+                get: { appState.activeProfile.resolution },
+                set: { val in
+                    var p = appState.activeProfile
+                    p.resolution = val
+                    appState.activeProfile = p
+                }
+            )) {
+                Text("1080p 60fps").tag(VideoResolution.fhd1080p60)
+                Text("4K 30fps").tag(VideoResolution.uhd4K30)
+            }
+
+            Picker("Codec", selection: Binding(
+                get: { appState.activeProfile.codec },
+                set: { val in
+                    var p = appState.activeProfile
+                    p.codec = val
+                    appState.activeProfile = p
+                }
+            )) {
+                Text("H.264 (Max Compatibility)").tag(VideoCodec.h264)
+                Text("HEVC (Smaller Files)").tag(VideoCodec.hevc)
+            }
+
+            Picker("Container", selection: Binding(
+                get: { appState.activeProfile.container },
+                set: { val in
+                    var p = appState.activeProfile
+                    p.container = val
+                    appState.activeProfile = p
+                }
+            )) {
+                Text("Fragmented .mov (Crash-Safe Default)").tag(RecordingContainer.movFragmented)
+                Text(".mp4").tag(RecordingContainer.mp4)
+            }
+
+            Toggle("Auto-Transcribe & Draft Metadata After Recording", isOn: Binding(
+                get: { appState.activeProfile.autoTranscribeAfterRecording },
+                set: { val in
+                    var p = appState.activeProfile
+                    p.autoTranscribeAfterRecording = val
+                    appState.activeProfile = p
+                }
+            ))
+
+            HStack {
+                Text("Output Folder")
+                Spacer()
+                Text(appState.activeProfile.outputFolderBookmark == nil ? "Not Selected" : "Configured")
+                    .foregroundStyle(.secondary)
+                Button("Choose...") {
+                    _ = appState.chooseOutputFolder()
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .padding()
+    }
+
+    private var youTubeOAuthTab: some View {
+        Form {
+            if let channel = appState.activeProfile.youtubeChannel {
+                LabeledContent("Connected Channel", value: channel.channelTitle)
+                LabeledContent("Channel ID", value: channel.channelID)
+                Button("Disconnect YouTube Channel", role: .destructive) {
+                    try? appState.oauthManager.disconnectProfile(profileID: appState.activeProfile.id)
+                    var p = appState.activeProfile
+                    p.youtubeChannel = nil
+                    appState.activeProfile = p
+                }
+            } else {
+                Text("No YouTube channel connected to \"\(appState.activeProfile.name)\".")
+                    .foregroundStyle(.secondary)
+                Button("Connect YouTube Channel (OAuth + PKCE)") {
+                    connectYouTube()
+                }
+            }
+
+            if let oauthStatus {
+                Text(oauthStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .padding()
+    }
+
+    private var aiThumbnailTab: some View {
+        Form {
+            Section("Bring Your Own API Key (Stored in macOS Keychain)") {
+                SecureField("Gemini API Key", text: $geminiKey)
+                SecureField("OpenAI API Key", text: $openAIKey)
+                HStack {
+                    Button("Save API Keys to Keychain") {
+                        do {
+                            if !geminiKey.isEmpty { try KeychainStore.saveAPIKey(geminiKey, provider: .gemini) }
+                            if !openAIKey.isEmpty { try KeychainStore.saveAPIKey(openAIKey, provider: .openAI) }
+                            keyStatus = "API keys saved securely in Keychain."
+                        } catch {
+                            keyStatus = "Keychain error: \(error.localizedDescription)"
+                        }
+                    }
+                    if let keyStatus {
+                        Text(keyStatus).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .padding()
+    }
+
+    private func connectYouTube() {
+        let profileID = appState.activeProfile.id
+        oauthStatus = "Opening Google sign-in..."
+        Task {
+            do {
+                let auth = try await appState.oauthManager.authorizeProfile(profileID: profileID)
+                if let conflict = GoogleOAuthManager.conflictingProfileName(
+                    forChannelID: auth.channelID,
+                    excludingProfileID: profileID,
+                    in: appState.profiles
+                ) {
+                    oauthStatus = "Connected \(auth.channelTitle) (Note: also linked to profile \"\(conflict)\")."
+                } else {
+                    oauthStatus = "Connected \(auth.channelTitle)."
+                }
+                var p = appState.activeProfile
+                p.youtubeChannel = YouTubeChannelConfig(
+                    channelID: auth.channelID,
+                    channelTitle: auth.channelTitle
+                )
+                appState.activeProfile = p
+            } catch {
+                oauthStatus = "Sign-in failed: \(error.localizedDescription)"
+            }
+        }
+    }
+}
+
+// MARK: - 8. StoreKit 2 Paywall View
+
+public struct PaywallView: View {
+    @Bindable var subscriptionManager: SubscriptionManager
+
+    public init(subscriptionManager: SubscriptionManager) {
+        self.subscriptionManager = subscriptionManager
+    }
+
+    public var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "video.badge.waveform.fill")
+                .font(.system(size: 46))
+                .foregroundStyle(Color.accentColor)
+
+            Text("CamSlamm Pro")
+                .font(.title.bold())
+
+            Text("Multi-camera recording, GPU overlays, on-device transcription, BYOK AI thumbnails, and YouTube uploads — 100% local on your Mac.")
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 420)
+
+            if subscriptionManager.isSubscribed {
+                Label("Subscription Active", systemImage: "checkmark.seal.fill")
+                    .font(.headline)
+                    .foregroundStyle(.green)
+            } else {
+                Button {
+                    Task { await subscriptionManager.purchase() }
+                } label: {
+                    let price = subscriptionManager.monthlyProduct?.displayPrice ?? "$7.99"
+                    Text("Start 7-Day Free Trial, then \(price)/month")
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: 320)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(subscriptionManager.isLoading)
+
+                Text("Auto-renews monthly unless cancelled at least 24 hours before the end of the trial or billing period. Lapsed subscribers always keep read-only access to local recordings.")
+                    .font(.caption2)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: 420)
+            }
+
+            if let msg = subscriptionManager.statusMessage {
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 20) {
+                Button("Restore Purchases") {
+                    Task { await subscriptionManager.restorePurchases() }
+                }
+                .buttonStyle(.link)
+
+                Link("Privacy Policy", destination: SubscriptionManager.privacyPolicyURL)
+                Link("Terms of Use", destination: SubscriptionManager.termsOfUseURL)
+            }
+            .font(.caption)
+        }
+        .padding(24)
+        .frame(minWidth: 460, minHeight: 340)
+    }
+}

@@ -600,7 +600,7 @@ enum BookmarkHelper {
   - `TranscriptionService` (`SpeechAnalyzer` on macOS 26+, `SFSpeechRecognizer` on macOS 14–25).
   - BYOK metadata drafting (Title, Description, Tags, Thumbnail Concept).
   - Gemini / OpenAI image generation + Core Image `1280×720` JPEG (`< 2 MB`) + `thumbnails.set` uploader.
-- [ ] **Module 5 — Multi-Window SwiftUI Workspace & StoreKit 2 Paywall** *(AI Effort: **Medium**)*
+- [x] **Module 5 — Multi-Window SwiftUI Workspace & StoreKit 2 Paywall** *(AI Effort: **Medium**)*
   - Ecamm-parity Main Window + floating Scenes, Overlays (**SHOW IN ALL SCENES** + **SHOW IN CURRENT SCENE**), Sound Levels, Camera Switcher, Camera Effects, Upload Queue, and Preferences windows.
   - Window Layout save/restore, `Move All Windows To`, `fn` / `⌃⌥H` chrome hiding, full menu + unmodified hotkey monitor with focus guard & `CommandGroup(replacing: .saveItem)`.
   - StoreKit 2 `SubscriptionManager` (`7-day free trial` + hard paywall with read-only local library access).
