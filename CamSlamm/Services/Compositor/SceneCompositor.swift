@@ -1,0 +1,610 @@
+import AppKit
+import CoreGraphics
+import CoreImage
+import CoreMedia
+import CoreVideo
+import Foundation
+import Metal
+import os
+
+public extension VideoResolution {
+    var pixelSize: CGSize {
+        switch self {
+        case .fhd1080p60: return CGSize(width: 1920, height: 1080)
+        case .uhd4K30: return CGSize(width: 3840, height: 2160)
+        }
+    }
+
+    var frameRate: Int32 {
+        switch self {
+        case .fhd1080p60: return 60
+        case .uhd4K30: return 30
+        }
+    }
+}
+
+/// Snapshot of source media frames supplied to `SceneCompositor` for a single render tick.
+public struct CompositorFrameInput: Sendable {
+    public var cameraFrames: [String: SendablePixelBuffer]
+    public var screenFrame: SendablePixelBuffer?
+    public var primaryVideoFrame: SendablePixelBuffer?
+    public var videoLayerFrames: [UUID: SendablePixelBuffer]
+    public var imageAssets: [UUID: MediaImageAsset]
+    public var cameraEffects: [String: CameraEffectConfig]
+    public var elapsedTime: TimeInterval
+
+    public init(
+        cameraFrames: [String: SendablePixelBuffer] = [:],
+        screenFrame: SendablePixelBuffer? = nil,
+        primaryVideoFrame: SendablePixelBuffer? = nil,
+        videoLayerFrames: [UUID: SendablePixelBuffer] = [:],
+        imageAssets: [UUID: MediaImageAsset] = [:],
+        cameraEffects: [String: CameraEffectConfig] = [:],
+        elapsedTime: TimeInterval = 0
+    ) {
+        self.cameraFrames = cameraFrames
+        self.screenFrame = screenFrame
+        self.primaryVideoFrame = primaryVideoFrame
+        self.videoLayerFrames = videoLayerFrames
+        self.imageAssets = imageAssets
+        self.cameraEffects = cameraEffects
+        self.elapsedTime = elapsedTime
+    }
+}
+
+public enum CompositorError: Error, Sendable {
+    case pixelBufferPoolCreationFailed(CVReturn)
+    case pixelBufferAllocationFailed(CVReturn)
+}
+
+/// GPU-accelerated Core Image + Metal 60fps scene compositor backed by a reusable `CVPixelBufferPool`.
+public final class SceneCompositor: Sendable {
+    private struct PoolState: @unchecked Sendable {
+        var resolution: VideoResolution?
+        var pixelBufferPool: CVPixelBufferPool?
+    }
+
+    private struct ContextHolder: @unchecked Sendable {
+        let ciContext: CIContext
+        let colorSpace: CGColorSpace
+        let isMetalBacked: Bool
+    }
+
+    private let contextHolder: ContextHolder
+    private let poolState = OSAllocatedUnfairLock(initialState: PoolState())
+    private let textRenderer: TextLayerRenderer
+    public let animationTracker: LayerAnimationTracker
+
+    public init(
+        textRenderer: TextLayerRenderer = TextLayerRenderer(),
+        animationTracker: LayerAnimationTracker = LayerAnimationTracker()
+    ) {
+        self.textRenderer = textRenderer
+        self.animationTracker = animationTracker
+
+        let colorSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
+        let options: [CIContextOption: Any] = [
+            .workingColorSpace: colorSpace,
+            .outputColorSpace: colorSpace,
+            .cacheIntermediates: false,
+            .priorityRequestLow: false
+        ]
+
+        if let mtlDevice = MTLCreateSystemDefaultDevice() {
+            let ctx = CIContext(mtlDevice: mtlDevice, options: options)
+            self.contextHolder = ContextHolder(ciContext: ctx, colorSpace: colorSpace, isMetalBacked: true)
+        } else {
+            let ctx = CIContext(options: options)
+            self.contextHolder = ContextHolder(ciContext: ctx, colorSpace: colorSpace, isMetalBacked: false)
+        }
+    }
+
+    public var isMetalBacked: Bool {
+        contextHolder.isMetalBacked
+    }
+
+    /// Renders `scene` + `globalLayers` ("Show in All Scenes") + optional scene cross-dissolve
+    /// into a pooled `32BGRA` `CVPixelBuffer` ready for preview display or `AVAssetWriter` encoding.
+    public func renderFrame(
+        scene: Scene,
+        globalLayers: [VideoLayer],
+        resolution: VideoResolution,
+        input: CompositorFrameInput,
+        crossDissolve: SceneCrossDissolveState? = nil,
+        hostTime: CMTime = CMClockGetTime(CMClockGetHostTimeClock())
+    ) throws -> SendablePixelBuffer {
+        let canvasSize = resolution.pixelSize
+        let canvasRect = CGRect(origin: .zero, size: canvasSize)
+
+        let compositedImage = buildCompositeCIImage(
+            scene: scene,
+            globalLayers: globalLayers,
+            canvasSize: canvasSize,
+            input: input,
+            crossDissolve: crossDissolve
+        )
+        .cropped(to: canvasRect)
+
+        let pixelBuffer = try dequeuePixelBuffer(for: resolution)
+        contextHolder.ciContext.render(
+            compositedImage,
+            to: pixelBuffer,
+            bounds: canvasRect,
+            colorSpace: contextHolder.colorSpace
+        )
+
+        return SendablePixelBuffer(pixelBuffer: pixelBuffer, hostTime: hostTime)
+    }
+
+    /// Converts a composited `SendablePixelBuffer` into a `CGImage` for SwiftUI preview or still photo export (`⇧⌘G`).
+    public func makeCGImage(from frame: SendablePixelBuffer) -> CGImage? {
+        let ciImage = CIImage(cvPixelBuffer: frame.pixelBuffer)
+        return contextHolder.ciContext.createCGImage(ciImage, from: ciImage.extent)
+    }
+
+    /// Builds the full Core Image graph for a scene + optional cross-dissolve + global overlays.
+    public func buildCompositeCIImage(
+        scene: Scene,
+        globalLayers: [VideoLayer],
+        canvasSize: CGSize,
+        input: CompositorFrameInput,
+        crossDissolve: SceneCrossDissolveState? = nil
+    ) -> CIImage {
+        let canvasRect = CGRect(origin: .zero, size: canvasSize)
+        var sceneImage = buildSingleSceneImage(scene: scene, canvasSize: canvasSize, input: input)
+
+        if let dissolve = crossDissolve {
+            let progress = dissolve.progress(at: input.elapsedTime)
+            if progress < 1.0 {
+                let outgoingImage = buildSingleSceneImage(
+                    scene: dissolve.outgoingScene,
+                    canvasSize: canvasSize,
+                    input: input
+                )
+                sceneImage = blendCrossDissolve(
+                    from: outgoingImage,
+                    to: sceneImage,
+                    progress: CGFloat(progress),
+                    canvasRect: canvasRect
+                )
+            }
+        }
+
+        // Composite "Show in All Scenes" global overlays above the scene (stable across scene switches).
+        let sortedGlobals = globalLayers.sorted { $0.zIndex < $1.zIndex }
+        for layer in sortedGlobals {
+            if let renderedLayer = renderLayer(layer, canvasSize: canvasSize, input: input) {
+                sceneImage = renderedLayer.composited(over: sceneImage)
+            }
+        }
+
+        return sceneImage.cropped(to: canvasRect)
+    }
+
+    // MARK: - Single Scene Composition
+
+    private func buildSingleSceneImage(
+        scene: Scene,
+        canvasSize: CGSize,
+        input: CompositorFrameInput
+    ) -> CIImage {
+        let canvasRect = CGRect(origin: .zero, size: canvasSize)
+        var canvas = CIImage(color: .black).cropped(to: canvasRect)
+
+        // 1. Primary Source Mode background
+        if let primary = renderPrimarySource(for: scene, canvasSize: canvasSize, input: input) {
+            canvas = primary.composited(over: canvas)
+        }
+
+        // 2. Scene overlays sorted by zIndex
+        let sortedLayers = scene.layers.sorted { $0.zIndex < $1.zIndex }
+        for layer in sortedLayers {
+            if let renderedLayer = renderLayer(layer, canvasSize: canvasSize, input: input) {
+                canvas = renderedLayer.composited(over: canvas)
+            }
+        }
+
+        return canvas.cropped(to: canvasRect)
+    }
+
+    private func renderPrimarySource(
+        for scene: Scene,
+        canvasSize: CGSize,
+        input: CompositorFrameInput
+    ) -> CIImage? {
+        let canvasRect = CGRect(origin: .zero, size: canvasSize)
+
+        switch scene.sourceMode {
+        case .blank:
+            return nil
+
+        case .camera:
+            let ids = scene.primaryCameraDeviceIDs
+            guard !ids.isEmpty else { return nil }
+            return renderCameraGrid(deviceIDs: ids, in: canvasRect, input: input)
+
+        case .screenShare:
+            guard let screenFrame = input.screenFrame else { return nil }
+            let image = CIImage(cvPixelBuffer: screenFrame.pixelBuffer)
+            return scaleAspectFit(image, into: canvasRect)
+
+        case .videoFile:
+            guard let videoFrame = input.primaryVideoFrame else { return nil }
+            let image = CIImage(cvPixelBuffer: videoFrame.pixelBuffer)
+            return scaleAspectFit(image, into: canvasRect)
+        }
+    }
+
+    /// Renders 1..N cameras into an aspect-filled full canvas, side-by-side split-screen, or balanced grid.
+    private func renderCameraGrid(
+        deviceIDs: [String],
+        in canvasRect: CGRect,
+        input: CompositorFrameInput
+    ) -> CIImage? {
+        let count = deviceIDs.count
+        guard count > 0 else { return nil }
+
+        let (cols, rows): (Int, Int) = switch count {
+        case 1: (1, 1)
+        case 2: (2, 1)
+        case 3, 4: (2, 2)
+        default:
+            {
+                let c = Int(ceil(sqrt(Double(count))))
+                let r = Int(ceil(Double(count) / Double(c)))
+                return (c, r)
+            }()
+        }
+
+        let cellW = canvasRect.width / CGFloat(cols)
+        let cellH = canvasRect.height / CGFloat(rows)
+        var composite: CIImage?
+
+        for (index, deviceID) in deviceIDs.enumerated() {
+            guard let frame = input.cameraFrames[deviceID] else { continue }
+            let col = index % cols
+            let rowFromTop = index / cols
+            let rowFromBottom = (rows - 1) - rowFromTop
+
+            let cellRect = CGRect(
+                x: canvasRect.minX + CGFloat(col) * cellW,
+                y: canvasRect.minY + CGFloat(rowFromBottom) * cellH,
+                width: cellW,
+                height: cellH
+            )
+
+            let rawImage = CIImage(cvPixelBuffer: frame.pixelBuffer)
+            let effect = input.cameraEffects[deviceID] ?? CameraEffectConfig()
+            let processed = applyCameraEffects(rawImage, effect: effect)
+            let fitted = scaleAspectFill(processed, into: cellRect)
+            composite = composite.map { fitted.composited(over: $0) } ?? fitted
+        }
+
+        return composite
+    }
+
+    // MARK: - Layer Rendering (Transform, Corner Radius, Border, Rotation, Animation)
+
+    private func renderLayer(
+        _ layer: VideoLayer,
+        canvasSize: CGSize,
+        input: CompositorFrameInput
+    ) -> CIImage? {
+        let anim = animationTracker.evaluate(layer: layer, at: input.elapsedTime)
+        guard anim.shouldRender else { return nil }
+
+        let effectiveAlpha = max(0, min(1, layer.opacity * anim.alphaMultiplier))
+        guard effectiveAlpha > 0.001 else { return nil }
+
+        guard let sourceImage = resolveLayerImage(layer, input: input) else { return nil }
+
+        // Convert normalized top-left UI rect -> Core Image bottom-left pixel rect.
+        let targetW = max(2, layer.frame.width * canvasSize.width)
+        let targetH = max(2, layer.frame.height * canvasSize.height)
+        let targetX = layer.frame.minX * canvasSize.width
+        let targetY = canvasSize.height - (layer.frame.minY + layer.frame.height) * canvasSize.height
+        let targetRect = CGRect(x: targetX, y: targetY, width: targetW, height: targetH)
+
+        // Fit source image into the layer rect at local origin (0, 0, targetW, targetH) first for crisp masking/borders.
+        let localRect = CGRect(origin: .zero, size: CGSize(width: targetW, height: targetH))
+        var rendered: CIImage
+        switch layer.sourceType {
+        case .camera:
+            rendered = scaleAspectFill(sourceImage, into: localRect)
+        case .screenShare, .image, .video, .text:
+            rendered = scaleAspectFit(sourceImage, into: localRect)
+        }
+
+        // Apply corner radius alpha mask if requested.
+        let maxRadius = min(targetW, targetH) * 0.5
+        let clampedRadius = max(0, min(layer.cornerRadius, maxRadius))
+        if clampedRadius > 0.5 {
+            if let mask = Self.makeRoundedRectMask(size: localRect.size, cornerRadius: clampedRadius) {
+                rendered = applyAlphaMask(image: rendered, mask: mask, extent: localRect)
+            }
+        }
+
+        // Draw optional border overlay around the layer rect.
+        if layer.borderWidth > 0.25 {
+            let color = layer.borderColorHex.flatMap { TextLayerRenderer.parseHexColor($0) } ?? .white
+            if let borderImage = Self.makeBorderImage(
+                size: localRect.size,
+                cornerRadius: clampedRadius,
+                borderWidth: layer.borderWidth,
+                color: color
+            ) {
+                rendered = borderImage.composited(over: rendered)
+            }
+        }
+
+        // Move layer to its target position on canvas.
+        rendered = rendered.transformed(by: CGAffineTransform(translationX: targetRect.minX, y: targetRect.minY))
+
+        // Apply clockwise rotation around layer center.
+        if abs(layer.rotationDegrees) > 0.01 {
+            let cx = targetRect.midX
+            let cy = targetRect.midY
+            let radians = -layer.rotationDegrees * .pi / 180.0
+            let rotateTransform = CGAffineTransform(translationX: -cx, y: -cy)
+                .concatenating(CGAffineTransform(rotationAngle: radians))
+                .concatenating(CGAffineTransform(translationX: cx, y: cy))
+            rendered = rendered.transformed(by: rotateTransform)
+        }
+
+        // Apply slide animation translation (invert dy for Core Image Y-up).
+        if anim.normalizedTranslation != .zero {
+            let tx = anim.normalizedTranslation.dx * canvasSize.width
+            let ty = -anim.normalizedTranslation.dy * canvasSize.height
+            rendered = rendered.transformed(by: CGAffineTransform(translationX: tx, y: ty))
+        }
+
+        // Apply opacity * fade multiplier via CIColorMatrix.
+        if effectiveAlpha < 0.999 {
+            rendered = applyAlpha(rendered, alpha: effectiveAlpha)
+        }
+
+        return rendered
+    }
+
+    private func resolveLayerImage(_ layer: VideoLayer, input: CompositorFrameInput) -> CIImage? {
+        switch layer.sourceType {
+        case .camera(let deviceID):
+            guard let frame = input.cameraFrames[deviceID] else { return nil }
+            let raw = CIImage(cvPixelBuffer: frame.pixelBuffer)
+            let effect = input.cameraEffects[deviceID] ?? CameraEffectConfig()
+            return applyCameraEffects(raw, effect: effect)
+
+        case .screenShare:
+            guard let frame = input.screenFrame else { return nil }
+            return CIImage(cvPixelBuffer: frame.pixelBuffer)
+
+        case .image:
+            return input.imageAssets[layer.id]?.image(at: input.elapsedTime)
+
+        case .video:
+            guard let frame = input.videoLayerFrames[layer.id] else { return nil }
+            return CIImage(cvPixelBuffer: frame.pixelBuffer)
+
+        case .text(let content, let style):
+            return textRenderer.render(content: content, style: style)?.image
+        }
+    }
+
+    // MARK: - Camera Effects & Geometry Helpers
+
+    public func applyCameraEffects(_ image: CIImage, effect: CameraEffectConfig) -> CIImage {
+        var result = image
+        let extent = result.extent
+        guard extent.width > 2, extent.height > 2 else { return result }
+
+        // 1. Edge crops (clamped so remaining region is at least 10% of frame).
+        let cropL = max(0, min(0.45, effect.cropLeft))
+        let cropR = max(0, min(0.45, effect.cropRight))
+        let cropT = max(0, min(0.45, effect.cropTop))
+        let cropB = max(0, min(0.45, effect.cropBottom))
+
+        let croppedW = max(2, extent.width * (1.0 - cropL - cropR))
+        let croppedH = max(2, extent.height * (1.0 - cropT - cropB))
+        let croppedRect = CGRect(
+            x: extent.minX + extent.width * cropL,
+            y: extent.minY + extent.height * cropB,
+            width: croppedW,
+            height: croppedH
+        )
+        result = result.cropped(to: croppedRect)
+            .transformed(by: CGAffineTransform(translationX: -croppedRect.minX, y: -croppedRect.minY))
+
+        // 2. Digital zoom (1.0...4.0) + framing pan (-1.0...1.0).
+        let zoom = max(1.0, min(4.0, effect.zoom))
+        if zoom > 1.001 {
+            let rExtent = result.extent
+            let viewW = rExtent.width / zoom
+            let viewH = rExtent.height / zoom
+            let maxShiftX = (rExtent.width - viewW) * 0.5
+            let maxShiftY = (rExtent.height - viewH) * 0.5
+            let clampedPanX = max(-1.0, min(1.0, effect.panX))
+            let clampedPanY = max(-1.0, min(1.0, effect.panY))
+
+            let originX = (rExtent.width - viewW) * 0.5 + clampedPanX * maxShiftX
+            let originY = (rExtent.height - viewH) * 0.5 - clampedPanY * maxShiftY
+            let zoomRect = CGRect(x: originX, y: originY, width: viewW, height: viewH)
+            result = result.cropped(to: zoomRect)
+                .transformed(by: CGAffineTransform(translationX: -zoomRect.minX, y: -zoomRect.minY))
+        }
+
+        // 3. Horizontal mirror.
+        if effect.isMirrored {
+            let w = result.extent.width
+            let mirror = CGAffineTransform(scaleX: -1, y: 1)
+                .concatenating(CGAffineTransform(translationX: w, y: 0))
+            result = result.transformed(by: mirror)
+        }
+
+        return result
+    }
+
+    private func scaleAspectFill(_ image: CIImage, into rect: CGRect) -> CIImage {
+        let src = image.extent
+        guard src.width > 0, src.height > 0, rect.width > 0, rect.height > 0 else { return image }
+
+        let scale = max(rect.width / src.width, rect.height / src.height)
+        let scaledW = src.width * scale
+        let scaledH = src.height * scale
+        let dx = rect.minX + (rect.width - scaledW) * 0.5 - src.minX * scale
+        let dy = rect.minY + (rect.height - scaledH) * 0.5 - src.minY * scale
+
+        let transform = CGAffineTransform(scaleX: scale, y: scale)
+            .concatenating(CGAffineTransform(translationX: dx, y: dy))
+        return image.transformed(by: transform).cropped(to: rect)
+    }
+
+    private func scaleAspectFit(_ image: CIImage, into rect: CGRect) -> CIImage {
+        let src = image.extent
+        guard src.width > 0, src.height > 0, rect.width > 0, rect.height > 0 else { return image }
+
+        let scale = min(rect.width / src.width, rect.height / src.height)
+        let scaledW = src.width * scale
+        let scaledH = src.height * scale
+        let dx = rect.minX + (rect.width - scaledW) * 0.5 - src.minX * scale
+        let dy = rect.minY + (rect.height - scaledH) * 0.5 - src.minY * scale
+
+        let transform = CGAffineTransform(scaleX: scale, y: scale)
+            .concatenating(CGAffineTransform(translationX: dx, y: dy))
+        return image.transformed(by: transform)
+    }
+
+    private func applyAlpha(_ image: CIImage, alpha: CGFloat) -> CIImage {
+        guard let filter = CIFilter(name: "CIColorMatrix") else { return image }
+        filter.setValue(image, forKey: kCIInputImageKey)
+        filter.setValue(CIVector(x: 0, y: 0, z: 0, w: alpha), forKey: "inputAVector")
+        return filter.outputImage ?? image
+    }
+
+    private func blendCrossDissolve(
+        from outgoing: CIImage,
+        to incoming: CIImage,
+        progress: CGFloat,
+        canvasRect: CGRect
+    ) -> CIImage {
+        let fadedIncoming = applyAlpha(incoming, alpha: progress)
+        return fadedIncoming.composited(over: outgoing).cropped(to: canvasRect)
+    }
+
+    private func applyAlphaMask(image: CIImage, mask: CIImage, extent: CGRect) -> CIImage {
+        guard let filter = CIFilter(name: "CIBlendWithAlphaMask") else { return image }
+        let clearBg = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0)).cropped(to: extent)
+        filter.setValue(image, forKey: kCIInputImageKey)
+        filter.setValue(clearBg, forKey: kCIInputBackgroundImageKey)
+        filter.setValue(mask, forKey: kCIInputMaskImageKey)
+        return filter.outputImage?.cropped(to: extent) ?? image
+    }
+
+    private static func makeRoundedRectMask(size: CGSize, cornerRadius: CGFloat) -> CIImage? {
+        let w = max(2, Int(ceil(size.width)))
+        let h = max(2, Int(ceil(size.height)))
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+        let path = CGPath(
+            roundedRect: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)),
+            cornerWidth: cornerRadius,
+            cornerHeight: cornerRadius,
+            transform: nil
+        )
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.addPath(path)
+        ctx.fillPath()
+
+        guard let cgImage = ctx.makeImage() else { return nil }
+        return CIImage(cgImage: cgImage)
+    }
+
+    private static func makeBorderImage(
+        size: CGSize,
+        cornerRadius: CGFloat,
+        borderWidth: CGFloat,
+        color: NSColor
+    ) -> CIImage? {
+        let w = max(2, Int(ceil(size.width)))
+        let h = max(2, Int(ceil(size.height)))
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+        let inset = borderWidth * 0.5
+        let rect = CGRect(x: inset, y: inset, width: max(1, CGFloat(w) - borderWidth), height: max(1, CGFloat(h) - borderWidth))
+        let r = max(0, min(cornerRadius, min(rect.width, rect.height) * 0.5))
+        let path = CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
+        ctx.setStrokeColor(color.cgColor)
+        ctx.setLineWidth(borderWidth)
+        ctx.addPath(path)
+        ctx.strokePath()
+
+        guard let cgImage = ctx.makeImage() else { return nil }
+        return CIImage(cgImage: cgImage)
+    }
+
+    // MARK: - CVPixelBufferPool
+
+    private func dequeuePixelBuffer(for resolution: VideoResolution) throws -> CVPixelBuffer {
+        let pool: CVPixelBufferPool = try poolState.withLockUnchecked { state in
+            if state.resolution == resolution, let existing = state.pixelBufferPool {
+                return existing
+            }
+            let newPool = try Self.createPixelBufferPool(for: resolution)
+            state.resolution = resolution
+            state.pixelBufferPool = newPool
+            return newPool
+        }
+
+        var buffer: CVPixelBuffer?
+        let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
+        guard status == kCVReturnSuccess, let pixelBuffer = buffer else {
+            throw CompositorError.pixelBufferAllocationFailed(status)
+        }
+        return pixelBuffer
+    }
+
+    private static func createPixelBufferPool(for resolution: VideoResolution) throws -> CVPixelBufferPool {
+        let size = resolution.pixelSize
+        let poolAttributes: [CFString: Any] = [
+            kCVPixelBufferPoolMinimumBufferCountKey: 6
+        ]
+        let pixelBufferAttributes: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: Int(kCVPixelFormatType_32BGRA),
+            kCVPixelBufferWidthKey: Int(size.width),
+            kCVPixelBufferHeightKey: Int(size.height),
+            kCVPixelBufferMetalCompatibilityKey: true,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any]
+        ]
+
+        var pool: CVPixelBufferPool?
+        let status = CVPixelBufferPoolCreate(
+            kCFAllocatorDefault,
+            poolAttributes as CFDictionary,
+            pixelBufferAttributes as CFDictionary,
+            &pool
+        )
+        guard status == kCVReturnSuccess, let createdPool = pool else {
+            throw CompositorError.pixelBufferPoolCreationFailed(status)
+        }
+        return createdPool
+    }
+}

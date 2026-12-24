@@ -590,7 +590,7 @@ enum BookmarkHelper {
   - *Done when:* `xcodegen generate` + CI archive/type-check succeeds on `macos-26`.
 - [x] **Module 1 — Capture & Multi-Mic Sync** *(AI Effort: **High**)*
   - Per-camera `AVCaptureSession` manager (`32BGRA`), per-USB-mic `AVCaptureAudioDataOutput` manager, host-time-synced lock-free ring buffer + drift resampler, echo/feedback detector, `ScreenCaptureKit` + `SCContentSharingPicker` manager, image/animated GIF/video layer loaders.
-- [ ] **Module 2 — GPU Compositor & Crash-Safe Recorder** *(AI Effort: **High**)*
+- [x] **Module 2 — GPU Compositor & Crash-Safe Recorder** *(AI Effort: **High**)*
   - 60fps `Core Image` + `Metal` scene compositor (`CVPixelBufferPool`, `LayerAnimationState`, border/rotation/easing, camera zoom/crop/mirror, global `globalLayers` + scene `layers`, Preview Mode dual-state).
   - `AVAssetWriter` recording engine outputting fragmented `.mov` (H.264 / HEVC + AAC 48kHz) + automatic `UploadQueueItem` draft creation on stop.
 - [ ] **Module 3 — OAuth, Upload Queue & YouTube Resumable Uploader** *(AI Effort: **Medium**)*
