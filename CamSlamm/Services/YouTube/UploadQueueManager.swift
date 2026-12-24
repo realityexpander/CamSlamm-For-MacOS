@@ -203,6 +203,136 @@ public final class UploadQueueManager {
         }
     }
 
+    // MARK: - Module 4: Optional On-Device Transcription, Metadata Drafting & AI Thumbnails
+
+    /// Runs on-device Apple Speech transcription on the item's recorded video and optionally drafts
+    /// Title, Description, Tags, and Thumbnail Concept via the user's BYOK AI provider.
+    @discardableResult
+    public func transcribeAndDraftMetadata(
+        itemID: UUID,
+        profile: Profile,
+        transcriptionService: any TranscriptionService = AppleSpeechTranscriptionService(),
+        metadataDrafter: BYOKMetadataDrafter? = nil,
+        locale: Locale = .current
+    ) async throws -> UploadQueueItem {
+        guard let idx = items.firstIndex(where: { $0.id == itemID }) else {
+            throw UploadQueueError.itemNotFound(itemID)
+        }
+
+        var item = items[idx]
+        let previousStatus = item.status
+        item.status = .transcribing
+        item.lastError = nil
+        try await saveMutatedItem(item)
+
+        let resolved = try Self.resolveVideoURL(from: item.videoFileBookmark)
+        defer {
+            if resolved.didStartAccessing {
+                resolved.url.stopAccessingSecurityScopedResource()
+            }
+        }
+        if let refreshed = resolved.refreshedBookmark {
+            item.videoFileBookmark = refreshed
+            try await saveMutatedItem(item)
+        }
+
+        do {
+            let transcript = try await transcriptionService.transcribe(mediaURL: resolved.url, locale: locale)
+            item.transcript = transcript
+
+            if let metadataDrafter {
+                let provider = profile.youtubeChannel?.thumbnailTemplate?.provider ?? .gemini
+                let drafted = try await metadataDrafter.draftMetadata(
+                    fromTranscript: transcript,
+                    provider: provider,
+                    channelConfig: profile.youtubeChannel
+                )
+                item.title = drafted.title
+                item.description = drafted.description
+                item.tags = drafted.tags
+                item.thumbnailPromptConcept = drafted.thumbnailConcept
+            }
+
+            item.status = (previousStatus == .uploaded) ? .uploaded : .draft
+            item.lastError = nil
+            try await saveMutatedItem(item)
+            return item
+        } catch {
+            item.status = previousStatus == .transcribing ? .draft : previousStatus
+            item.lastError = error.localizedDescription
+            try await saveMutatedItem(item)
+            throw error
+        }
+    }
+
+    /// Generates a `1280x720` JPEG (`< 2 MB`) AI thumbnail using the profile's `ThumbnailTemplate`,
+    /// saves it under `Application Support/CamSlamm/thumbnails/`, and links it to the queue item.
+    @discardableResult
+    public func generateThumbnail(
+        itemID: UUID,
+        profile: Profile,
+        thumbnailGenerator: AIThumbnailGenerator = AIThumbnailGenerator()
+    ) async throws -> UploadQueueItem {
+        guard let idx = items.firstIndex(where: { $0.id == itemID }) else {
+            throw UploadQueueError.itemNotFound(itemID)
+        }
+
+        var item = items[idx]
+        let previousStatus = item.status
+        item.status = .generatingThumbnail
+        item.lastError = nil
+        try await saveMutatedItem(item)
+
+        let template = profile.youtubeChannel?.thumbnailTemplate ?? ThumbnailTemplate()
+        let topic = item.thumbnailPromptConcept?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? item.thumbnailPromptConcept!
+            : item.title
+
+        do {
+            var referenceData: Data?
+            if let refBookmark = template.referenceImageBookmark {
+                if let resolved = try? Self.resolveVideoURL(from: refBookmark) {
+                    defer {
+                        if resolved.didStartAccessing {
+                            resolved.url.stopAccessingSecurityScopedResource()
+                        }
+                    }
+                    referenceData = try? Data(contentsOf: resolved.url)
+                }
+            }
+
+            let thumbDir = try await store.thumbnailsDirectory()
+            var cameraFrameData: Data?
+            if template.captureFrameFromCamera, let camFilename = item.cameraFrameFilename {
+                let camURL = thumbDir.appendingPathComponent(camFilename, isDirectory: false)
+                cameraFrameData = try? Data(contentsOf: camURL)
+            }
+
+            let jpegData = try await thumbnailGenerator.generateThumbnailJPEG(
+                topic: topic,
+                template: template,
+                referenceImageData: referenceData,
+                cameraFrameJPEGData: cameraFrameData
+            )
+
+            let filename = "thumb_\(item.id.uuidString).jpg"
+            let destURL = thumbDir.appendingPathComponent(filename, isDirectory: false)
+            try jpegData.write(to: destURL, options: .atomic)
+
+            item.localThumbnailFilename = filename
+            item.thumbnailAttached = false
+            item.status = (previousStatus == .uploaded) ? .uploaded : .draft
+            item.lastError = nil
+            try await saveMutatedItem(item)
+            return item
+        } catch {
+            item.status = previousStatus == .generatingThumbnail ? .draft : previousStatus
+            item.lastError = error.localizedDescription
+            try await saveMutatedItem(item)
+            throw error
+        }
+    }
+
     // MARK: - Private
 
     private func performResumableVideoUpload(

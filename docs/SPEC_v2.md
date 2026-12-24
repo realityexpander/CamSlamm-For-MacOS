@@ -596,7 +596,7 @@ enum BookmarkHelper {
 - [x] **Module 3 — OAuth, Upload Queue & YouTube Resumable Uploader** *(AI Effort: **Medium**)*
   - `ASWebAuthenticationSession` + PKCE custom URI OAuth + `channels.list(mine: true)` Brand Account check + per-profile Keychain storage.
   - Persistent `UploadQueueStore`, resumable `URLSession` uploader with byte-offset recovery, explicit `status.privacyStatus`, HTTP 403 `quotaExceeded` pause/retry state.
-- [ ] **Module 4 — On-Device Transcription & AI Thumbnails (BYOK)** *(AI Effort: **Medium**)*
+- [x] **Module 4 — On-Device Transcription & AI Thumbnails (BYOK)** *(AI Effort: **Medium**)*
   - `TranscriptionService` (`SpeechAnalyzer` on macOS 26+, `SFSpeechRecognizer` on macOS 14–25).
   - BYOK metadata drafting (Title, Description, Tags, Thumbnail Concept).
   - Gemini / OpenAI image generation + Core Image `1280×720` JPEG (`< 2 MB`) + `thumbnails.set` uploader.

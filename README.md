@@ -22,5 +22,5 @@ The Xcode project is generated dynamically from `project.yml` via **XcodeGen** a
 - [x] **Module 1:** Multi-Camera, Multi-Mic sync (`AVCaptureAudioDataOutput` + ring buffer/resampler), Feedback Detector, `ScreenCaptureKit` stream manager, Image/Animated GIF/Video/Text layer loaders
 - [x] **Module 2:** 60fps Core Image + Metal Scene Compositor (fade/slide/easing, borders, corner radius, rotation, camera effects, split-screen, global overlays, Preview Mode / Publish) & crash-safe fragmented `.mov` `AVAssetWriter` recorder
 - [x] **Module 3:** Multi-Account Google OAuth (`ASWebAuthenticationSession` + PKCE custom URI scheme + Brand Account check) & YouTube Resumable Upload Queue (byte-offset resume + HTTP 403 `quotaExceeded` pause)
-- [ ] **Module 4:** Optional On-Device Speech Transcription (`SpeechAnalyzer` / `SFSpeechRecognizer`) & BYOK AI Thumbnail Generator (`1280x720` JPEG)
+- [x] **Module 4:** Optional On-Device Speech Transcription (`SpeechAnalyzer` on macOS 26+ / `SFSpeechRecognizer` on macOS 14–25), BYOK Metadata Drafting, & BYOK AI Thumbnail Generator (`1280x720` JPEG `< 2 MB`)
 - [ ] **Module 5:** Ecamm-parity Multi-Window SwiftUI Workspace, Keyboard Shortcuts, and StoreKit 2 Paywall (`$7.99/mo`, 7-day trial)
