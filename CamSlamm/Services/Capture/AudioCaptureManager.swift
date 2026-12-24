@@ -37,7 +37,7 @@ public final class AudioCaptureManager {
     }
 
     deinit {
-        let (observers, sessions) = resources.withLock { res -> ([NSObjectProtocol], [MicrophoneSessionHandle]) in
+        let (observers, sessions) = resources.withLockUnchecked { res -> ([NSObjectProtocol], [MicrophoneSessionHandle]) in
             let obs = res.observers
             let sess = Array(res.sessions.values)
             res.observers.removeAll()
@@ -173,7 +173,7 @@ public final class AudioCaptureManager {
                 self?.refreshDevices()
             }
         }
-        resources.withLock { $0.observers = [connected, disconnected] }
+        resources.withLockUnchecked { $0.observers = [connected, disconnected] }
     }
 }
 

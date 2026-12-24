@@ -50,7 +50,7 @@ public final class LatestFrameStore<Key: Hashable & Sendable, Frame: Sendable>: 
     }
 
     public func removeFrame(for key: Key) {
-        lock.withLock { state in
+        _ = lock.withLock { state in
             state.removeValue(forKey: key)
         }
     }

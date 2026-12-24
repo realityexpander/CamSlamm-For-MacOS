@@ -74,7 +74,7 @@ public final class SandboxScreenPicker: NSObject, SCContentSharingPickerObserver
 @Observable
 @MainActor
 public final class ScreenCaptureManager {
-    public static let screenFrameKey = "screenShare"
+    public nonisolated static let screenFrameKey = "screenShare"
 
     public private(set) var isCapturing: Bool = false
     public private(set) var needsSelection: Bool = true
@@ -324,8 +324,7 @@ private final class ScreenStreamOutputProxy: NSObject, SCStreamOutput, SCStreamD
     ) {
         guard CMSampleBufferIsValid(sampleBuffer) else { return }
 
-        switch type {
-        case .screen:
+        if type == .screen {
             guard isCompleteScreenFrame(sampleBuffer),
                   let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
                 return
@@ -333,12 +332,8 @@ private final class ScreenStreamOutputProxy: NSObject, SCStreamOutput, SCStreamD
             let hostTime = CMClockGetTime(CMClockGetHostTimeClock())
             let wrapped = SendablePixelBuffer(pixelBuffer: pixelBuffer, hostTime: hostTime)
             frameStore.update(wrapped, for: ScreenCaptureManager.screenFrameKey)
-
-        case .audio:
+        } else if type == .audio {
             mixer.ingestSampleBuffer(sampleBuffer, source: .systemAudio)
-
-        @unknown default:
-            break
         }
     }
 

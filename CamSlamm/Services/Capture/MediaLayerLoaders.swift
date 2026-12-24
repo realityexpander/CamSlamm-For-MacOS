@@ -255,7 +255,7 @@ public final class VideoLayerLoader: Sendable {
             self.options = options
             self.mixer = mixer
 
-            let pixelBufferAttrs: [String: Any] = [
+            let pixelBufferAttrs: [String: Int] = [
                 kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
             ]
             self.videoOutput = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelBufferAttrs)

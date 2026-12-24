@@ -54,7 +54,7 @@ public final class AudioDriftResampler: Sendable {
         }
         guard outputFrameCount > 0 else { return 0 }
 
-        return state.withLock { st in
+        return state.withLockUnchecked { st in
             let available = ringBuffer.availableFrames
             let stagedFrames = st.staging.count / channels
             let totalBuffered = available + max(0, stagedFrames - Int(st.fractionalPosition))

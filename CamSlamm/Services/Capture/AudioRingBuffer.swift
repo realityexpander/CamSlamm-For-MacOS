@@ -67,7 +67,7 @@ public final class AudioRingBuffer: Sendable {
         let totalInputFrames = interleavedStereo.count / channels
         guard totalInputFrames > 0, let baseAddress = interleavedStereo.baseAddress else { return 0 }
 
-        return state.withLock { storage in
+        return state.withLockUnchecked { storage in
             let cap = storage.capacityFrames
 
             // If input alone exceeds capacity, only keep the newest `cap` frames.
@@ -133,7 +133,7 @@ public final class AudioRingBuffer: Sendable {
         let requestedFrames = min(frameCount, destination.count / channels)
         guard requestedFrames > 0, let dstBase = destination.baseAddress else { return 0 }
 
-        return state.withLock { storage in
+        return state.withLockUnchecked { storage in
             let cap = storage.capacityFrames
             let framesToRead = min(requestedFrames, storage.availableFrames)
 

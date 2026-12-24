@@ -274,7 +274,7 @@ public final class AudioMixerEngine: Sendable {
     }
 
     public func unregisterSource(_ kind: AudioSourceKind) {
-        state.withLock { st in
+        _ = state.withLock { st in
             st.channels.removeValue(forKey: kind.key)
         }
     }
@@ -412,19 +412,20 @@ public final class AudioMixerEngine: Sendable {
             systemAudioActive: systemActive && hasUnmutedMic
         )
 
+        let finalSourceLevels = sourceLevels
         let block = MixedAudioBlock(
             interleavedSamples: master,
             frameCount: frameCount,
             hostTime: hostTime,
             masterLevel: masterLevel,
-            sourceLevels: sourceLevels,
+            sourceLevels: finalSourceLevels,
             feedbackStatus: feedbackStatus
         )
 
         let (callback, snapshotCallback, shouldMonitor, monitorBuffer) = state.withLock { st in
             st.latestSnapshot = AudioMixerSnapshot(
                 masterLevel: masterLevel,
-                sourceLevels: sourceLevels,
+                sourceLevels: finalSourceLevels,
                 feedbackStatus: feedbackStatus
             )
             return (st.onMixedAudioBlock, st.onSnapshotUpdated, st.isMonitoringEnabled, st.monitorRingBuffer)
@@ -437,7 +438,7 @@ public final class AudioMixerEngine: Sendable {
         callback?(block)
         snapshotCallback?(AudioMixerSnapshot(
             masterLevel: masterLevel,
-            sourceLevels: sourceLevels,
+            sourceLevels: finalSourceLevels,
             feedbackStatus: feedbackStatus
         ))
 
@@ -461,7 +462,7 @@ public final class AudioMixerEngine: Sendable {
     }
 
     public func stop() {
-        let engineToStop: AVAudioEngine? = state.withLock { st in
+        let engineToStop: AVAudioEngine? = state.withLockUnchecked { st in
             st.isRunning = false
             st.mixTimer?.cancel()
             st.mixTimer = nil
@@ -478,7 +479,7 @@ public final class AudioMixerEngine: Sendable {
         feedbackDetector.setHeadphonelessMonitoringEnabled(enabled && !assumeHeadphonesConnected)
 
         if !enabled {
-            let engineToStop: AVAudioEngine? = state.withLock { st in
+            let engineToStop: AVAudioEngine? = state.withLockUnchecked { st in
                 st.isMonitoringEnabled = false
                 let eng = st.monitorEngine
                 st.monitorEngine = nil
@@ -524,7 +525,7 @@ public final class AudioMixerEngine: Sendable {
         engine.connect(sourceNode, to: engine.mainMixerNode, format: format)
         try engine.start()
 
-        state.withLock { st in
+        state.withLockUnchecked { st in
             st.monitorEngine = engine
         }
     }
