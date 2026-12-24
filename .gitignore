@@ -1,0 +1,21 @@
+# Xcode & XcodeGen
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+DerivedData/
+build/
+.build/
+
+# Secrets & Signing
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.p8
+ExportOptions.plist
+.env
+
+# macOS
+.DS_Store
+*.swp
+*~

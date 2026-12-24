@@ -1,0 +1,60 @@
+name: CamSlamm
+options:
+  bundleIdPrefix: com.camslamm
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+  defaultConfig: Release
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  CamSlamm:
+    type: application
+    platform: macOS
+    sources:
+      - path: CamSlamm
+    entitlements:
+      path: CamSlamm/Resources/CamSlamm.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.camslamm.app
+        INFOPLIST_FILE: CamSlamm/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: CamSlamm/Resources/CamSlamm.entitlements
+        ENABLE_APP_SANDBOX: YES
+        ENABLE_HARDENED_RUNTIME: YES
+        COMBINE_HIDPI_IMAGES: YES
+        GOOGLE_OAUTH_REVERSED_CLIENT_ID: com.googleusercontent.apps.REPLACE_WITH_CLIENT_ID
+
+  CamSlammTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: CamSlammTests
+    dependencies:
+      - target: CamSlamm
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.camslamm.app.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/CamSlamm.app/Contents/MacOS/CamSlamm"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  CamSlamm:
+    build:
+      targets:
+        CamSlamm: all
+        CamSlammTests: [test]
+    test:
+      config: Debug
+      targets:
+        - CamSlammTests
+    archive:
+      config: Release

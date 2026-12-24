@@ -1,0 +1,26 @@
+# CamSlamm for macOS
+
+A lightweight, native macOS (14.0+) multi-input video recorder, GPU scene compositor, optional on-device transcriber, BYOK AI thumbnail generator, and manual-queue YouTube uploader — built with SwiftUI, AVFoundation, ScreenCaptureKit, Core Image / Metal, and StoreKit 2.
+
+See [docs/SPEC_v2.md](docs/SPEC_v2.md) for the full architecture and product specification.
+
+## Build & CI (No Local Xcode Required)
+
+The Xcode project is generated dynamically from `project.yml` via **XcodeGen** and built on GitHub Actions (`macos-26` arm64 runner, Xcode 26.6).
+
+### Required GitHub Actions Secrets (for `release.yml`)
+- `MAC_CERT_P12_BASE64` — Mac App Store distribution `.p12` (base64)
+- `MAC_CERT_PASSWORD` — `.p12` password
+- `PROVISIONING_PROFILE_BASE64` — Mac App Store `.provisionprofile` (base64)
+- `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8_BASE64` — App Store Connect API key
+- `APPLE_TEAM_ID` — 10-character Apple Developer Team ID
+- `GOOGLE_OAUTH_CLIENT_ID` — iOS OAuth client ID from Google Cloud Console
+
+## Implementation Progress
+
+- [x] **Module 0:** Repository scaffold (`project.yml`, 4-entitlement App Sandbox, `Info.plist`, v2 Swift models, `BookmarkHelper`, `KeychainStore`, `JSONStore`, unit tests, `ci.yml`, `release.yml`)
+- [ ] **Module 1:** Multi-Camera, Multi-Mic sync (`AVCaptureAudioDataOutput` + ring buffer/resampler), `ScreenCaptureKit` stream manager, Image/Video layer loaders
+- [ ] **Module 2:** 60fps Core Image + Metal Scene Compositor & crash-safe fragmented `.mov` `AVAssetWriter` recorder
+- [ ] **Module 3:** Multi-Account Google OAuth (`ASWebAuthenticationSession` + PKCE custom URI scheme) & YouTube Resumable Upload Queue
+- [ ] **Module 4:** Optional On-Device Speech Transcription (`SpeechAnalyzer` / `SFSpeechRecognizer`) & BYOK AI Thumbnail Generator (`1280x720` JPEG)
+- [ ] **Module 5:** Ecamm-parity Multi-Window SwiftUI Workspace, Keyboard Shortcuts, and StoreKit 2 Paywall (`$7.99/mo`, 7-day trial)
