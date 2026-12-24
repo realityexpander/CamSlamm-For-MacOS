@@ -22,12 +22,19 @@ final class CamSlammModelsTests: XCTestCase {
             layers: [layer],
             audioMix: [AudioSourceMixConfig(id: "mic-1", gain: 1.0, isMuted: false)]
         )
+        let globalWatermark = VideoLayer(
+            name: "Channel Logo",
+            sourceType: .image(bookmark: Data([0xAA, 0xBB])),
+            frame: CGRect(x: 0.85, y: 0.05, width: 0.1, height: 0.1),
+            zIndex: 99
+        )
         let profile = Profile(
             name: "Primary Channel",
             resolution: .fhd1080p60,
             codec: .h264,
             container: .movFragmented,
             scenes: [scene],
+            globalLayers: [globalWatermark],
             youtubeChannel: YouTubeChannelConfig(
                 channelID: "UC123456",
                 channelTitle: "Test Channel",
@@ -41,6 +48,7 @@ final class CamSlammModelsTests: XCTestCase {
         XCTAssertEqual(loadedProfiles.first?.name, "Primary Channel")
         XCTAssertEqual(loadedProfiles.first?.container, .movFragmented)
         XCTAssertEqual(loadedProfiles.first?.scenes.first?.layers.count, 1)
+        XCTAssertEqual(loadedProfiles.first?.globalLayers.count, 1)
 
         let queueItem = UploadQueueItem(
             profileID: profile.id,

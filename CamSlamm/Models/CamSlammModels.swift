@@ -10,6 +10,7 @@ public struct Profile: Identifiable, Codable, Sendable {
     public var codec: VideoCodec
     public var container: RecordingContainer
     public var scenes: [Scene]
+    public var globalLayers: [VideoLayer] // "Show in All Scenes" overlays
     public var cameraEffects: [String: CameraEffectConfig] // Keyed by AVCaptureDevice.uniqueID
     public var outputFolderBookmark: Data?
     public var youtubeChannel: YouTubeChannelConfig?
@@ -22,6 +23,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         codec: VideoCodec = .h264,
         container: RecordingContainer = .movFragmented,
         scenes: [Scene] = [],
+        globalLayers: [VideoLayer] = [],
         cameraEffects: [String: CameraEffectConfig] = [:],
         outputFolderBookmark: Data? = nil,
         youtubeChannel: YouTubeChannelConfig? = nil,
@@ -33,6 +35,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         self.codec = codec
         self.container = container
         self.scenes = scenes
+        self.globalLayers = globalLayers
         self.cameraEffects = cameraEffects
         self.outputFolderBookmark = outputFolderBookmark
         self.youtubeChannel = youtubeChannel

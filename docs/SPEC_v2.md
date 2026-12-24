@@ -105,9 +105,10 @@ flowchart LR
 - **Supported Layer Types:**
   - Cameras (built-in and external USB webcams; supports Split Screen and PiP)
   - Screen Share (`ScreenCaptureKit` display or window)
-  - Image Overlays (PNG/JPEG/WebP with alpha, decoded once via `CIImage(contentsOf:)` and cached)
+  - Image Overlays (PNG/JPEG/WebP with alpha decoded once via `CIImage(contentsOf:)` and cached; **animated GIFs** decoded frame-by-frame via `ImageIO` `CGImageSource` with per-frame durations in the render loop)
   - Video Playback Layers (`.mp4`/`.mov`/ProRes 4444 alpha via `AVPlayer` + `AVPlayerItemVideoOutput` configured with `kCVPixelFormatType_32BGRA`)
   - Text / Lower-Third Overlays (configurable font, size, text/background colors, padding, corner radius, alignment)
+- **Show in All Scenes (Global Overlays):** `Profile.globalLayers` stores overlays (e.g., channel logos, watermarks, persistent lower-thirds) that render across every scene alongside the active scene's `layers`.
 - **Video Playback Controls:** `autoPlay`, `loop`, `hideOnFinish`, `resetOnShow`, and `isMuted` flags (audio mixed through the master audio mixer when unmuted).
 - **Layer Visibility, Styling & Transitions:**
   - Per-layer `isVisible` ("eyeball") toggle, `opacity`, `zIndex`, `cornerRadius`, `rotationDegrees`, optional `borderWidth` + `borderColorHex`.
@@ -179,7 +180,7 @@ Multi-window macOS workspace (`WindowGroup` + auxiliary `Window` scenes) so pane
 
 ### Auxiliary Floating Windows
 - **Scenes Window:** Ordered scene list with lock toggle and search bar.
-- **Overlays Window:** Layer stack with eyeball (`isVisible`), drag reorder (`zIndex`), opacity, border, rotation, video playback flags, and fade/slide transition + easing controls.
+- **Overlays Window:** Two-section layer stack (**SHOW IN ALL SCENES** for `Profile.globalLayers` and **SHOW IN CURRENT SCENE** for `Scene.layers`) with eyeball (`isVisible`), drag reorder (`zIndex`), opacity, border, rotation, video playback flags, and fade/slide transition + easing controls.
 - **Sound Levels Window:** Live dB meters (green/yellow/red), gain sliders, multi-USB mic selectors (toggle multiple active simultaneously), `ScreenCaptureKit` system audio app selector + meter, mute toggle, optional headphone monitor toggle, and feedback/echo warning icon (⚠️).
 - **Camera Switcher Window:** Live thumbnail grid of connected webcams for quick switching and split-screen selection.
 - **Camera Effects Window:** Per-camera zoom, crop, mirror, and framing offset controls.
@@ -300,6 +301,7 @@ struct Profile: Identifiable, Codable, Sendable {
     var codec: VideoCodec = .h264
     var container: RecordingContainer = .movFragmented
     var scenes: [Scene] = []
+    var globalLayers: [VideoLayer] = [] // "Show in All Scenes" overlays
     var cameraEffects: [String: CameraEffectConfig] = [:] // Keyed by AVCaptureDevice.uniqueID
     var outputFolderBookmark: Data?
     var youtubeChannel: YouTubeChannelConfig?
@@ -581,22 +583,24 @@ enum BookmarkHelper {
 
 ## 10. Implementation Roadmap (Modules 0–5)
 
-- [ ] **Module 0 — Repository Scaffold & CI**
+> **Reminder:** Before starting each module, set your AI effort level to match the module's target below.
+
+- [x] **Module 0 — Repository Scaffold & CI** *(AI Effort: **Low**)*
   - `project.yml` (XcodeGen), `CamSlamm.entitlements` (4 capabilities), `Info.plist` (camera/mic/speech usage + URL scheme), core v2 models, `BookmarkHelper`, Keychain wrapper, JSON store, and `.github/workflows/release.yml` (`macos-26`).
   - *Done when:* `xcodegen generate` + CI archive/type-check succeeds on `macos-26`.
-- [ ] **Module 1 — Capture & Multi-Mic Sync**
-  - Per-camera `AVCaptureSession` manager (`32BGRA`), per-USB-mic `AVCaptureAudioDataOutput` manager, host-time-synced lock-free ring buffer + drift resampler, echo/feedback detector, `ScreenCaptureKit` + `SCContentSharingPicker` manager, image/video layer loaders.
-- [ ] **Module 2 — GPU Compositor & Crash-Safe Recorder**
-  - 60fps `Core Image` + `Metal` scene compositor (`CVPixelBufferPool`, `LayerAnimationState`, border/rotation/easing, camera zoom/crop/mirror, Preview Mode dual-state).
+- [ ] **Module 1 — Capture & Multi-Mic Sync** *(AI Effort: **High**)*
+  - Per-camera `AVCaptureSession` manager (`32BGRA`), per-USB-mic `AVCaptureAudioDataOutput` manager, host-time-synced lock-free ring buffer + drift resampler, echo/feedback detector, `ScreenCaptureKit` + `SCContentSharingPicker` manager, image/animated GIF/video layer loaders.
+- [ ] **Module 2 — GPU Compositor & Crash-Safe Recorder** *(AI Effort: **High**)*
+  - 60fps `Core Image` + `Metal` scene compositor (`CVPixelBufferPool`, `LayerAnimationState`, border/rotation/easing, camera zoom/crop/mirror, global `globalLayers` + scene `layers`, Preview Mode dual-state).
   - `AVAssetWriter` recording engine outputting fragmented `.mov` (H.264 / HEVC + AAC 48kHz) + automatic `UploadQueueItem` draft creation on stop.
-- [ ] **Module 3 — OAuth, Upload Queue & YouTube Resumable Uploader**
+- [ ] **Module 3 — OAuth, Upload Queue & YouTube Resumable Uploader** *(AI Effort: **Medium**)*
   - `ASWebAuthenticationSession` + PKCE custom URI OAuth + `channels.list(mine: true)` Brand Account check + per-profile Keychain storage.
   - Persistent `UploadQueueStore`, resumable `URLSession` uploader with byte-offset recovery, explicit `status.privacyStatus`, HTTP 403 `quotaExceeded` pause/retry state.
-- [ ] **Module 4 — On-Device Transcription & AI Thumbnails (BYOK)**
+- [ ] **Module 4 — On-Device Transcription & AI Thumbnails (BYOK)** *(AI Effort: **Medium**)*
   - `TranscriptionService` (`SpeechAnalyzer` on macOS 26+, `SFSpeechRecognizer` on macOS 14–25).
   - BYOK metadata drafting (Title, Description, Tags, Thumbnail Concept).
   - Gemini / OpenAI image generation + Core Image `1280×720` JPEG (`< 2 MB`) + `thumbnails.set` uploader.
-- [ ] **Module 5 — Multi-Window SwiftUI Workspace & StoreKit 2 Paywall**
-  - Ecamm-parity Main Window + floating Scenes, Overlays, Sound Levels, Camera Switcher, Camera Effects, Upload Queue, and Preferences windows.
+- [ ] **Module 5 — Multi-Window SwiftUI Workspace & StoreKit 2 Paywall** *(AI Effort: **Medium**)*
+  - Ecamm-parity Main Window + floating Scenes, Overlays (**SHOW IN ALL SCENES** + **SHOW IN CURRENT SCENE**), Sound Levels, Camera Switcher, Camera Effects, Upload Queue, and Preferences windows.
   - Window Layout save/restore, `Move All Windows To`, `fn` / `⌃⌥H` chrome hiding, full menu + unmodified hotkey monitor with focus guard & `CommandGroup(replacing: .saveItem)`.
   - StoreKit 2 `SubscriptionManager` (`7-day free trial` + hard paywall with read-only local library access).
