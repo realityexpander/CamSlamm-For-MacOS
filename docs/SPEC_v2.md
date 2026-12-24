@@ -593,7 +593,7 @@ enum BookmarkHelper {
 - [x] **Module 2 — GPU Compositor & Crash-Safe Recorder** *(AI Effort: **High**)*
   - 60fps `Core Image` + `Metal` scene compositor (`CVPixelBufferPool`, `LayerAnimationState`, border/rotation/easing, camera zoom/crop/mirror, global `globalLayers` + scene `layers`, Preview Mode dual-state).
   - `AVAssetWriter` recording engine outputting fragmented `.mov` (H.264 / HEVC + AAC 48kHz) + automatic `UploadQueueItem` draft creation on stop.
-- [ ] **Module 3 — OAuth, Upload Queue & YouTube Resumable Uploader** *(AI Effort: **Medium**)*
+- [x] **Module 3 — OAuth, Upload Queue & YouTube Resumable Uploader** *(AI Effort: **Medium**)*
   - `ASWebAuthenticationSession` + PKCE custom URI OAuth + `channels.list(mine: true)` Brand Account check + per-profile Keychain storage.
   - Persistent `UploadQueueStore`, resumable `URLSession` uploader with byte-offset recovery, explicit `status.privacyStatus`, HTTP 403 `quotaExceeded` pause/retry state.
 - [ ] **Module 4 — On-Device Transcription & AI Thumbnails (BYOK)** *(AI Effort: **Medium**)*
