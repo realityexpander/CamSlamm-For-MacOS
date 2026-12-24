@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct CamSlammApp: App {
-    var body: some Scene {
+    var body: some SwiftUI.Scene {
         WindowGroup("CamSlamm") {
             ContentView()
         }
