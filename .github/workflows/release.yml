@@ -42,6 +42,8 @@ jobs:
           security import "$RUNNER_TEMP/mac_cert.p12" -P "$MAC_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
+          security find-identity -v "$KEYCHAIN_PATH"
 
           echo "$PROVISIONING_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/CamSlamm.provisionprofile"
           security cms -D -i "$RUNNER_TEMP/CamSlamm.provisionprofile" > "$RUNNER_TEMP/profile.plist"
