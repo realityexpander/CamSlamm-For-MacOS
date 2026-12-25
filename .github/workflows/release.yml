@@ -57,7 +57,7 @@ jobs:
             -archivePath "$RUNNER_TEMP/CamSlamm.xcarchive" \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="Apple Distribution"
+            CODE_SIGN_IDENTITY="3rd Party Mac Developer Application"
 
       - name: Export Mac App Store package
         env:
