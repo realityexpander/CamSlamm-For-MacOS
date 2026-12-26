@@ -1,4 +1,4 @@
-# CamSlamm for macOS
+# CamSlamm for YouTube Creators
 
 A lightweight, native macOS (14.0+) multi-input video recorder, GPU scene compositor, optional on-device transcriber, BYOK AI thumbnail generator, and manual-queue YouTube uploader — built with SwiftUI, AVFoundation, ScreenCaptureKit, Core Image / Metal, and StoreKit 2.
 
