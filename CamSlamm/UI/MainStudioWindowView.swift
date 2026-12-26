@@ -59,7 +59,7 @@ public struct MainStudioWindowView: View {
                     appState.createEmptyScene()
                 }
                 Button("Open Scenes Window") {
-                    openWindow(id: CamSlammWindowID.scenes)
+                    FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.scenes, appState: appState)
                 }
             } label: {
                 Label(appState.editableScene.name, systemImage: "rectangle.stack")
@@ -103,7 +103,11 @@ public struct MainStudioWindowView: View {
 
     private func toolbarPanelButton(icon: String, help: String, id: String) -> some View {
         Button {
-            openWindow(id: id)
+            if FloatingPanelManager.shared.isFloatingPanel(id) {
+                FloatingPanelManager.shared.showPanel(id: id, appState: appState)
+            } else {
+                openWindow(id: id)
+            }
         } label: {
             Image(systemName: icon)
                 .frame(width: 24, height: 22)

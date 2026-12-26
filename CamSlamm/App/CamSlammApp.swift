@@ -14,36 +14,8 @@ struct CamSlammApp: App {
             CamSlammCommands(appState: appState)
         }
 
-        // Auxiliary Floating Windows (float above Main Studio and other windows)
-        Window("Scenes", id: CamSlammWindowID.scenes) {
-            ScenesWindowView(appState: appState)
-                .floatingStudioWindow()
-        }
-        .defaultSize(width: 280, height: 420)
-
-        Window("Compositing", id: CamSlammWindowID.overlays) {
-            OverlaysWindowView(appState: appState)
-                .floatingStudioWindow()
-        }
-        .defaultSize(width: 340, height: 540)
-
-        Window("Sound Levels", id: CamSlammWindowID.soundLevels) {
-            SoundLevelsWindowView(appState: appState)
-                .floatingStudioWindow()
-        }
-        .defaultSize(width: 320, height: 440)
-
-        Window("Camera Switcher", id: CamSlammWindowID.cameraSwitcher) {
-            CameraSwitcherWindowView(appState: appState)
-                .floatingStudioWindow()
-        }
-        .defaultSize(width: 380, height: 300)
-
-        Window("Camera Effects", id: CamSlammWindowID.cameraEffects) {
-            CameraEffectsWindowView(appState: appState)
-                .floatingStudioWindow()
-        }
-        .defaultSize(width: 340, height: 380)
+        // Note: Scenes, Compositing, Sound Levels, Camera Switcher, and Camera Effects
+        // are managed as thin-titlebar floating NSPanels via FloatingPanelManager.
 
         Window("Upload Queue", id: CamSlammWindowID.uploadQueue) {
             UploadQueueWindowView(appState: appState)
@@ -300,10 +272,14 @@ private struct CamSlammCommands: Commands {
 
         // Camera & Mic Menu
         CommandMenu("Camera & Mic") {
-            Button("Show Camera Switcher Window") { openWindow(id: CamSlammWindowID.cameraSwitcher) }
+            Button("Show Camera Switcher Window") {
+                FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.cameraSwitcher, appState: appState)
+            }
                 .keyboardShortcut(";", modifiers: [.shift, .command])
 
-            Button("Show Camera Effects Window") { openWindow(id: CamSlammWindowID.cameraEffects) }
+            Button("Show Camera Effects Window") {
+                FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.cameraEffects, appState: appState)
+            }
 
             Button("Select All Cameras (Split Screen)") { appState.selectAllCamerasSplitScreen() }
                 .keyboardShortcut("a", modifiers: [.option, .command])
@@ -321,12 +297,18 @@ private struct CamSlammCommands: Commands {
         CommandGroup(after: .windowList) {
             Divider()
 
-            Button("Scenes Window") { openWindow(id: CamSlammWindowID.scenes) }
+            Button("Scenes Window") {
+                FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.scenes, appState: appState)
+            }
 
-            Button("Compositing Window") { openWindow(id: CamSlammWindowID.overlays) }
+            Button("Compositing Window") {
+                FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.overlays, appState: appState)
+            }
                 .keyboardShortcut("]", modifiers: [.command])
 
-            Button("Sound Levels Window") { openWindow(id: CamSlammWindowID.soundLevels) }
+            Button("Sound Levels Window") {
+                FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.soundLevels, appState: appState)
+            }
                 .keyboardShortcut("=", modifiers: [.command])
 
             Button("Hide / Show Window Controls") {
@@ -360,39 +342,5 @@ private struct CamSlammCommands: Commands {
                 }
             }
         }
-    }
-}
-
-// MARK: - Floating Studio Window Helper
-
-private struct FloatingWindowAccessor: NSViewRepresentable {
-    func makeNSView(context: Context) -> FloatingWindowHostView {
-        FloatingWindowHostView()
-    }
-
-    func updateNSView(_ nsView: FloatingWindowHostView, context: Context) {
-        nsView.configureWindowIfNeeded()
-    }
-}
-
-private final class FloatingWindowHostView: NSView {
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        configureWindowIfNeeded()
-    }
-
-    func configureWindowIfNeeded() {
-        guard let window else { return }
-        if window.level != .floating {
-            window.level = .floating
-        }
-        window.hidesOnDeactivate = false
-        window.collectionBehavior.insert(.fullScreenAuxiliary)
-    }
-}
-
-private extension View {
-    func floatingStudioWindow() -> some View {
-        background(FloatingWindowAccessor())
     }
 }
