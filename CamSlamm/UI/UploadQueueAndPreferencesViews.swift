@@ -337,11 +337,11 @@ private struct UploadQueueItemInspector: View {
 
 public struct PreferencesWindowView: View {
     @Bindable var appState: AppState
+    @Environment(\.openWindow) private var openWindow
     @State private var geminiKey: String = ""
     @State private var openAIKey: String = ""
     @State private var keyStatus: String?
     @State private var oauthStatus: String?
-    @State private var newProfileName: String = ""
 
     public init(appState: AppState) {
         self.appState = appState
@@ -414,6 +414,15 @@ public struct PreferencesWindowView: View {
                         }
 
                         Button {
+                            appState.inspectedProfileID = profile.id
+                            openWindow(id: CamSlammWindowID.profileInfo)
+                        } label: {
+                            Image(systemName: "info.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Open Profile Information")
+
+                        Button {
                             _ = appState.duplicateProfile(id: profile.id)
                         } label: {
                             Image(systemName: "plus.square.on.square")
@@ -432,7 +441,11 @@ public struct PreferencesWindowView: View {
                     }
                     .padding(.vertical, 4)
                     .contentShape(Rectangle())
-                    .onTapGesture {
+                    .onTapGesture(count: 2) {
+                        appState.inspectedProfileID = profile.id
+                        openWindow(id: CamSlammWindowID.profileInfo)
+                    }
+                    .onTapGesture(count: 1) {
                         appState.selectProfile(id: profile.id)
                     }
                 }
@@ -440,22 +453,24 @@ public struct PreferencesWindowView: View {
 
             Divider()
 
-            VStack(spacing: 10) {
+            VStack(spacing: 8) {
                 HStack(spacing: 8) {
-                    TextField("New Profile Name", text: $newProfileName)
-                        .textFieldStyle(.roundedBorder)
-                    Button("Add Profile") {
-                        _ = appState.createProfile(name: newProfileName)
-                        newProfileName = ""
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-
-                HStack(spacing: 8) {
-                    Text("Active: \(appState.activeProfile.name)")
+                    Text("Double-click a profile to edit its settings and YouTube credentials.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
+                }
+
+                HStack(spacing: 8) {
+                    Button("New Profile...") {
+                        let created = appState.createProfile(name: "Channel \(appState.profiles.count + 1)")
+                        appState.inspectedProfileID = created.id
+                        openWindow(id: CamSlammWindowID.profileInfo)
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    Spacer()
+
                     Button("Save Profile to File...") {
                         appState.exportActiveProfileToFile()
                     }
@@ -708,5 +723,212 @@ public struct PaywallView: View {
         }
         .padding(24)
         .frame(minWidth: 460, minHeight: 340)
+    }
+}
+
+// MARK: - 9. Profile Information Window
+
+public struct ProfileInformationWindowView: View {
+    @Bindable var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+    @State private var oauthStatus: String?
+    @State private var isAuthorizing: Bool = false
+
+    public init(appState: AppState) {
+        self.appState = appState
+    }
+
+    private var profile: Profile {
+        appState.inspectedProfile
+    }
+
+    public var body: some View {
+        let current = profile
+        let hasTokens = appState.oauthManager.hasCredentials(forProfileID: current.id)
+        let isActive = current.id == appState.activeProfileID
+
+        VStack(spacing: 0) {
+            Form {
+                Section("Profile") {
+                    TextField("Profile Name", text: Binding(
+                        get: { current.name },
+                        set: { newValue in
+                            var updated = current
+                            updated.name = newValue
+                            appState.updateProfile(updated)
+                        }
+                    ))
+
+                    HStack {
+                        Text("Status")
+                        Spacer()
+                        if isActive {
+                            Label("Active Profile", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                                .font(.callout)
+                        } else {
+                            Button("Set as Active Profile") {
+                                appState.selectProfile(id: current.id)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+
+                Section("YouTube Upload Credentials") {
+                    if let channel = current.youtubeChannel {
+                        LabeledContent("Connected Channel", value: channel.channelTitle)
+                        LabeledContent("Channel ID", value: channel.channelID)
+                        LabeledContent("Credentials") {
+                            Text(hasTokens ? "Authorized in Keychain" : "Sign-in required on this Mac")
+                                .foregroundStyle(hasTokens ? .green : .orange)
+                        }
+
+                        HStack(spacing: 10) {
+                            Button(hasTokens ? "Switch YouTube Account..." : "Sign In / Reconnect YouTube...") {
+                                connectYouTube(for: current)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(isAuthorizing)
+
+                            Button("Disconnect", role: .destructive) {
+                                try? appState.oauthManager.disconnectProfile(profileID: current.id)
+                                var updated = current
+                                updated.youtubeChannel = nil
+                                appState.updateProfile(updated)
+                                oauthStatus = "Disconnected YouTube channel."
+                            }
+                            .disabled(isAuthorizing)
+                        }
+                    } else {
+                        Text("Connect a Google / YouTube account to upload recordings from \"\(current.name)\". Each profile stores its own isolated OAuth credentials in Keychain.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        Button("Connect YouTube Channel (OAuth + PKCE)") {
+                            connectYouTube(for: current)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isAuthorizing)
+                    }
+
+                    if let oauthStatus {
+                        Text(oauthStatus)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Section("Recording & Output") {
+                    Picker("Resolution", selection: Binding(
+                        get: { current.resolution },
+                        set: { val in
+                            var updated = current
+                            updated.resolution = val
+                            appState.updateProfile(updated)
+                        }
+                    )) {
+                        Text("1080p 60fps").tag(VideoResolution.fhd1080p60)
+                        Text("4K 30fps").tag(VideoResolution.uhd4K30)
+                    }
+
+                    Picker("Codec", selection: Binding(
+                        get: { current.codec },
+                        set: { val in
+                            var updated = current
+                            updated.codec = val
+                            appState.updateProfile(updated)
+                        }
+                    )) {
+                        Text("H.264 (Max Compatibility)").tag(VideoCodec.h264)
+                        Text("HEVC (Smaller Files)").tag(VideoCodec.hevc)
+                    }
+
+                    Picker("Container", selection: Binding(
+                        get: { current.container },
+                        set: { val in
+                            var updated = current
+                            updated.container = val
+                            appState.updateProfile(updated)
+                        }
+                    )) {
+                        Text("Fragmented .mov (Crash-Safe Default)").tag(RecordingContainer.movFragmented)
+                        Text(".mp4").tag(RecordingContainer.mp4)
+                    }
+
+                    Toggle("Auto-Transcribe & Draft Metadata After Recording", isOn: Binding(
+                        get: { current.autoTranscribeAfterRecording },
+                        set: { val in
+                            var updated = current
+                            updated.autoTranscribeAfterRecording = val
+                            appState.updateProfile(updated)
+                        }
+                    ))
+
+                    HStack {
+                        Text("Output Folder")
+                        Spacer()
+                        Text(current.outputFolderBookmark == nil ? "Not Selected" : "Configured")
+                            .foregroundStyle(.secondary)
+                        Button("Choose...") {
+                            _ = appState.chooseOutputFolder(forProfileID: current.id)
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+
+            Divider()
+
+            HStack {
+                Button("Save Profile to File...") {
+                    appState.exportProfileToFile(current)
+                }
+
+                Spacer()
+
+                Button("Done") {
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: [])
+            }
+            .padding(12)
+        }
+        .frame(minWidth: 500, minHeight: 480)
+        .onChange(of: current.id) { _, _ in
+            oauthStatus = nil
+        }
+    }
+
+    private func connectYouTube(for targetProfile: Profile) {
+        let profileID = targetProfile.id
+        isAuthorizing = true
+        oauthStatus = "Opening Google sign-in..."
+        Task {
+            defer { isAuthorizing = false }
+            do {
+                let auth = try await appState.oauthManager.authorizeProfile(profileID: profileID)
+                if let conflict = GoogleOAuthManager.conflictingProfileName(
+                    forChannelID: auth.channelID,
+                    excludingProfileID: profileID,
+                    in: appState.profiles
+                ) {
+                    oauthStatus = "Connected \(auth.channelTitle) (Note: also linked to profile \"\(conflict)\")."
+                } else {
+                    oauthStatus = "Connected \(auth.channelTitle)."
+                }
+                if var updated = appState.profiles.first(where: { $0.id == profileID }) {
+                    updated.youtubeChannel = YouTubeChannelConfig(
+                        channelID: auth.channelID,
+                        channelTitle: auth.channelTitle
+                    )
+                    appState.updateProfile(updated)
+                }
+            } catch {
+                oauthStatus = "Sign-in failed: \(error.localizedDescription)"
+            }
+        }
     }
 }

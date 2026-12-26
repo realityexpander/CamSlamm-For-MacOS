@@ -48,7 +48,12 @@ struct CamSlammApp: App {
         Window("Preferences", id: CamSlammWindowID.preferences) {
             PreferencesWindowView(appState: appState)
         }
-        .defaultSize(width: 580, height: 440)
+        .defaultSize(width: 600, height: 460)
+
+        Window("Profile Information", id: CamSlammWindowID.profileInfo) {
+            ProfileInformationWindowView(appState: appState)
+        }
+        .defaultSize(width: 520, height: 500)
     }
 }
 
@@ -89,27 +94,16 @@ private struct CamSlammCommands: Commands {
 
             Divider()
 
+            Button("New Profile...") {
+                let created = appState.createProfile(name: "Channel \(appState.profiles.count + 1)")
+                appState.inspectedProfileID = created.id
+                openWindow(id: CamSlammWindowID.profileInfo)
+            }
             Button("Save Profile...") {
                 appState.exportActiveProfileToFile()
             }
             Button("Open Profile...") {
                 appState.importProfileFromFile()
-            }
-
-            Divider()
-
-            Button("Save All Scenes...") {
-                appState.exportAllScenesToFile()
-            }
-            Button("Open Scenes...") {
-                appState.importAllScenesFromFile()
-            }
-
-            Button("Save Current Scene...") {
-                appState.exportSceneToFile()
-            }
-            Button("Open Scene...") {
-                appState.importSingleSceneFromFile()
             }
         }
 
@@ -229,6 +223,24 @@ private struct CamSlammCommands: Commands {
 
             Button("Last Used Scene") { appState.selectLastUsedScene() }
                 .keyboardShortcut(.delete, modifiers: [.command])
+
+            Divider()
+
+            Button("Save Current Scene...") {
+                appState.exportSceneToFile()
+            }
+            Button("Open Scene...") {
+                appState.importSingleSceneFromFile()
+            }
+
+            Divider()
+
+            Button("Save All Scenes...") {
+                appState.exportAllScenesToFile()
+            }
+            Button("Open Scenes...") {
+                appState.importAllScenesFromFile()
+            }
         }
 
         // Source Menu

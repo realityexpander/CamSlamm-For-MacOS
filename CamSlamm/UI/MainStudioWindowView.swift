@@ -183,7 +183,13 @@ public struct MainStudioWindowView: View {
                 }
                 Divider()
                 Button("New Profile...") {
-                    _ = appState.createProfile(name: "Channel \(appState.profiles.count + 1)")
+                    let created = appState.createProfile(name: "Channel \(appState.profiles.count + 1)")
+                    appState.inspectedProfileID = created.id
+                    openWindow(id: CamSlammWindowID.profileInfo)
+                }
+                Button("Profile Information...") {
+                    appState.inspectedProfileID = appState.activeProfileID
+                    openWindow(id: CamSlammWindowID.profileInfo)
                 }
                 Button("Duplicate Current Profile") {
                     _ = appState.duplicateProfile(id: appState.activeProfileID)

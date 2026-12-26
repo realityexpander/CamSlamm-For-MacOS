@@ -11,6 +11,7 @@ public enum CamSlammWindowID {
     public static let cameraEffects = "camera-effects-panel"
     public static let uploadQueue = "upload-queue-panel"
     public static let preferences = "preferences-panel"
+    public static let profileInfo = "profile-info-panel"
 }
 
 public struct SavedWindowLayout: Identifiable, Codable, Sendable, Equatable {

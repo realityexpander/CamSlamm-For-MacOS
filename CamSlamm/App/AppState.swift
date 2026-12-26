@@ -19,6 +19,7 @@ public final class AppState {
 
     public var profiles: [Profile] = []
     public var activeProfileID: UUID
+    public var inspectedProfileID: UUID?
     public var selectedLayerID: UUID? {
         didSet {
             guard !isSyncingSelection else { return }
@@ -162,6 +163,22 @@ public final class AppState {
             syncRenderPlan()
             persistProfilesAsync()
         }
+    }
+
+    public var inspectedProfile: Profile {
+        if let id = inspectedProfileID, let match = profiles.first(where: { $0.id == id }) {
+            return match
+        }
+        return activeProfile
+    }
+
+    public func updateProfile(_ updated: Profile) {
+        guard let idx = profiles.firstIndex(where: { $0.id == updated.id }) else { return }
+        profiles[idx] = updated
+        if updated.id == activeProfileID {
+            syncRenderPlan()
+        }
+        persistProfilesAsync()
     }
 
     public var editableScene: Scene {
@@ -441,7 +458,10 @@ public final class AppState {
     }
 
     public func exportActiveProfileToFile() {
-        let profile = activeProfile
+        exportProfileToFile(activeProfile)
+    }
+
+    public func exportProfileToFile(_ profile: Profile) {
         let panel = NSSavePanel()
         panel.title = "Save Profile"
         panel.allowedContentTypes = [StudioDocumentExporter.profileContentType, .json]
@@ -1367,7 +1387,7 @@ public final class AppState {
     }
 
     @discardableResult
-    public func chooseOutputFolder() -> Bool {
+    public func chooseOutputFolder(forProfileID profileID: UUID? = nil) -> Bool {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -1377,9 +1397,11 @@ public final class AppState {
               let bookmark = try? BookmarkHelper.createBookmark(for: url) else {
             return false
         }
-        var profile = activeProfile
-        profile.outputFolderBookmark = bookmark
-        activeProfile = profile
+        let targetID = profileID ?? activeProfileID
+        if var target = profiles.first(where: { $0.id == targetID }) {
+            target.outputFolderBookmark = bookmark
+            updateProfile(target)
+        }
         return true
     }
 

@@ -348,4 +348,31 @@ final class Module5WorkspaceTests: XCTestCase {
         let afterSingle = state.layersInDisplayOrder(scope: .scene)
         XCTAssertEqual(afterSingle.map(\.name), ["Layer 1", "Layer 4", "Layer 5", "Layer 2", "Layer 3"])
     }
+
+    @MainActor
+    func testInspectedProfileEditingUpdatesNonActiveProfile() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammInspectedProfileTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        let firstID = state.activeProfileID
+        let second = state.createProfile(name: "Secondary Channel")
+        XCTAssertEqual(state.activeProfileID, second.id)
+
+        // Inspect the first (non-active) profile and update its name & YouTube channel
+        state.inspectedProfileID = firstID
+        XCTAssertEqual(state.inspectedProfile.id, firstID)
+
+        var edited = state.inspectedProfile
+        edited.name = "Main Studio Renamed"
+        edited.youtubeChannel = YouTubeChannelConfig(channelID: "UC_MAIN_123", channelTitle: "Main YT")
+        state.updateProfile(edited)
+
+        XCTAssertEqual(state.inspectedProfile.name, "Main Studio Renamed")
+        XCTAssertEqual(state.inspectedProfile.youtubeChannel?.channelTitle, "Main YT")
+        // Active profile remains unchanged
+        XCTAssertEqual(state.activeProfile.name, "Secondary Channel")
+    }
 }
