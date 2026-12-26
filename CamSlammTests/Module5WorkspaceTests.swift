@@ -188,4 +188,47 @@ final class Module5WorkspaceTests: XCTestCase {
         let accent = try XCTUnwrap(TextLayerRenderer.parseHexColor("#33669980"))
         XCTAssertEqual(TextLayerRenderer.hexString(from: accent), "#33669980")
     }
+
+    @MainActor
+    func testLayerLockDragDropReorderAndNumericStepper() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammLockTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        state.addShapeOverlay(scope: .scene, fillColorHex: "#FF0000FF")
+        let firstID = try XCTUnwrap(state.selectedLayerID)
+        state.addShapeOverlay(scope: .scene, fillColorHex: "#00FF00FF")
+        let secondID = try XCTUnwrap(state.selectedLayerID)
+
+        // Lock second layer
+        state.toggleLayerLock(id: secondID, scope: .scene)
+        XCTAssertTrue(state.selectedLayer?.isLocked == true)
+
+        // Locked layer blocks move/edit/delete
+        let originalFrame = try XCTUnwrap(state.selectedLayer?.frame)
+        state.nudgeSelectedOverlay(dx: 0.1, dy: 0.1)
+        XCTAssertEqual(state.selectedLayer?.frame, originalFrame)
+        state.deleteSelectedLayer()
+        XCTAssertEqual(state.editableScene.layers.count, 2)
+
+        // Locked layer STILL allows drag-and-drop z-order reordering
+        state.moveLayer(draggedID: secondID, toTargetID: firstID, scope: .scene)
+        let sorted = state.editableScene.layers.sorted { $0.zIndex > $1.zIndex }
+        XCTAssertEqual(sorted.first?.id, firstID)
+        XCTAssertEqual(sorted.last?.id, secondID)
+
+        // Deselect clears selection
+        state.clearLayerSelection()
+        XCTAssertNil(state.selectedLayerID)
+
+        // Numeric stepper: ±1, Shift ±10, clamped to bounds
+        XCTAssertEqual(NumericStepperMath.steppedValue(current: 50, direction: 1, shiftPressed: false, range: 0...100), 51)
+        XCTAssertEqual(NumericStepperMath.steppedValue(current: 50, direction: -1, shiftPressed: false, range: 0...100), 49)
+        XCTAssertEqual(NumericStepperMath.steppedValue(current: 50, direction: 1, shiftPressed: true, range: 0...100), 60)
+        XCTAssertEqual(NumericStepperMath.steppedValue(current: 50, direction: -1, shiftPressed: true, range: 0...100), 40)
+        XCTAssertEqual(NumericStepperMath.steppedValue(current: 95, direction: 1, shiftPressed: true, range: 0...100), 100)
+        XCTAssertEqual(NumericStepperMath.steppedValue(current: -175, direction: -1, shiftPressed: true, range: -180...180), -180)
+    }
 }

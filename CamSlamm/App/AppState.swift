@@ -592,7 +592,19 @@ public final class AppState {
         syncRenderPlan()
     }
 
-    public func updateLayer(_ updated: VideoLayer, scope: OverlayScope, persist: Bool = true) {
+    public func clearLayerSelection() {
+        selectedLayerID = nil
+    }
+
+    public func updateLayer(
+        _ updated: VideoLayer,
+        scope: OverlayScope,
+        persist: Bool = true,
+        allowLockedEdit: Bool = false
+    ) {
+        if !allowLockedEdit, let existing = layer(withID: updated.id, scope: scope), existing.isLocked {
+            return
+        }
         switch scope {
         case .global:
             if !profiles.isEmpty {
@@ -658,11 +670,32 @@ public final class AppState {
         syncRenderPlan()
     }
 
+    /// Reorders layers by dragging one layer onto another in the Compositing list (works even on locked layers).
+    public func moveLayer(draggedID: UUID, toTargetID targetID: UUID, scope: OverlayScope) {
+        guard draggedID != targetID else { return }
+        let currentLayers: [VideoLayer] = (scope == .global ? activeProfile.globalLayers : editableScene.layers)
+            .sorted { $0.zIndex > $1.zIndex }
+        guard let fromIndex = currentLayers.firstIndex(where: { $0.id == draggedID }),
+              let toIndex = currentLayers.firstIndex(where: { $0.id == targetID }) else {
+            return
+        }
+        let destination = toIndex > fromIndex ? toIndex + 1 : toIndex
+        reorderLayers(fromOffsets: IndexSet(integer: fromIndex), toOffset: destination, scope: scope)
+    }
+
+    public func toggleLayerLock(id: UUID, scope: OverlayScope) {
+        guard var target = layer(withID: id, scope: scope) else { return }
+        recordUndoSnapshot()
+        target.isLocked.toggle()
+        updateLayer(target, scope: scope, persist: true, allowLockedEdit: true)
+    }
+
     public func duplicateSelectedLayer() {
         guard var copy = selectedLayer else { return }
         recordUndoSnapshot()
         copy.id = UUID()
         copy.name = "\(copy.name) Copy"
+        copy.isLocked = false
         copy.frame.origin.x = min(max(0, 1.0 - copy.frame.width), copy.frame.origin.x + 0.03)
         copy.frame.origin.y = min(max(0, 1.0 - copy.frame.height), copy.frame.origin.y + 0.03)
         copy.zIndex = nextZIndex(in: selectedLayerScope)
@@ -671,7 +704,9 @@ public final class AppState {
     }
 
     public func deleteSelectedLayer() {
-        guard let id = selectedLayerID else { return }
+        guard let id = selectedLayerID,
+              let target = selectedLayer,
+              !target.isLocked else { return }
         recordUndoSnapshot()
         switch selectedLayerScope {
         case .global:
@@ -694,11 +729,11 @@ public final class AppState {
         guard var layer = layer(withID: id, scope: scope) else { return }
         recordUndoSnapshot()
         layer.isVisible.toggle()
-        updateLayer(layer, scope: scope)
+        updateLayer(layer, scope: scope, persist: true, allowLockedEdit: true)
     }
 
     public func resizeSelectedOverlay(scaleFactor: CGFloat) {
-        guard var layer = selectedLayer else { return }
+        guard var layer = selectedLayer, !layer.isLocked else { return }
         recordUndoSnapshot()
         let cx = layer.frame.midX
         let cy = layer.frame.midY
@@ -714,7 +749,7 @@ public final class AppState {
     }
 
     public func nudgeSelectedOverlay(dx: CGFloat, dy: CGFloat) {
-        guard var layer = selectedLayer else { return }
+        guard var layer = selectedLayer, !layer.isLocked else { return }
         let newX = max(0, min(1.0 - layer.frame.width, layer.frame.origin.x + dx))
         let newY = max(0, min(1.0 - layer.frame.height, layer.frame.origin.y + dy))
         layer.frame.origin = CGPoint(x: newX, y: newY)
@@ -722,7 +757,7 @@ public final class AppState {
     }
 
     public func cutSelectedOverlay() {
-        guard let current = selectedLayer else { return }
+        guard let current = selectedLayer, !current.isLocked else { return }
         copiedLayer = current
         hasCopiedOverlay = true
         deleteSelectedLayer()
@@ -739,6 +774,7 @@ public final class AppState {
         recordUndoSnapshot()
         copy.id = UUID()
         copy.name = "\(copy.name) Copy"
+        copy.isLocked = false
         copy.frame.origin.x = min(max(0, 1.0 - copy.frame.width), copy.frame.origin.x + 0.03)
         copy.frame.origin.y = min(max(0, 1.0 - copy.frame.height), copy.frame.origin.y + 0.03)
         copy.zIndex = nextZIndex(in: selectedLayerScope)
@@ -758,7 +794,7 @@ public final class AppState {
     }
 
     public func pasteOverlaySettings() {
-        guard let source = copiedLayer, var target = selectedLayer else { return }
+        guard let source = copiedLayer, var target = selectedLayer, !target.isLocked else { return }
         recordUndoSnapshot()
         target.opacity = source.opacity
         target.cornerRadius = source.cornerRadius
@@ -774,6 +810,7 @@ public final class AppState {
         guard let source = copiedLayer,
               case .text(_, let sourceStyle) = source.sourceType,
               var target = selectedLayer,
+              !target.isLocked,
               case .text(let targetContent, _) = target.sourceType else { return }
         recordUndoSnapshot()
         target.sourceType = .text(content: targetContent, style: sourceStyle)

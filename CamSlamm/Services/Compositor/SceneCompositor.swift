@@ -565,7 +565,13 @@ public final class SceneCompositor: Sendable {
         let rect = CGRect(x: inset, y: inset, width: max(1, CGFloat(w) - borderWidth), height: max(1, CGFloat(h) - borderWidth))
         let r = max(0, min(cornerRadius, min(rect.width, rect.height) * 0.5))
         let path = CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
-        ctx.setStrokeColor(color.cgColor)
+        let srgb = color.usingColorSpace(.sRGB) ?? color
+        ctx.setStrokeColor(
+            red: srgb.redComponent,
+            green: srgb.greenComponent,
+            blue: srgb.blueComponent,
+            alpha: srgb.alphaComponent
+        )
         ctx.setLineWidth(borderWidth)
         ctx.addPath(path)
         ctx.strokePath()

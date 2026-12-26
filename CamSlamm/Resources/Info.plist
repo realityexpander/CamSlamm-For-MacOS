@@ -22,6 +22,10 @@
 	<string>public.app-category.video</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>NSHumanReadableCopyright</key>
+	<string>©2026 Chris Athanas</string>
 	<key>NSCameraUsageDescription</key>
 	<string>CamSlamm uses your connected cameras to record video scenes and capture thumbnail frames.</string>
 	<key>NSMicrophoneUsageDescription</key>

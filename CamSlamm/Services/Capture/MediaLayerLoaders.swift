@@ -627,10 +627,19 @@ public final class TextLayerRenderer: Sendable {
 
     public static func hexString(from color: NSColor) -> String {
         let srgb = color.usingColorSpace(.sRGB) ?? color
-        let r = Int(round(max(0, min(1, srgb.redComponent)) * 255.0))
-        let g = Int(round(max(0, min(1, srgb.greenComponent)) * 255.0))
-        let b = Int(round(max(0, min(1, srgb.blueComponent)) * 255.0))
-        let a = Int(round(max(0, min(1, srgb.alphaComponent)) * 255.0))
+        return hexString(
+            red: srgb.redComponent,
+            green: srgb.greenComponent,
+            blue: srgb.blueComponent,
+            alpha: srgb.alphaComponent
+        )
+    }
+
+    public static func hexString(red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) -> String {
+        let r = Int(round(max(0, min(1, red)) * 255.0))
+        let g = Int(round(max(0, min(1, green)) * 255.0))
+        let b = Int(round(max(0, min(1, blue)) * 255.0))
+        let a = Int(round(max(0, min(1, alpha)) * 255.0))
         return String(format: "#%02X%02X%02X%02X", r, g, b, a)
     }
 

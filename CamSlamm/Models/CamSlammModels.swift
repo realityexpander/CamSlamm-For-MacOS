@@ -156,6 +156,7 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
     public var frame: CGRect // Normalized (0.0 ... 1.0)
     public var zIndex: Int
     public var isVisible: Bool
+    public var isLocked: Bool
     public var opacity: CGFloat
     public var cornerRadius: CGFloat
     public var rotationDegrees: CGFloat
@@ -171,6 +172,7 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         frame: CGRect = CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.3),
         zIndex: Int = 0,
         isVisible: Bool = true,
+        isLocked: Bool = false,
         opacity: CGFloat = 1.0,
         cornerRadius: CGFloat = 0.0,
         rotationDegrees: CGFloat = 0.0,
@@ -185,6 +187,7 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         self.frame = frame
         self.zIndex = zIndex
         self.isVisible = isVisible
+        self.isLocked = isLocked
         self.opacity = opacity
         self.cornerRadius = cornerRadius
         self.rotationDegrees = rotationDegrees
@@ -192,6 +195,30 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         self.borderColorHex = borderColorHex
         self.enterTransition = enterTransition
         self.exitTransition = exitTransition
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, sourceType, frame, zIndex, isVisible, isLocked
+        case opacity, cornerRadius, rotationDegrees, borderWidth, borderColorHex
+        case enterTransition, exitTransition
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        sourceType = try c.decode(SourceType.self, forKey: .sourceType)
+        frame = try c.decode(CGRect.self, forKey: .frame)
+        zIndex = try c.decode(Int.self, forKey: .zIndex)
+        isVisible = try c.decode(Bool.self, forKey: .isVisible)
+        isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
+        opacity = try c.decode(CGFloat.self, forKey: .opacity)
+        cornerRadius = try c.decode(CGFloat.self, forKey: .cornerRadius)
+        rotationDegrees = try c.decode(CGFloat.self, forKey: .rotationDegrees)
+        borderWidth = try c.decode(CGFloat.self, forKey: .borderWidth)
+        borderColorHex = try c.decodeIfPresent(String.self, forKey: .borderColorHex)
+        enterTransition = try c.decode(LayerTransition.self, forKey: .enterTransition)
+        exitTransition = try c.decode(LayerTransition.self, forKey: .exitTransition)
     }
 }
 

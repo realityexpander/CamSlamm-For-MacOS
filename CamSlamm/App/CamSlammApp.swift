@@ -111,16 +111,33 @@ private struct CamSlammCommands: Commands {
                 .disabled(!appState.canRedo)
         }
 
-        CommandGroup(after: .pasteboard) {
-            Button("Cut Selected Layer") {
-                appState.cutSelectedOverlay()
+        CommandGroup(replacing: .pasteboard) {
+            Button("Cut") {
+                if NSApp.keyWindow?.firstResponder is NSTextView {
+                    NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil)
+                } else {
+                    appState.cutSelectedOverlay()
+                }
             }
-            .disabled(appState.selectedLayerID == nil)
+            .keyboardShortcut("x", modifiers: [.command])
 
-            Button("Copy Selected Layer") {
-                appState.copySelectedOverlay()
+            Button("Copy") {
+                if NSApp.keyWindow?.firstResponder is NSTextView {
+                    NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+                } else {
+                    appState.copySelectedOverlay()
+                }
             }
-            .disabled(appState.selectedLayerID == nil)
+            .keyboardShortcut("c", modifiers: [.command])
+
+            Button("Paste") {
+                if NSApp.keyWindow?.firstResponder is NSTextView {
+                    NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+                } else {
+                    appState.pasteAsOverlay()
+                }
+            }
+            .keyboardShortcut("v", modifiers: [.command])
 
             Button("Paste Layer") {
                 appState.pasteAsOverlay()
@@ -146,6 +163,12 @@ private struct CamSlammCommands: Commands {
             .disabled(!appState.hasCopiedOverlay || appState.selectedLayerID == nil)
 
             Divider()
+
+            Button("Deselect Layer") {
+                appState.clearLayerSelection()
+            }
+            .keyboardShortcut(.escape, modifiers: [])
+            .disabled(appState.selectedLayerID == nil)
 
             Button("Layer Bigger") {
                 appState.resizeSelectedOverlay(scaleFactor: 1.1)

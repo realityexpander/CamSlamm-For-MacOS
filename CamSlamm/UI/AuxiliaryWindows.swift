@@ -103,6 +103,7 @@ public struct ScenesWindowView: View {
 
 public struct OverlaysWindowView: View {
     @Bindable var appState: AppState
+    @State private var dropTargetLayerID: UUID?
 
     public init(appState: AppState) {
         self.appState = appState
@@ -127,13 +128,11 @@ public struct OverlaysWindowView: View {
                         Text("No global layers")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .onTapGesture { appState.clearLayerSelection() }
                     } else {
                         ForEach(globals) { layer in
                             overlayRow(layer: layer, scope: .global)
                         }
-                        .onMove(perform: isFiltering ? nil : { offsets, destination in
-                            appState.reorderLayers(fromOffsets: offsets, toOffset: destination, scope: .global)
-                        })
                     }
                 }
 
@@ -143,15 +142,16 @@ public struct OverlaysWindowView: View {
                         Text("No layers in \(appState.editableScene.name)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .onTapGesture { appState.clearLayerSelection() }
                     } else {
                         ForEach(locals) { layer in
                             overlayRow(layer: layer, scope: .scene)
                         }
-                        .onMove(perform: isFiltering ? nil : { offsets, destination in
-                            appState.reorderLayers(fromOffsets: offsets, toOffset: destination, scope: .scene)
-                        })
                     }
                 }
+            }
+            .onTapGesture {
+                appState.clearLayerSelection()
             }
 
             if let selected = appState.selectedLayer {
@@ -167,8 +167,8 @@ public struct OverlaysWindowView: View {
 
             Divider()
 
-            // Bottom Action Bar (Add Image/GIF, Text, Shape, Video, PiP | Cut, Copy, Paste, Duplicate, Delete)
-            HStack(spacing: 6) {
+            // Bottom Action Bar (Image/GIF, Text, Shape, Video, Camera | Paste, Duplicate, Delete)
+            HStack(spacing: 8) {
                 Menu {
                     Button("Add Image / Animated GIF to Current Scene") {
                         appState.addImageOrGIFOverlayFromPanel(scope: .scene)
@@ -218,27 +218,11 @@ public struct OverlaysWindowView: View {
                 Button {
                     appState.addCameraPiPOverlay(scope: .scene)
                 } label: {
-                    Image(systemName: "pip.enter")
+                    Image(systemName: "video.fill")
                 }
                 .help("Add Camera Picture-in-Picture (⇧⌘P)")
 
                 Spacer()
-
-                Button {
-                    appState.cutSelectedOverlay()
-                } label: {
-                    Image(systemName: "scissors")
-                }
-                .disabled(appState.selectedLayerID == nil)
-                .help("Cut Selected Layer")
-
-                Button {
-                    appState.copySelectedOverlay()
-                } label: {
-                    Image(systemName: "doc.on.doc")
-                }
-                .disabled(appState.selectedLayerID == nil)
-                .help("Copy Selected Layer")
 
                 Button {
                     appState.pasteAsOverlay()
@@ -246,7 +230,7 @@ public struct OverlaysWindowView: View {
                     Image(systemName: "doc.on.clipboard")
                 }
                 .disabled(!appState.hasCopiedOverlay)
-                .help("Paste Layer (⇧⌘V)")
+                .help("Paste Layer (⌘V)")
 
                 Button {
                     appState.duplicateSelectedLayer()
@@ -261,7 +245,7 @@ public struct OverlaysWindowView: View {
                 } label: {
                     Image(systemName: "trash")
                 }
-                .disabled(appState.selectedLayerID == nil)
+                .disabled(appState.selectedLayerID == nil || appState.selectedLayer?.isLocked == true)
                 .help("Delete Selected Layer")
             }
             .padding(8)
@@ -278,6 +262,8 @@ public struct OverlaysWindowView: View {
 
     private func overlayRow(layer: VideoLayer, scope: OverlayScope) -> some View {
         let isSelected = appState.selectedLayerID == layer.id && appState.selectedLayerScope == scope
+        let isDropTarget = dropTargetLayerID == layer.id
+
         return HStack(spacing: 8) {
             if !isFiltering {
                 Image(systemName: "line.3.horizontal")
@@ -290,12 +276,23 @@ public struct OverlaysWindowView: View {
                 .lineLimit(1)
             Spacer()
             Button {
+                appState.toggleLayerLock(id: layer.id, scope: scope)
+            } label: {
+                Image(systemName: layer.isLocked ? "lock.fill" : "lock.open")
+                    .font(.caption)
+                    .foregroundStyle(layer.isLocked ? .orange : .secondary)
+            }
+            .buttonStyle(.plain)
+            .help(layer.isLocked ? "Unlock Layer" : "Lock Layer")
+
+            Button {
                 appState.toggleLayerVisibility(id: layer.id, scope: scope)
             } label: {
                 Image(systemName: layer.isVisible ? "eye" : "eye.slash")
                     .foregroundStyle(layer.isVisible ? .primary : .secondary)
             }
             .buttonStyle(.plain)
+            .help(layer.isVisible ? "Hide Layer" : "Show Layer")
         }
         .padding(.vertical, 3)
         .padding(.horizontal, 4)
@@ -303,23 +300,64 @@ public struct OverlaysWindowView: View {
             RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
         )
+        .overlay(alignment: .top) {
+            if isDropTarget {
+                Capsule()
+                    .fill(Color.accentColor)
+                    .frame(height: 2.5)
+                    .offset(y: -2)
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture {
-            appState.selectedLayerID = layer.id
-            appState.selectedLayerScope = scope
+            if isSelected {
+                appState.clearLayerSelection()
+            } else {
+                appState.selectedLayerID = layer.id
+                appState.selectedLayerScope = scope
+            }
+        }
+        .draggable(layer.id.uuidString) {
+            HStack(spacing: 6) {
+                Image(systemName: iconForLayer(layer.sourceType))
+                Text(layer.name)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+        }
+        .dropDestination(for: String.self) { items, _ in
+            dropTargetLayerID = nil
+            guard !isFiltering,
+                  let raw = items.first,
+                  let draggedID = UUID(uuidString: raw),
+                  draggedID != layer.id else {
+                return false
+            }
+            appState.moveLayer(draggedID: draggedID, toTargetID: layer.id, scope: scope)
+            return true
+        } isTargeted: { targeted in
+            if !isFiltering {
+                dropTargetLayerID = targeted ? layer.id : (dropTargetLayerID == layer.id ? nil : dropTargetLayerID)
+            }
         }
         .contextMenu {
-            Button("Cut") {
+            Button(layer.isLocked ? "Unlock Layer" : "Lock Layer") {
+                appState.toggleLayerLock(id: layer.id, scope: scope)
+            }
+            Divider()
+            Button("Cut (⌘X)") {
                 appState.selectedLayerID = layer.id
                 appState.selectedLayerScope = scope
                 appState.cutSelectedOverlay()
             }
-            Button("Copy") {
+            .disabled(layer.isLocked)
+            Button("Copy (⌘C)") {
                 appState.selectedLayerID = layer.id
                 appState.selectedLayerScope = scope
                 appState.copySelectedOverlay()
             }
-            Button("Paste") {
+            Button("Paste (⌘V)") {
                 appState.selectedLayerScope = scope
                 appState.pasteAsOverlay()
             }
@@ -335,6 +373,7 @@ public struct OverlaysWindowView: View {
                 appState.selectedLayerScope = scope
                 appState.deleteSelectedLayer()
             }
+            .disabled(layer.isLocked)
         }
     }
 
@@ -350,17 +389,124 @@ public struct OverlaysWindowView: View {
     }
 }
 
+public enum NumericStepperMath {
+    public static func steppedValue(
+        current: Double,
+        direction: Int,
+        shiftPressed: Bool,
+        range: ClosedRange<Double>
+    ) -> Double {
+        let step = Double(shiftPressed ? 10 : 1) * Double(direction)
+        let rounded = (current + step).rounded()
+        return min(range.upperBound, max(range.lowerBound, rounded))
+    }
+}
+
+private struct NumericSliderRow: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let suffix: String
+
+    @State private var textValue: String = ""
+    @FocusState private var isFocused: Bool
+
+    init(
+        title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        suffix: String = ""
+    ) {
+        self.title = title
+        self._value = value
+        self.range = range
+        self.suffix = suffix
+        self._textValue = State(initialValue: "\(Int(value.wrappedValue.rounded()))")
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.caption)
+                .frame(width: 54, alignment: .leading)
+
+            Slider(value: $value, in: range)
+
+            HStack(spacing: 2) {
+                TextField("", text: $textValue)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption.monospacedDigit())
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 48)
+                    .focused($isFocused)
+                    .onSubmit {
+                        commitText()
+                    }
+                    .onChange(of: isFocused) { _, focused in
+                        if !focused {
+                            commitText()
+                        }
+                    }
+                    .onKeyPress(.upArrow) { keyPress in
+                        let next = NumericStepperMath.steppedValue(
+                            current: value,
+                            direction: 1,
+                            shiftPressed: keyPress.modifiers.contains(.shift),
+                            range: range
+                        )
+                        value = next
+                        textValue = "\(Int(next.rounded()))"
+                        return .handled
+                    }
+                    .onKeyPress(.downArrow) { keyPress in
+                        let next = NumericStepperMath.steppedValue(
+                            current: value,
+                            direction: -1,
+                            shiftPressed: keyPress.modifiers.contains(.shift),
+                            range: range
+                        )
+                        value = next
+                        textValue = "\(Int(next.rounded()))"
+                        return .handled
+                    }
+
+                if !suffix.isEmpty {
+                    Text(suffix)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12, alignment: .leading)
+                }
+            }
+        }
+        .onChange(of: value) { _, newVal in
+            let formatted = "\(Int(newVal.rounded()))"
+            if textValue != formatted {
+                textValue = formatted
+            }
+        }
+    }
+
+    private func commitText() {
+        let cleaned = textValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let parsed = Double(cleaned) {
+            let clamped = min(range.upperBound, max(range.lowerBound, parsed))
+            value = clamped
+            textValue = "\(Int(clamped.rounded()))"
+        } else {
+            textValue = "\(Int(value.rounded()))"
+        }
+    }
+}
+
 private struct OverlayInspectorSection: View {
     let layer: VideoLayer
     let scope: OverlayScope
     let onUpdate: (VideoLayer) -> Void
 
+    @Environment(\.self) private var environment
+
     private var currentBorderNSColor: NSColor {
         layer.borderColorHex.flatMap { TextLayerRenderer.parseHexColor($0) } ?? .white
-    }
-
-    private var isBorderTransparent: Bool {
-        currentBorderNSColor.alphaComponent <= 0.001
     }
 
     var body: some View {
@@ -369,130 +515,138 @@ private struct OverlayInspectorSection: View {
                 Text("Inspector (\(scope == .global ? "All Scenes" : "Current Scene"))")
                     .font(.caption.bold())
                     .foregroundStyle(.secondary)
+                if layer.isLocked {
+                    Label("Locked", systemImage: "lock.fill")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.orange)
+                }
                 Spacer()
                 Text("z:\(layer.zIndex)")
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
             }
 
-            HStack {
-                Text("Opacity").font(.caption).frame(width: 58, alignment: .leading)
-                Slider(value: Binding(
-                    get: { Double(layer.opacity) },
-                    set: { val in
-                        var copy = layer
-                        copy.opacity = CGFloat(val)
-                        onUpdate(copy)
-                    }
-                ), in: 0...1)
-            }
+            Group {
+                NumericSliderRow(
+                    title: "Opacity",
+                    value: Binding(
+                        get: { Double(layer.opacity * 100.0) },
+                        set: { val in
+                            var copy = layer
+                            copy.opacity = CGFloat(val / 100.0)
+                            onUpdate(copy)
+                        }
+                    ),
+                    range: 0...100,
+                    suffix: "%"
+                )
 
-            if case .shape(let fillColorHex) = layer.sourceType {
-                let currentFill = TextLayerRenderer.parseHexColor(fillColorHex) ?? .systemBlue
-                let isFillTransparent = currentFill.alphaComponent <= 0.001
+                if case .shape(let fillColorHex) = layer.sourceType {
+                    let currentFill = TextLayerRenderer.parseHexColor(fillColorHex) ?? .systemBlue
+                    HStack(spacing: 8) {
+                        Text("Fill").font(.caption).frame(width: 54, alignment: .leading)
+                        ColorPicker(
+                            "Fill Color",
+                            selection: Binding(
+                                get: { Color(nsColor: currentFill) },
+                                set: { newColor in
+                                    let resolved = newColor.resolve(in: environment)
+                                    var copy = layer
+                                    copy.sourceType = .shape(fillColorHex: TextLayerRenderer.hexString(
+                                        red: CGFloat(resolved.red),
+                                        green: CGFloat(resolved.green),
+                                        blue: CGFloat(resolved.blue),
+                                        alpha: CGFloat(resolved.opacity)
+                                    ))
+                                    onUpdate(copy)
+                                }
+                            ),
+                            supportsOpacity: true
+                        )
+                        .labelsHidden()
+                        Spacer()
+                    }
+                }
+
+                NumericSliderRow(
+                    title: "Radius",
+                    value: Binding(
+                        get: { Double(layer.cornerRadius) },
+                        set: { val in
+                            var copy = layer
+                            copy.cornerRadius = CGFloat(val)
+                            onUpdate(copy)
+                        }
+                    ),
+                    range: 0...120
+                )
+
+                NumericSliderRow(
+                    title: "Border",
+                    value: Binding(
+                        get: { Double(layer.borderWidth) },
+                        set: { val in
+                            var copy = layer
+                            copy.borderWidth = CGFloat(val)
+                            if copy.borderColorHex == nil { copy.borderColorHex = "#FFFFFFFF" }
+                            onUpdate(copy)
+                        }
+                    ),
+                    range: 0...20
+                )
+
                 HStack(spacing: 8) {
-                    Text("Fill").font(.caption).frame(width: 58, alignment: .leading)
+                    Text("Color").font(.caption).frame(width: 54, alignment: .leading)
                     ColorPicker(
-                        "Fill Color",
+                        "Border Color",
                         selection: Binding(
-                            get: { Color(nsColor: currentFill) },
+                            get: { Color(nsColor: currentBorderNSColor) },
                             set: { newColor in
+                                let resolved = newColor.resolve(in: environment)
                                 var copy = layer
-                                copy.sourceType = .shape(fillColorHex: TextLayerRenderer.hexString(from: NSColor(newColor)))
+                                copy.borderColorHex = TextLayerRenderer.hexString(
+                                    red: CGFloat(resolved.red),
+                                    green: CGFloat(resolved.green),
+                                    blue: CGFloat(resolved.blue),
+                                    alpha: CGFloat(resolved.opacity)
+                                )
                                 onUpdate(copy)
                             }
                         ),
                         supportsOpacity: true
                     )
                     .labelsHidden()
-
-                    Button(isFillTransparent ? "Transparent ✓" : "Transparent") {
-                        var copy = layer
-                        copy.sourceType = .shape(fillColorHex: "#00000000")
-                        onUpdate(copy)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .tint(isFillTransparent ? .accentColor : nil)
                     Spacer()
                 }
-            }
 
-            HStack {
-                Text("Radius").font(.caption).frame(width: 58, alignment: .leading)
-                Slider(value: Binding(
-                    get: { Double(layer.cornerRadius) },
-                    set: { val in
-                        var copy = layer
-                        copy.cornerRadius = CGFloat(val)
-                        onUpdate(copy)
-                    }
-                ), in: 0...120)
-            }
-
-            HStack {
-                Text("Border").font(.caption).frame(width: 58, alignment: .leading)
-                Slider(value: Binding(
-                    get: { Double(layer.borderWidth) },
-                    set: { val in
-                        var copy = layer
-                        copy.borderWidth = CGFloat(val)
-                        if copy.borderColorHex == nil { copy.borderColorHex = "#FFFFFFFF" }
-                        onUpdate(copy)
-                    }
-                ), in: 0...20)
-            }
-
-            HStack(spacing: 8) {
-                Text("Color").font(.caption).frame(width: 58, alignment: .leading)
-                ColorPicker(
-                    "Border Color",
-                    selection: Binding(
-                        get: { Color(nsColor: currentBorderNSColor) },
-                        set: { newColor in
+                NumericSliderRow(
+                    title: "Rotate",
+                    value: Binding(
+                        get: { Double(layer.rotationDegrees) },
+                        set: { val in
                             var copy = layer
-                            copy.borderColorHex = TextLayerRenderer.hexString(from: NSColor(newColor))
+                            copy.rotationDegrees = CGFloat(val)
                             onUpdate(copy)
                         }
                     ),
-                    supportsOpacity: true
+                    range: -180...180,
+                    suffix: "°"
                 )
-                .labelsHidden()
 
-                Button(isBorderTransparent ? "Transparent ✓" : "Transparent") {
-                    var copy = layer
-                    copy.borderColorHex = "#00000000"
-                    onUpdate(copy)
+                if case .text(let content, let style) = layer.sourceType {
+                    TextField("Overlay Text", text: Binding(
+                        get: { content },
+                        set: { newText in
+                            var copy = layer
+                            copy.sourceType = .text(content: newText, style: style)
+                            onUpdate(copy)
+                        }
+                    ))
+                    .textFieldStyle(.roundedBorder)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .tint(isBorderTransparent ? .accentColor : nil)
-                Spacer()
             }
-
-            HStack {
-                Text("Rotate").font(.caption).frame(width: 58, alignment: .leading)
-                Slider(value: Binding(
-                    get: { Double(layer.rotationDegrees) },
-                    set: { val in
-                        var copy = layer
-                        copy.rotationDegrees = CGFloat(val)
-                        onUpdate(copy)
-                    }
-                ), in: -180...180)
-            }
-
-            if case .text(let content, let style) = layer.sourceType {
-                TextField("Overlay Text", text: Binding(
-                    get: { content },
-                    set: { newText in
-                        var copy = layer
-                        copy.sourceType = .text(content: newText, style: style)
-                        onUpdate(copy)
-                    }
-                ))
-                .textFieldStyle(.roundedBorder)
-            }
+            .disabled(layer.isLocked)
+            .opacity(layer.isLocked ? 0.55 : 1.0)
         }
         .padding(10)
     }

@@ -393,13 +393,17 @@ private struct OverlayHandleBox: View {
                 .overlay(
                     Rectangle()
                         .strokeBorder(
-                            isSelected ? Color.accentColor : Color.white.opacity(0.25),
-                            style: StrokeStyle(lineWidth: isSelected ? 2 : 1, dash: isSelected ? [] : [4, 4])
+                            isSelected ? (layer.isLocked ? Color.orange : Color.accentColor) : Color.white.opacity(0.25),
+                            style: StrokeStyle(lineWidth: isSelected ? 2 : 1, dash: (isSelected && !layer.isLocked) ? [] : [4, 4])
                         )
                 )
                 .gesture(
                     DragGesture(minimumDistance: 2, coordinateSpace: .named("liveCanvas"))
                         .onChanged { value in
+                            guard !layer.isLocked else {
+                                onSelect()
+                                return
+                            }
                             if dragStartFrame == nil {
                                 onSelect()
                                 onDragBegan()
@@ -428,6 +432,7 @@ private struct OverlayHandleBox: View {
                             onUpdateFrame(CGRect(x: newX, y: newY, width: start.width, height: start.height), snappedX, snappedY)
                         }
                         .onEnded { _ in
+                            guard !layer.isLocked else { return }
                             dragStartFrame = nil
                             onDragEnded()
                         }
@@ -436,7 +441,14 @@ private struct OverlayHandleBox: View {
                     onSelect()
                 }
 
-            if isSelected {
+            if isSelected && layer.isLocked {
+                Image(systemName: "lock.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.white)
+                    .padding(4)
+                    .background(Color.orange, in: Circle())
+                    .offset(x: 6, y: 6)
+            } else if isSelected {
                 Circle()
                     .fill(Color.accentColor)
                     .frame(width: 12, height: 12)
