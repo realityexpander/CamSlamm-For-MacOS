@@ -56,28 +56,29 @@ jobs:
               pem,
               flags=re.S,
           )
-          by_id = {}
+          certs = []
+          keys = {}
           for b in blocks:
               m = re.search(r"localKeyID:\s*([0-9A-Fa-f ]+)", b)
               kid = m.group(1).strip() if m else "default"
-              by_id.setdefault(kid, []).append(b)
+              if "-----BEGIN CERTIFICATE-----" in b:
+                  certs.append((kid, b))
+              else:
+                  keys[kid] = b
 
-          if len(by_id) <= 1:
+          print(f"Found {len(certs)} cert(s) and {len(keys)} key(s) in mac_cert.p12")
+          for idx, (kid, cert_block) in enumerate(certs):
+              key_block = keys.get(kid) or next(iter(keys.values()), "")
+              sub_pem = os.path.join(temp_dir, f"id_{idx}.pem")
+              sub_p12 = os.path.join(temp_dir, f"id_{idx}.p12")
+              with open(sub_pem, "w") as f:
+                  f.write(cert_block + "\n" + key_block + "\n")
               subprocess.check_call(
-                  ["security", "import", p12_path, "-P", pw, "-A", "-f", "pkcs12", "-k", keychain]
+                  ["openssl", "pkcs12", "-legacy", "-export", "-in", sub_pem, "-out", sub_p12, "-passout", "env:MAC_CERT_PASSWORD"]
               )
-          else:
-              for idx, (kid, items) in enumerate(by_id.items()):
-                  sub_pem = os.path.join(temp_dir, f"id_{idx}.pem")
-                  sub_p12 = os.path.join(temp_dir, f"id_{idx}.p12")
-                  with open(sub_pem, "w") as f:
-                      f.write("\n".join(items) + "\n")
-                  subprocess.check_call(
-                      ["openssl", "pkcs12", "-legacy", "-export", "-in", sub_pem, "-out", sub_p12, "-passout", "env:MAC_CERT_PASSWORD"]
-                  )
-                  subprocess.check_call(
-                      ["security", "import", sub_p12, "-P", pw, "-A", "-f", "pkcs12", "-k", keychain]
-                  )
+              subprocess.check_call(
+                  ["security", "import", sub_p12, "-P", pw, "-A", "-f", "pkcs12", "-k", keychain]
+              )
           PYEOF
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security list-keychain -d user -s "$KEYCHAIN_PATH"
