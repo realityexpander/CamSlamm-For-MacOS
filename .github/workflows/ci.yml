@@ -17,7 +17,12 @@ jobs:
         run: brew install xcodegen
 
       - name: Generate Xcode project
-        run: xcodegen generate
+        run: |
+          xcodegen generate
+          grep -q "com.apple.security.device.camera" CamSlamm/Resources/CamSlamm.entitlements
+          grep -q "com.apple.security.device.audio-input" CamSlamm/Resources/CamSlamm.entitlements
+          grep -q "com.apple.security.network.client" CamSlamm/Resources/CamSlamm.entitlements
+          grep -q "com.apple.security.files.user-selected.read-write" CamSlamm/Resources/CamSlamm.entitlements
 
       - name: Build and run unit tests (unsigned)
         run: |

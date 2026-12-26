@@ -27,6 +27,10 @@ jobs:
             sed -i '' "s/com.googleusercontent.apps.REPLACE_WITH_CLIENT_ID/$REVERSED_ID/g" project.yml
           fi
           xcodegen generate
+          grep -q "com.apple.security.device.camera" CamSlamm/Resources/CamSlamm.entitlements
+          grep -q "com.apple.security.device.audio-input" CamSlamm/Resources/CamSlamm.entitlements
+          grep -q "com.apple.security.network.client" CamSlamm/Resources/CamSlamm.entitlements
+          grep -q "com.apple.security.files.user-selected.read-write" CamSlamm/Resources/CamSlamm.entitlements
 
       - name: Install signing certificate and provisioning profile
         env:
@@ -107,6 +111,11 @@ jobs:
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="3rd Party Mac Developer Application"
+
+          ENTITLEMENTS=$(codesign -d --entitlements - --xml "$RUNNER_TEMP/CamSlamm.xcarchive/Products/Applications/CamSlamm.app" 2>/dev/null)
+          echo "$ENTITLEMENTS"
+          echo "$ENTITLEMENTS" | grep -q "com.apple.security.device.camera"
+          echo "$ENTITLEMENTS" | grep -q "com.apple.security.device.audio-input"
 
       - name: Export Mac App Store package
         env:

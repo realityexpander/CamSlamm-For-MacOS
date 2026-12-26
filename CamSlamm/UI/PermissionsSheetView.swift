@@ -134,10 +134,23 @@ public struct PermissionsSheetView: View {
 
                 Button("Allow Camera & Mic") {
                     Task {
-                        await appState.requestCameraPermission()
-                        await appState.requestMicrophonePermission()
+                        let camNotDetermined = appState.cameraManager.authorizationStatus == .notDetermined
+                        let micNotDetermined = appState.audioCaptureManager.authorizationStatus == .notDetermined
+                        if camNotDetermined {
+                            await appState.requestCameraPermission()
+                        }
+                        if micNotDetermined {
+                            await appState.requestMicrophonePermission()
+                        }
                         if appState.hasEssentialPermissions {
                             dismiss()
+                        } else if !camNotDetermined && !micNotDetermined {
+                            let target = appState.cameraManager.authorizationStatus != .authorized
+                                ? "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
+                                : "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+                            if let url = URL(string: target) {
+                                NSWorkspace.shared.open(url)
+                            }
                         }
                     }
                 }
