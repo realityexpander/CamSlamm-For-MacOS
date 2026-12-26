@@ -48,7 +48,7 @@ jobs:
           pw = os.environ["MAC_CERT_PASSWORD"]
 
           pem = subprocess.check_output(
-              ["openssl", "pkcs12", "-in", p12_path, "-passin", "env:MAC_CERT_PASSWORD", "-nodes"],
+              ["openssl", "pkcs12", "-legacy", "-in", p12_path, "-passin", "env:MAC_CERT_PASSWORD", "-nodes"],
               text=True,
           )
           blocks = re.findall(
@@ -73,7 +73,7 @@ jobs:
                   with open(sub_pem, "w") as f:
                       f.write("\n".join(items) + "\n")
                   subprocess.check_call(
-                      ["openssl", "pkcs12", "-export", "-in", sub_pem, "-out", sub_p12, "-passout", "env:MAC_CERT_PASSWORD"]
+                      ["openssl", "pkcs12", "-legacy", "-export", "-in", sub_pem, "-out", sub_p12, "-passout", "env:MAC_CERT_PASSWORD"]
                   )
                   subprocess.check_call(
                       ["security", "import", sub_p12, "-P", pw, "-A", "-f", "pkcs12", "-k", keychain]
