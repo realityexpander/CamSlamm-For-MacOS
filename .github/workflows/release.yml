@@ -21,7 +21,9 @@ jobs:
           GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
         run: |
           if [ -n "$GOOGLE_OAUTH_CLIENT_ID" ]; then
-            REVERSED_ID="com.googleusercontent.apps.${GOOGLE_OAUTH_CLIENT_ID%.apps.googleusercontent.com}"
+            CLEAN_ID="${GOOGLE_OAUTH_CLIENT_ID#client_}"
+            CLEAN_ID="${CLEAN_ID%.apps.googleusercontent.com}"
+            REVERSED_ID="com.googleusercontent.apps.${CLEAN_ID}"
             sed -i '' "s/com.googleusercontent.apps.REPLACE_WITH_CLIENT_ID/$REVERSED_ID/g" project.yml
           fi
           xcodegen generate
