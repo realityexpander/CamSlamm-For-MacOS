@@ -227,6 +227,7 @@ public struct OverlaysWindowView: View {
     @State private var isDragCancelled: Bool = false
     @State private var isPointerOutsideWindow: Bool = false
     @State private var escapeMonitor = DragEscapeMonitor()
+    @FocusState private var isSearchFieldFocused: Bool
 
     public init(appState: AppState) {
         self.appState = appState
@@ -248,6 +249,10 @@ public struct OverlaysWindowView: View {
                 VStack(spacing: 0) {
                     TextField("Search Layers...", text: $appState.activeOverlaySearchText)
                         .textFieldStyle(.roundedBorder)
+                        .focused($isSearchFieldFocused)
+                        .onChange(of: isSearchFieldFocused) { _, focused in
+                            appState.isSearchLayersFocused = focused
+                        }
                         .padding(10)
 
                     Divider()
@@ -256,6 +261,7 @@ public struct OverlaysWindowView: View {
                         Color.clear
                             .contentShape(Rectangle())
                             .onTapGesture {
+                                isSearchFieldFocused = false
                                 appState.clearLayerSelection()
                             }
 
@@ -447,6 +453,7 @@ public struct OverlaysWindowView: View {
             }
             .onDisappear {
                 escapeMonitor.remove()
+                appState.isSearchLayersFocused = false
             }
         }
         .frame(minWidth: 340, minHeight: 460)
@@ -467,6 +474,7 @@ public struct OverlaysWindowView: View {
                 .padding(.horizontal, 4)
                 .contentShape(Rectangle())
                 .onTapGesture {
+                    isSearchFieldFocused = false
                     appState.clearLayerSelection()
                 }
 
@@ -479,6 +487,7 @@ public struct OverlaysWindowView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                     .onTapGesture {
+                        isSearchFieldFocused = false
                         appState.clearLayerSelection()
                     }
             } else {
@@ -631,6 +640,7 @@ public struct OverlaysWindowView: View {
         dragPointerLocation = value.location
 
         if dragSession == nil {
+            isSearchFieldFocused = false
             let flags = NSEvent.modifierFlags
             let shiftPressed = flags.contains(.shift)
             let commandPressed = flags.contains(.command)

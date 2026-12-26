@@ -375,4 +375,37 @@ final class Module5WorkspaceTests: XCTestCase {
         // Active profile remains unchanged
         XCTAssertEqual(state.activeProfile.name, "Secondary Channel")
     }
+
+    @MainActor
+    func testSelectAllAndPasteLayerWithSearchFocused() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammPasteAndSelectAllTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        state.addShapeOverlay(scope: .scene, fillColorHex: "#FF0000FF")
+        state.addShapeOverlay(scope: .scene, fillColorHex: "#00FF00FF")
+        let initialCount = state.layers(for: .scene).count
+        XCTAssertEqual(initialCount, 2)
+
+        // Select All selects every layer in the active scope
+        state.clearLayerSelection()
+        XCTAssertTrue(state.selectedLayerIDs.isEmpty)
+        state.selectAllLayers(scope: .scene)
+        XCTAssertEqual(state.selectedLayerIDs.count, 2)
+
+        // Copy selected layer, simulate Search Layers focus, and paste as a new layer
+        state.copySelectedOverlay()
+        XCTAssertTrue(state.hasCopiedOverlay)
+        state.isSearchLayersFocused = true
+        XCTAssertTrue(state.isSearchLayersFocused && state.hasCopiedOverlay)
+        state.pasteAsOverlay()
+        XCTAssertEqual(state.layers(for: .scene).count, 3)
+
+        // Cut removes the selected layer and keeps it on the clipboard
+        state.cutSelectedOverlay()
+        XCTAssertEqual(state.layers(for: .scene).count, 2)
+        XCTAssertTrue(state.hasCopiedOverlay)
+    }
 }

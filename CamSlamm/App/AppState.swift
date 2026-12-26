@@ -56,6 +56,7 @@ public final class AppState {
     public var activeSceneSearchText: String = ""
     public var activeOverlaySearchText: String = ""
     public private(set) var hasCopiedOverlay: Bool = false
+    public var isSearchLayersFocused: Bool = false
 
     public var isChromeHidden: Bool {
         isChromeHiddenByToggle || isFnHeld
@@ -876,6 +877,18 @@ public final class AppState {
         selectedLayerID = nil
         selectionAnchorLayerID = nil
         isSyncingSelection = false
+    }
+
+    public func selectAllLayers(scope: OverlayScope? = nil) {
+        let targetScope = scope ?? selectedLayerScope
+        let ordered = layersInDisplayOrder(scope: targetScope)
+        guard !ordered.isEmpty else { return }
+        setLayerSelection(
+            ids: Set(ordered.map(\.id)),
+            primaryID: ordered.first?.id,
+            anchorID: ordered.first?.id,
+            scope: targetScope
+        )
     }
 
     public func isLayerSelected(_ id: UUID, scope: OverlayScope) -> Bool {
