@@ -386,7 +386,7 @@ final class Module5WorkspaceTests: XCTestCase {
         let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
         state.addShapeOverlay(scope: .scene, fillColorHex: "#FF0000FF")
         state.addShapeOverlay(scope: .scene, fillColorHex: "#00FF00FF")
-        let initialCount = state.layers(for: .scene).count
+        let initialCount = state.layersInDisplayOrder(scope: .scene).count
         XCTAssertEqual(initialCount, 2)
 
         // Select All selects every layer in the active scope
@@ -401,11 +401,11 @@ final class Module5WorkspaceTests: XCTestCase {
         state.isSearchLayersFocused = true
         XCTAssertTrue(state.isSearchLayersFocused && state.hasCopiedOverlay)
         state.pasteAsOverlay()
-        XCTAssertEqual(state.layers(for: .scene).count, 3)
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).count, 3)
 
         // Cut removes the selected layer and keeps it on the clipboard
         state.cutSelectedOverlay()
-        XCTAssertEqual(state.layers(for: .scene).count, 2)
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).count, 2)
         XCTAssertTrue(state.hasCopiedOverlay)
     }
 }
