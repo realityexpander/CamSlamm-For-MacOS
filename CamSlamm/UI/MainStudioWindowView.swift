@@ -78,18 +78,18 @@ public struct MainStudioWindowView: View {
                 Text("Blank").tag(SceneSourceMode.blank)
                 Text("Camera").tag(SceneSourceMode.camera)
                 Text("Screen").tag(SceneSourceMode.screenShare)
-                Text("Video").tag(SceneSourceMode.videoFile)
+                Text("Composite").tag(SceneSourceMode.videoFile)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: 320)
+            .frame(maxWidth: 340)
 
             Spacer()
 
             // Top Right: Panel toggle buttons matching Ecamm's toolbar order
             HStack(spacing: 6) {
                 toolbarPanelButton(icon: "waveform", help: "Sound Levels (⌘=)", id: CamSlammWindowID.soundLevels)
-                toolbarPanelButton(icon: "square.3.layers.3d", help: "Overlays (⌘])", id: CamSlammWindowID.overlays)
+                toolbarPanelButton(icon: "square.3.layers.3d", help: "Compositing (⌘])", id: CamSlammWindowID.overlays)
                 toolbarPanelButton(icon: "video.fill", help: "Camera Switcher (⇧⌘;)", id: CamSlammWindowID.cameraSwitcher)
                 toolbarPanelButton(icon: "camera.filters", help: "Camera Effects", id: CamSlammWindowID.cameraEffects)
                 toolbarPanelButton(icon: "tray.and.arrow.up", help: "Upload Queue (⇧⌘U)", id: CamSlammWindowID.uploadQueue)
@@ -315,8 +315,8 @@ private struct LiveCanvasView: View {
                 // Interactive overlay selection boxes (hidden when fn chrome-hide is active)
                 if !appState.isChromeHidden {
                     let allEditable: [(layer: VideoLayer, scope: OverlayScope)] =
-                        appState.editableScene.layers.filter(\.isVisible).map { ($0, .scene) } +
-                        appState.activeProfile.globalLayers.filter(\.isVisible).map { ($0, .global) }
+                        appState.editableScene.layers.filter(\.isVisible).sorted { $0.zIndex < $1.zIndex }.map { ($0, .scene) } +
+                        appState.activeProfile.globalLayers.filter(\.isVisible).sorted { $0.zIndex < $1.zIndex }.map { ($0, .global) }
 
                     ForEach(allEditable, id: \.layer.id) { entry in
                         OverlayHandleBox(
@@ -328,21 +328,26 @@ private struct LiveCanvasView: View {
                                 appState.selectedLayerID = entry.layer.id
                                 appState.selectedLayerScope = entry.scope
                             },
+                            onDragBegan: {
+                                appState.recordUndoSnapshot()
+                            },
                             onUpdateFrame: { newFrame, snappedX, snappedY in
                                 snapCenterX = snappedX
                                 snapCenterY = snappedY
                                 var updated = entry.layer
                                 updated.frame = newFrame
-                                appState.updateLayer(updated, scope: entry.scope)
+                                appState.updateLayer(updated, scope: entry.scope, persist: false)
                             },
                             onDragEnded: {
                                 snapCenterX = false
                                 snapCenterY = false
+                                appState.finishLayerDrag()
                             }
                         )
                     }
                 }
             }
+            .coordinateSpace(name: "liveCanvas")
             .frame(width: fitted.width, height: fitted.height)
             .clipped()
             .position(x: outer.size.width * 0.5, y: outer.size.height * 0.5)
@@ -366,6 +371,7 @@ private struct OverlayHandleBox: View {
     let canvasSize: CGSize
     let isSelected: Bool
     let onSelect: () -> Void
+    let onDragBegan: () -> Void
     let onUpdateFrame: (CGRect, Bool, Bool) -> Void
     let onDragEnded: () -> Void
 
@@ -392,11 +398,14 @@ private struct OverlayHandleBox: View {
                         )
                 )
                 .gesture(
-                    DragGesture(minimumDistance: 2)
+                    DragGesture(minimumDistance: 2, coordinateSpace: .named("liveCanvas"))
                         .onChanged { value in
-                            onSelect()
+                            if dragStartFrame == nil {
+                                onSelect()
+                                onDragBegan()
+                                dragStartFrame = layer.frame
+                            }
                             let start = dragStartFrame ?? layer.frame
-                            if dragStartFrame == nil { dragStartFrame = start }
 
                             let dx = value.translation.width / max(1, canvasSize.width)
                             let dy = value.translation.height / max(1, canvasSize.height)
@@ -434,10 +443,13 @@ private struct OverlayHandleBox: View {
                     .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
                     .offset(x: 5, y: 5)
                     .gesture(
-                        DragGesture(minimumDistance: 1)
+                        DragGesture(minimumDistance: 1, coordinateSpace: .named("liveCanvas"))
                             .onChanged { value in
+                                if resizeStartFrame == nil {
+                                    onDragBegan()
+                                    resizeStartFrame = layer.frame
+                                }
                                 let start = resizeStartFrame ?? layer.frame
-                                if resizeStartFrame == nil { resizeStartFrame = start }
 
                                 let dw = value.translation.width / max(1, canvasSize.width)
                                 let dh = value.translation.height / max(1, canvasSize.height)

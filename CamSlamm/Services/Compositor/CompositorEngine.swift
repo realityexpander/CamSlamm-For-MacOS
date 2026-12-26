@@ -252,7 +252,7 @@ public final class CompositorEngine: Sendable {
                 if let frame = videoLoader.currentFrame(for: layer.id) {
                     videoLayerFrames[layer.id] = frame
                 }
-            case .screenShare, .text:
+            case .screenShare, .text, .shape:
                 break
             }
         }

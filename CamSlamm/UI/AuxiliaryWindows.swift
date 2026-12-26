@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // MARK: - 1. Scenes Window
@@ -98,7 +99,7 @@ public struct ScenesWindowView: View {
     }
 }
 
-// MARK: - 2. Overlays Window (SHOW IN ALL SCENES + SHOW IN CURRENT SCENE)
+// MARK: - 2. Compositing Window (SHOW IN ALL SCENES + SHOW IN CURRENT SCENE)
 
 public struct OverlaysWindowView: View {
     @Bindable var appState: AppState
@@ -107,9 +108,13 @@ public struct OverlaysWindowView: View {
         self.appState = appState
     }
 
+    private var isFiltering: Bool {
+        !appState.activeOverlaySearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
-            TextField("Search Overlays...", text: $appState.activeOverlaySearchText)
+            TextField("Search Layers...", text: $appState.activeOverlaySearchText)
                 .textFieldStyle(.roundedBorder)
                 .padding(10)
 
@@ -119,26 +124,32 @@ public struct OverlaysWindowView: View {
                 Section("SHOW IN ALL SCENES") {
                     let globals = filtered(appState.activeProfile.globalLayers)
                     if globals.isEmpty {
-                        Text("No global overlays")
+                        Text("No global layers")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(globals) { layer in
                             overlayRow(layer: layer, scope: .global)
                         }
+                        .onMove(perform: isFiltering ? nil : { offsets, destination in
+                            appState.reorderLayers(fromOffsets: offsets, toOffset: destination, scope: .global)
+                        })
                     }
                 }
 
                 Section("SHOW IN CURRENT SCENE") {
                     let locals = filtered(appState.editableScene.layers)
                     if locals.isEmpty {
-                        Text("No overlays in \(appState.editableScene.name)")
+                        Text("No layers in \(appState.editableScene.name)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(locals) { layer in
                             overlayRow(layer: layer, scope: .scene)
                         }
+                        .onMove(perform: isFiltering ? nil : { offsets, destination in
+                            appState.reorderLayers(fromOffsets: offsets, toOffset: destination, scope: .scene)
+                        })
                     }
                 }
             }
@@ -156,8 +167,8 @@ public struct OverlaysWindowView: View {
 
             Divider()
 
-            // Bottom Action Bar matching Ecamm Overlays window (Image/GIF+, Text+, Video+, PiP+, Delete)
-            HStack(spacing: 10) {
+            // Bottom Action Bar (Add Image/GIF, Text, Shape, Video, PiP | Cut, Copy, Paste, Duplicate, Delete)
+            HStack(spacing: 6) {
                 Menu {
                     Button("Add Image / Animated GIF to Current Scene") {
                         appState.addImageOrGIFOverlayFromPanel(scope: .scene)
@@ -168,10 +179,10 @@ public struct OverlaysWindowView: View {
                 } label: {
                     Image(systemName: "photo.badge.plus")
                 }
-                .help("Add Image or Animated GIF Overlay")
+                .help("Add Image or Animated GIF Layer")
 
                 Menu {
-                    Button("Add Text Overlay (Current Scene)") {
+                    Button("Add Text Layer (Current Scene)") {
                         appState.addTextOverlay(scope: .scene, lowerThird: false)
                     }
                     Button("Add Lower-Third (Current Scene)") {
@@ -183,7 +194,19 @@ public struct OverlaysWindowView: View {
                 } label: {
                     Image(systemName: "textformat")
                 }
-                .help("Add Text / Lower-Third Overlay")
+                .help("Add Text / Lower-Third Layer")
+
+                Menu {
+                    Button("Add Rectangle Shape (Current Scene)") {
+                        appState.addShapeOverlay(scope: .scene)
+                    }
+                    Button("Add Rectangle Shape (All Scenes)") {
+                        appState.addShapeOverlay(scope: .global)
+                    }
+                } label: {
+                    Image(systemName: "rectangle.fill")
+                }
+                .help("Add Rectangle Shape Layer")
 
                 Button {
                     appState.addVideoOverlayFromPanel(scope: .scene)
@@ -201,17 +224,49 @@ public struct OverlaysWindowView: View {
 
                 Spacer()
 
+                Button {
+                    appState.cutSelectedOverlay()
+                } label: {
+                    Image(systemName: "scissors")
+                }
+                .disabled(appState.selectedLayerID == nil)
+                .help("Cut Selected Layer")
+
+                Button {
+                    appState.copySelectedOverlay()
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .disabled(appState.selectedLayerID == nil)
+                .help("Copy Selected Layer")
+
+                Button {
+                    appState.pasteAsOverlay()
+                } label: {
+                    Image(systemName: "doc.on.clipboard")
+                }
+                .disabled(!appState.hasCopiedOverlay)
+                .help("Paste Layer (⇧⌘V)")
+
+                Button {
+                    appState.duplicateSelectedLayer()
+                } label: {
+                    Image(systemName: "plus.square.on.square")
+                }
+                .disabled(appState.selectedLayerID == nil)
+                .help("Duplicate Selected Layer")
+
                 Button(role: .destructive) {
                     appState.deleteSelectedLayer()
                 } label: {
                     Image(systemName: "trash")
                 }
                 .disabled(appState.selectedLayerID == nil)
-                .help("Delete Selected Overlay")
+                .help("Delete Selected Layer")
             }
             .padding(8)
         }
-        .frame(minWidth: 300, minHeight: 440)
+        .frame(minWidth: 340, minHeight: 460)
     }
 
     private func filtered(_ layers: [VideoLayer]) -> [VideoLayer] {
@@ -224,6 +279,11 @@ public struct OverlaysWindowView: View {
     private func overlayRow(layer: VideoLayer, scope: OverlayScope) -> some View {
         let isSelected = appState.selectedLayerID == layer.id && appState.selectedLayerScope == scope
         return HStack(spacing: 8) {
+            if !isFiltering {
+                Image(systemName: "line.3.horizontal")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
             Image(systemName: iconForLayer(layer.sourceType))
                 .foregroundStyle(.secondary)
             Text(layer.name)
@@ -248,6 +308,34 @@ public struct OverlaysWindowView: View {
             appState.selectedLayerID = layer.id
             appState.selectedLayerScope = scope
         }
+        .contextMenu {
+            Button("Cut") {
+                appState.selectedLayerID = layer.id
+                appState.selectedLayerScope = scope
+                appState.cutSelectedOverlay()
+            }
+            Button("Copy") {
+                appState.selectedLayerID = layer.id
+                appState.selectedLayerScope = scope
+                appState.copySelectedOverlay()
+            }
+            Button("Paste") {
+                appState.selectedLayerScope = scope
+                appState.pasteAsOverlay()
+            }
+            .disabled(!appState.hasCopiedOverlay)
+            Divider()
+            Button("Duplicate") {
+                appState.selectedLayerID = layer.id
+                appState.selectedLayerScope = scope
+                appState.duplicateSelectedLayer()
+            }
+            Button("Delete", role: .destructive) {
+                appState.selectedLayerID = layer.id
+                appState.selectedLayerScope = scope
+                appState.deleteSelectedLayer()
+            }
+        }
     }
 
     private func iconForLayer(_ source: SourceType) -> String {
@@ -257,6 +345,7 @@ public struct OverlaysWindowView: View {
         case .image: return "photo"
         case .video: return "film"
         case .text: return "textformat"
+        case .shape: return "rectangle.fill"
         }
     }
 }
@@ -265,6 +354,14 @@ private struct OverlayInspectorSection: View {
     let layer: VideoLayer
     let scope: OverlayScope
     let onUpdate: (VideoLayer) -> Void
+
+    private var currentBorderNSColor: NSColor {
+        layer.borderColorHex.flatMap { TextLayerRenderer.parseHexColor($0) } ?? .white
+    }
+
+    private var isBorderTransparent: Bool {
+        currentBorderNSColor.alphaComponent <= 0.001
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -290,6 +387,37 @@ private struct OverlayInspectorSection: View {
                 ), in: 0...1)
             }
 
+            if case .shape(let fillColorHex) = layer.sourceType {
+                let currentFill = TextLayerRenderer.parseHexColor(fillColorHex) ?? .systemBlue
+                let isFillTransparent = currentFill.alphaComponent <= 0.001
+                HStack(spacing: 8) {
+                    Text("Fill").font(.caption).frame(width: 58, alignment: .leading)
+                    ColorPicker(
+                        "Fill Color",
+                        selection: Binding(
+                            get: { Color(nsColor: currentFill) },
+                            set: { newColor in
+                                var copy = layer
+                                copy.sourceType = .shape(fillColorHex: TextLayerRenderer.hexString(from: NSColor(newColor)))
+                                onUpdate(copy)
+                            }
+                        ),
+                        supportsOpacity: true
+                    )
+                    .labelsHidden()
+
+                    Button(isFillTransparent ? "Transparent ✓" : "Transparent") {
+                        var copy = layer
+                        copy.sourceType = .shape(fillColorHex: "#00000000")
+                        onUpdate(copy)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(isFillTransparent ? .accentColor : nil)
+                    Spacer()
+                }
+            }
+
             HStack {
                 Text("Radius").font(.caption).frame(width: 58, alignment: .leading)
                 Slider(value: Binding(
@@ -309,10 +437,37 @@ private struct OverlayInspectorSection: View {
                     set: { val in
                         var copy = layer
                         copy.borderWidth = CGFloat(val)
-                        if copy.borderColorHex == nil { copy.borderColorHex = "#FFFFFF" }
+                        if copy.borderColorHex == nil { copy.borderColorHex = "#FFFFFFFF" }
                         onUpdate(copy)
                     }
                 ), in: 0...20)
+            }
+
+            HStack(spacing: 8) {
+                Text("Color").font(.caption).frame(width: 58, alignment: .leading)
+                ColorPicker(
+                    "Border Color",
+                    selection: Binding(
+                        get: { Color(nsColor: currentBorderNSColor) },
+                        set: { newColor in
+                            var copy = layer
+                            copy.borderColorHex = TextLayerRenderer.hexString(from: NSColor(newColor))
+                            onUpdate(copy)
+                        }
+                    ),
+                    supportsOpacity: true
+                )
+                .labelsHidden()
+
+                Button(isBorderTransparent ? "Transparent ✓" : "Transparent") {
+                    var copy = layer
+                    copy.borderColorHex = "#00000000"
+                    onUpdate(copy)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(isBorderTransparent ? .accentColor : nil)
+                Spacer()
             }
 
             HStack {

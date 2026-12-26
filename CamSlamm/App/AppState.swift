@@ -37,6 +37,7 @@ public final class AppState {
     public var isHeadphoneMonitoringEnabled: Bool = false
     public var activeSceneSearchText: String = ""
     public var activeOverlaySearchText: String = ""
+    public private(set) var hasCopiedOverlay: Bool = false
 
     public var isChromeHidden: Bool {
         isChromeHiddenByToggle || isFnHeld
@@ -559,6 +560,21 @@ public final class AppState {
         Task { await syncHardwareForActiveScene() }
     }
 
+    public func addShapeOverlay(scope: OverlayScope = .scene, fillColorHex: String = "#2563EBFF") {
+        recordUndoSnapshot()
+        let layer = VideoLayer(
+            name: "Rectangle",
+            sourceType: .shape(fillColorHex: fillColorHex),
+            frame: CGRect(x: 0.30, y: 0.30, width: 0.40, height: 0.30),
+            zIndex: nextZIndex(in: scope),
+            opacity: 0.9,
+            cornerRadius: 0,
+            borderWidth: 0,
+            borderColorHex: "#FFFFFFFF"
+        )
+        appendLayer(layer, scope: scope)
+    }
+
     public func appendLayer(_ layer: VideoLayer, scope: OverlayScope) {
         switch scope {
         case .global:
@@ -576,13 +592,17 @@ public final class AppState {
         syncRenderPlan()
     }
 
-    public func updateLayer(_ updated: VideoLayer, scope: OverlayScope) {
+    public func updateLayer(_ updated: VideoLayer, scope: OverlayScope, persist: Bool = true) {
         switch scope {
         case .global:
-            var profile = activeProfile
-            if let idx = profile.globalLayers.firstIndex(where: { $0.id == updated.id }) {
-                profile.globalLayers[idx] = updated
-                activeProfile = profile
+            if !profiles.isEmpty {
+                let idx = activeProfileIndex
+                if let layerIdx = profiles[idx].globalLayers.firstIndex(where: { $0.id == updated.id }) {
+                    profiles[idx].globalLayers[layerIdx] = updated
+                    if persist {
+                        persistProfilesAsync()
+                    }
+                }
             }
         case .scene:
             _ = presentation.updateEditableScene { scene in
@@ -590,13 +610,64 @@ public final class AppState {
                     scene.layers[idx] = updated
                 }
             }
-            commitEditableSceneIntoProfileIfLive()
+            if persist {
+                commitEditableSceneIntoProfileIfLive()
+            } else if !presentation.isPreviewMode,
+                      !profiles.isEmpty,
+                      let sceneIdx = profiles[activeProfileIndex].scenes.firstIndex(where: { $0.id == presentation.liveScene.id }) {
+                profiles[activeProfileIndex].scenes[sceneIdx] = presentation.liveScene
+            }
         }
         if case .video(_, let opts) = updated.sourceType {
             videoLoader.setVisible(updated.isVisible, for: updated.id)
             _ = opts
         }
         syncRenderPlan()
+    }
+
+    public func finishLayerDrag() {
+        commitEditableSceneIntoProfileIfLive()
+        persistProfilesAsync()
+    }
+
+    public func reorderLayers(fromOffsets: IndexSet, toOffset: Int, scope: OverlayScope) {
+        recordUndoSnapshot()
+        switch scope {
+        case .global:
+            var sorted = activeProfile.globalLayers.sorted { $0.zIndex > $1.zIndex }
+            sorted.move(fromOffsets: fromOffsets, toOffset: toOffset)
+            let count = sorted.count
+            for idx in sorted.indices {
+                sorted[idx].zIndex = count - idx
+            }
+            var profile = activeProfile
+            profile.globalLayers = sorted
+            activeProfile = profile
+        case .scene:
+            _ = presentation.updateEditableScene { scene in
+                var sorted = scene.layers.sorted { $0.zIndex > $1.zIndex }
+                sorted.move(fromOffsets: fromOffsets, toOffset: toOffset)
+                let count = sorted.count
+                for idx in sorted.indices {
+                    sorted[idx].zIndex = count - idx
+                }
+                scene.layers = sorted
+            }
+            commitEditableSceneIntoProfileIfLive()
+        }
+        syncRenderPlan()
+    }
+
+    public func duplicateSelectedLayer() {
+        guard var copy = selectedLayer else { return }
+        recordUndoSnapshot()
+        copy.id = UUID()
+        copy.name = "\(copy.name) Copy"
+        copy.frame.origin.x = min(max(0, 1.0 - copy.frame.width), copy.frame.origin.x + 0.03)
+        copy.frame.origin.y = min(max(0, 1.0 - copy.frame.height), copy.frame.origin.y + 0.03)
+        copy.zIndex = nextZIndex(in: selectedLayerScope)
+        preloadAssetIfNeeded(for: copy)
+        appendLayer(copy, scope: selectedLayerScope)
     }
 
     public func deleteSelectedLayer() {
@@ -650,8 +721,17 @@ public final class AppState {
         updateLayer(layer, scope: selectedLayerScope)
     }
 
+    public func cutSelectedOverlay() {
+        guard let current = selectedLayer else { return }
+        copiedLayer = current
+        hasCopiedOverlay = true
+        deleteSelectedLayer()
+    }
+
     public func copySelectedOverlay() {
-        copiedLayer = selectedLayer
+        guard let current = selectedLayer else { return }
+        copiedLayer = current
+        hasCopiedOverlay = true
     }
 
     public func pasteAsOverlay() {
@@ -659,10 +739,22 @@ public final class AppState {
         recordUndoSnapshot()
         copy.id = UUID()
         copy.name = "\(copy.name) Copy"
-        copy.frame.origin.x = min(0.9, copy.frame.origin.x + 0.03)
-        copy.frame.origin.y = min(0.9, copy.frame.origin.y + 0.03)
+        copy.frame.origin.x = min(max(0, 1.0 - copy.frame.width), copy.frame.origin.x + 0.03)
+        copy.frame.origin.y = min(max(0, 1.0 - copy.frame.height), copy.frame.origin.y + 0.03)
         copy.zIndex = nextZIndex(in: selectedLayerScope)
+        preloadAssetIfNeeded(for: copy)
         appendLayer(copy, scope: selectedLayerScope)
+    }
+
+    private func preloadAssetIfNeeded(for layer: VideoLayer) {
+        switch layer.sourceType {
+        case .image(let bookmark):
+            _ = try? imageLoader.loadImage(for: layer.id, bookmark: bookmark)
+        case .video(let bookmark, let options):
+            _ = try? videoLoader.loadVideo(for: layer.id, bookmark: bookmark, options: options)
+        case .camera, .screenShare, .text, .shape:
+            break
+        }
     }
 
     public func pasteOverlaySettings() {
@@ -916,7 +1008,7 @@ public final class AppState {
                 _ = try? imageLoader.loadImage(for: layer.id, bookmark: bookmark)
             case .video(let bookmark, let options):
                 _ = try? videoLoader.loadVideo(for: layer.id, bookmark: bookmark, options: options)
-            case .camera, .screenShare, .text:
+            case .camera, .screenShare, .text, .shape:
                 break
             }
         }

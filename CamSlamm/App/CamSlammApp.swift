@@ -20,10 +20,10 @@ struct CamSlammApp: App {
         }
         .defaultSize(width: 280, height: 420)
 
-        Window("Overlays", id: CamSlammWindowID.overlays) {
+        Window("Compositing", id: CamSlammWindowID.overlays) {
             OverlaysWindowView(appState: appState)
         }
-        .defaultSize(width: 320, height: 500)
+        .defaultSize(width: 340, height: 540)
 
         Window("Sound Levels", id: CamSlammWindowID.soundLevels) {
             SoundLevelsWindowView(appState: appState)
@@ -112,34 +112,47 @@ private struct CamSlammCommands: Commands {
         }
 
         CommandGroup(after: .pasteboard) {
-            Button("Copy Selected Overlay") {
+            Button("Cut Selected Layer") {
+                appState.cutSelectedOverlay()
+            }
+            .disabled(appState.selectedLayerID == nil)
+
+            Button("Copy Selected Layer") {
                 appState.copySelectedOverlay()
             }
             .disabled(appState.selectedLayerID == nil)
 
-            Button("Paste as Overlay") {
+            Button("Paste Layer") {
                 appState.pasteAsOverlay()
             }
             .keyboardShortcut("v", modifiers: [.shift, .command])
+            .disabled(!appState.hasCopiedOverlay)
 
-            Button("Paste Overlay Settings") {
+            Button("Duplicate Selected Layer") {
+                appState.duplicateSelectedLayer()
+            }
+            .disabled(appState.selectedLayerID == nil)
+
+            Button("Paste Layer Settings") {
                 appState.pasteOverlaySettings()
             }
             .keyboardShortcut("v", modifiers: [.option, .command])
+            .disabled(!appState.hasCopiedOverlay || appState.selectedLayerID == nil)
 
-            Button("Paste Overlay Text Style") {
+            Button("Paste Layer Text Style") {
                 appState.pasteOverlayTextStyle()
             }
             .keyboardShortcut("v", modifiers: [.control, .shift, .command])
+            .disabled(!appState.hasCopiedOverlay || appState.selectedLayerID == nil)
 
             Divider()
 
-            Button("Overlay Bigger") {
+            Button("Layer Bigger") {
                 appState.resizeSelectedOverlay(scaleFactor: 1.1)
             }
             .keyboardShortcut("=", modifiers: [.shift, .command])
 
-            Button("Overlay Smaller") {
+            Button("Layer Smaller") {
                 appState.resizeSelectedOverlay(scaleFactor: 0.9)
             }
             .keyboardShortcut("-", modifiers: [.command])
@@ -183,13 +196,13 @@ private struct CamSlammCommands: Commands {
 
             Divider()
 
-            Button("Video File → Choose File...") { appState.choosePrimaryVideoFile() }
+            Button("Composite → Choose Video File...") { appState.choosePrimaryVideoFile() }
                 .keyboardShortcut("o", modifiers: [.command])
 
-            Button("Video File → Play Most Recent Video") { appState.playMostRecentVideoFile() }
+            Button("Composite → Play Most Recent Video") { appState.playMostRecentVideoFile() }
                 .keyboardShortcut("r", modifiers: [.command])
 
-            Button("Video File → Resume Last Video") { appState.togglePrimaryVideoPlayPause() }
+            Button("Composite → Resume Last Video") { appState.togglePrimaryVideoPlayPause() }
                 .keyboardShortcut("r", modifiers: [.option, .command])
         }
 
@@ -218,7 +231,7 @@ private struct CamSlammCommands: Commands {
 
             Button("Scenes Window") { openWindow(id: CamSlammWindowID.scenes) }
 
-            Button("Overlays Window") { openWindow(id: CamSlammWindowID.overlays) }
+            Button("Compositing Window") { openWindow(id: CamSlammWindowID.overlays) }
                 .keyboardShortcut("]", modifiers: [.command])
 
             Button("Sound Levels Window") { openWindow(id: CamSlammWindowID.soundLevels) }

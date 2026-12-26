@@ -135,4 +135,57 @@ final class Module5WorkspaceTests: XCTestCase {
         reloaded.deleteLayout(id: saved.id)
         XCTAssertTrue(reloaded.savedLayouts.isEmpty)
     }
+
+    @MainActor
+    func testCompositingShapeReorderCutDuplicateAndColorHex() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammCompositingTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+
+        // 1. Add Shape layer & verify Codable round-trip
+        state.addShapeOverlay(scope: .scene, fillColorHex: "#FF3366CC")
+        XCTAssertEqual(state.editableScene.layers.count, 1)
+        let shapeLayer = try XCTUnwrap(state.selectedLayer)
+        if case .shape(let hex) = shapeLayer.sourceType {
+            XCTAssertEqual(hex, "#FF3366CC")
+        } else {
+            XCTFail("Expected .shape sourceType")
+        }
+        let encoded = try JSONEncoder().encode(shapeLayer)
+        let decoded = try JSONDecoder().decode(VideoLayer.self, from: encoded)
+        XCTAssertEqual(decoded.sourceType, shapeLayer.sourceType)
+
+        // 2. Duplicate layer
+        state.duplicateSelectedLayer()
+        XCTAssertEqual(state.editableScene.layers.count, 2)
+        let dupID = try XCTUnwrap(state.selectedLayerID)
+        XCTAssertNotEqual(dupID, shapeLayer.id)
+
+        // 3. Reorder layers (move top row to bottom)
+        let sortedBefore = state.editableScene.layers.sorted { $0.zIndex > $1.zIndex }
+        let topIDBefore = sortedBefore[0].id
+        state.reorderLayers(fromOffsets: IndexSet(integer: 0), toOffset: 2, scope: .scene)
+        let sortedAfter = state.editableScene.layers.sorted { $0.zIndex > $1.zIndex }
+        XCTAssertEqual(sortedAfter.last?.id, topIDBefore)
+        XCTAssertGreaterThan(sortedAfter[0].zIndex, sortedAfter[1].zIndex)
+
+        // 4. Cut & Paste
+        state.selectedLayerID = sortedAfter[0].id
+        state.cutSelectedOverlay()
+        XCTAssertEqual(state.editableScene.layers.count, 1)
+        XCTAssertTrue(state.hasCopiedOverlay)
+        state.pasteAsOverlay()
+        XCTAssertEqual(state.editableScene.layers.count, 2)
+
+        // 5. RGBA & transparent hex color round-trip
+        let transparent = try XCTUnwrap(TextLayerRenderer.parseHexColor("#00000000"))
+        XCTAssertEqual(transparent.alphaComponent, 0.0, accuracy: 0.001)
+        XCTAssertEqual(TextLayerRenderer.hexString(from: transparent), "#00000000")
+
+        let accent = try XCTUnwrap(TextLayerRenderer.parseHexColor("#33669980"))
+        XCTAssertEqual(TextLayerRenderer.hexString(from: accent), "#33669980")
+    }
 }

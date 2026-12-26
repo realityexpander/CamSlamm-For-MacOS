@@ -201,6 +201,7 @@ public enum SourceType: Codable, Hashable, Sendable {
     case image(bookmark: Data)
     case video(bookmark: Data, options: VideoPlaybackOptions)
     case text(content: String, style: TextOverlayStyle)
+    case shape(fillColorHex: String)
 }
 
 public struct VideoPlaybackOptions: Codable, Hashable, Sendable {

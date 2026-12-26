@@ -311,6 +311,8 @@ public final class SceneCompositor: Sendable {
         switch layer.sourceType {
         case .camera:
             rendered = scaleAspectFill(sourceImage, into: localRect)
+        case .shape:
+            rendered = sourceImage.cropped(to: localRect)
         case .screenShare, .image, .video, .text:
             rendered = scaleAspectFit(sourceImage, into: localRect)
         }
@@ -324,10 +326,11 @@ public final class SceneCompositor: Sendable {
             }
         }
 
-        // Draw optional border overlay around the layer rect.
+        // Draw optional border overlay around the layer rect (skip if color is transparent).
         if layer.borderWidth > 0.25 {
             let color = layer.borderColorHex.flatMap { TextLayerRenderer.parseHexColor($0) } ?? .white
-            if let borderImage = Self.makeBorderImage(
+            if color.alphaComponent > 0.001,
+               let borderImage = Self.makeBorderImage(
                 size: localRect.size,
                 cornerRadius: clampedRadius,
                 borderWidth: layer.borderWidth,
@@ -387,6 +390,16 @@ public final class SceneCompositor: Sendable {
 
         case .text(let content, let style):
             return textRenderer.render(content: content, style: style)?.image
+
+        case .shape(let fillColorHex):
+            let nsColor = TextLayerRenderer.parseHexColor(fillColorHex) ?? NSColor.systemBlue
+            let srgb = nsColor.usingColorSpace(.sRGB) ?? nsColor
+            return CIImage(color: CIColor(
+                red: srgb.redComponent,
+                green: srgb.greenComponent,
+                blue: srgb.blueComponent,
+                alpha: srgb.alphaComponent
+            ))
         }
     }
 
