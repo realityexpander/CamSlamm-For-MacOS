@@ -39,7 +39,46 @@ jobs:
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
 
           echo "$MAC_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/mac_cert.p12"
-          security import "$RUNNER_TEMP/mac_cert.p12" -P "$MAC_CERT_PASSWORD" -A -f pkcs12 -k "$KEYCHAIN_PATH"
+          python3 - <<'PYEOF'
+          import os, re, subprocess, tempfile
+
+          temp_dir = os.environ["RUNNER_TEMP"]
+          p12_path = os.path.join(temp_dir, "mac_cert.p12")
+          keychain = os.path.join(temp_dir, "build.keychain-db")
+          pw = os.environ["MAC_CERT_PASSWORD"]
+
+          pem = subprocess.check_output(
+              ["openssl", "pkcs12", "-in", p12_path, "-passin", "env:MAC_CERT_PASSWORD", "-nodes"],
+              text=True,
+          )
+          blocks = re.findall(
+              r"(Bag Attributes.*?-----END (?:CERTIFICATE|PRIVATE KEY|RSA PRIVATE KEY)-----)",
+              pem,
+              flags=re.S,
+          )
+          by_id = {}
+          for b in blocks:
+              m = re.search(r"localKeyID:\s*([0-9A-Fa-f ]+)", b)
+              kid = m.group(1).strip() if m else "default"
+              by_id.setdefault(kid, []).append(b)
+
+          if len(by_id) <= 1:
+              subprocess.check_call(
+                  ["security", "import", p12_path, "-P", pw, "-A", "-f", "pkcs12", "-k", keychain]
+              )
+          else:
+              for idx, (kid, items) in enumerate(by_id.items()):
+                  sub_pem = os.path.join(temp_dir, f"id_{idx}.pem")
+                  sub_p12 = os.path.join(temp_dir, f"id_{idx}.p12")
+                  with open(sub_pem, "w") as f:
+                      f.write("\n".join(items) + "\n")
+                  subprocess.check_call(
+                      ["openssl", "pkcs12", "-export", "-in", sub_pem, "-out", sub_p12, "-passout", "env:MAC_CERT_PASSWORD"]
+                  )
+                  subprocess.check_call(
+                      ["security", "import", sub_p12, "-P", pw, "-A", "-f", "pkcs12", "-k", keychain]
+                  )
+          PYEOF
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security list-keychain -d user -s "$KEYCHAIN_PATH"
           security default-keychain -d user -s "$KEYCHAIN_PATH"
