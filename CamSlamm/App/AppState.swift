@@ -31,6 +31,8 @@ public final class AppState {
     public var isChromeHiddenByToggle: Bool = false
     public var isFnHeld: Bool = false
     public var showPaywallSheet: Bool = false
+    public var showPermissionsSheet: Bool = false
+    public private(set) var screenRecordingGranted: Bool = false
     public var statusBannerMessage: String?
     public var isHeadphoneMonitoringEnabled: Bool = false
     public var activeSceneSearchText: String = ""
@@ -38,6 +40,11 @@ public final class AppState {
 
     public var isChromeHidden: Bool {
         isChromeHiddenByToggle || isFnHeld
+    }
+
+    public var hasEssentialPermissions: Bool {
+        cameraManager.authorizationStatus == .authorized &&
+        audioCaptureManager.authorizationStatus == .authorized
     }
 
     // MARK: - Subsystem Services
@@ -59,6 +66,7 @@ public final class AppState {
     @ObservationIgnored public let hotkeyMonitor: KeyboardShortcutMonitor
     public let presentation: ScenePresentationController
 
+    @ObservationIgnored private let startHardwareEnabled: Bool
     @ObservationIgnored private var undoStack: [[Profile]] = []
     @ObservationIgnored private var redoStack: [[Profile]] = []
     @ObservationIgnored private var copiedLayer: VideoLayer?
@@ -70,6 +78,7 @@ public final class AppState {
         store: JSONStore = JSONStore(),
         startHardware: Bool = true
     ) {
+        self.startHardwareEnabled = startHardware
         self.store = store
         self.audioMixer = AudioMixerEngine()
         self.cameraManager = CameraCaptureManager()
@@ -160,10 +169,64 @@ public final class AppState {
             }
             try await uploadQueueManager.load()
             preloadActiveAssets()
-            syncRenderPlan()
-            await syncHardwareForActiveScene()
+            if startHardwareEnabled {
+                await refreshPermissionsAndDevices()
+                if !hasEssentialPermissions {
+                    showPermissionsSheet = true
+                }
+            } else {
+                syncRenderPlan()
+                await syncHardwareForActiveScene()
+            }
         } catch {
             statusBannerMessage = "Loaded defaults (\(error.localizedDescription))"
+        }
+    }
+
+    // MARK: - Permissions & Device Auto-Selection
+
+    public func refreshPermissionsAndDevices() async {
+        cameraManager.refreshDevices()
+        audioCaptureManager.refreshDevices()
+        screenRecordingGranted = CGPreflightScreenCaptureAccess()
+        autoSelectPrimaryCameraIfNeeded()
+        syncRenderPlan()
+        await syncHardwareForActiveScene()
+    }
+
+    public func requestCameraPermission() async {
+        _ = await cameraManager.requestPermissionAndRefresh()
+        autoSelectPrimaryCameraIfNeeded()
+        syncRenderPlan()
+        await syncHardwareForActiveScene()
+    }
+
+    public func requestMicrophonePermission() async {
+        _ = await audioCaptureManager.requestPermissionAndRefresh()
+        await syncHardwareForActiveScene()
+    }
+
+    public func requestScreenRecordingPermission() {
+        _ = CGRequestScreenCaptureAccess()
+        screenRecordingGranted = CGPreflightScreenCaptureAccess()
+    }
+
+    /// Ensures a scene in `.camera` mode automatically binds to the first detected camera
+    /// if none is currently selected (or if a previously saved device ID is no longer connected).
+    public func autoSelectPrimaryCameraIfNeeded() {
+        guard editableScene.sourceMode == .camera,
+              let firstCam = cameraManager.availableCameras.first else {
+            return
+        }
+        let availableIDs = Set(cameraManager.availableCameras.map(\.id))
+        let hasValidSelection = editableScene.primaryCameraDeviceIDs.contains(where: { availableIDs.contains($0) })
+        guard !hasValidSelection else { return }
+
+        let updated = presentation.updateEditableScene(ignoreLock: true) { scene in
+            scene.primaryCameraDeviceIDs = [firstCam.id]
+        }
+        if updated {
+            commitEditableSceneIntoProfileIfLive()
         }
     }
 

@@ -19,6 +19,7 @@ public enum AudioCaptureError: Error, Sendable {
 public final class AudioCaptureManager {
     public private(set) var availableMicrophones: [AudioDeviceInfo] = []
     public private(set) var activeMicrophoneIDs: Set<String> = []
+    public private(set) var authorizationStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .audio)
     public private(set) var lastErrorMessage: String?
 
     @ObservationIgnored public let mixer: AudioMixerEngine
@@ -65,7 +66,16 @@ public final class AudioCaptureManager {
         }
     }
 
+    @discardableResult
+    public func requestPermissionAndRefresh() async -> Bool {
+        let granted = await Self.requestPermissionIfNeeded()
+        authorizationStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        refreshDevices()
+        return granted
+    }
+
     public func refreshDevices() {
+        authorizationStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         let discovery = AVCaptureDevice.DiscoverySession(
             deviceTypes: [.microphone, .external],
             mediaType: .audio,

@@ -19,7 +19,14 @@ public enum CameraCaptureError: Error, Sendable {
 public final class CameraCaptureManager {
     public private(set) var availableCameras: [CameraDeviceInfo] = []
     public private(set) var activeCameraIDs: Set<String> = []
+    public private(set) var authorizationStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     public private(set) var lastErrorMessage: String?
+
+    private static let supportedDeviceTypes: [AVCaptureDevice.DeviceType] = [
+        .builtInWideAngleCamera,
+        .continuityCamera,
+        .external
+    ]
 
     /// Thread-safe latest frame store keyed by `AVCaptureDevice.uniqueID` for 60fps compositor reads.
     public let frameStore = LatestFrameStore<String, SendablePixelBuffer>()
@@ -65,9 +72,18 @@ public final class CameraCaptureManager {
         }
     }
 
+    @discardableResult
+    public func requestPermissionAndRefresh() async -> Bool {
+        let granted = await Self.requestPermissionIfNeeded()
+        authorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
+        refreshDevices()
+        return granted
+    }
+
     public func refreshDevices() {
+        authorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
         let discovery = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera, .external],
+            deviceTypes: Self.supportedDeviceTypes,
             mediaType: .video,
             position: .unspecified
         )
@@ -75,7 +91,7 @@ public final class CameraCaptureManager {
             CameraDeviceInfo(
                 id: device.uniqueID,
                 name: device.localizedName,
-                isExternal: device.deviceType == .external
+                isExternal: device.deviceType == .external || device.deviceType == .continuityCamera
             )
         }
         availableCameras = devices
@@ -152,7 +168,7 @@ public final class CameraCaptureManager {
 
     private func findVideoDevice(uniqueID: String) -> AVCaptureDevice? {
         let discovery = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera, .external],
+            deviceTypes: Self.supportedDeviceTypes,
             mediaType: .video,
             position: .unspecified
         )

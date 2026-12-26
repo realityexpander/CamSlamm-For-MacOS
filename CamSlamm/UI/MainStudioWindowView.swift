@@ -28,6 +28,9 @@ public struct MainStudioWindowView: View {
         .sheet(isPresented: $appState.showPaywallSheet) {
             PaywallView(subscriptionManager: appState.subscriptionManager)
         }
+        .sheet(isPresented: $appState.showPermissionsSheet) {
+            PermissionsSheetView(appState: appState)
+        }
         .task {
             await appState.bootstrap()
         }

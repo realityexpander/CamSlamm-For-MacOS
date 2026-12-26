@@ -88,12 +88,16 @@ private struct CamSlammCommands: Commands {
             .keyboardShortcut("u", modifiers: [.shift, .command])
         }
 
-        // Preferences (⌘,)
+        // Preferences (⌘,) & Studio Permissions
         CommandGroup(replacing: .appSettings) {
             Button("Preferences...") {
                 openWindow(id: CamSlammWindowID.preferences)
             }
             .keyboardShortcut(",", modifiers: [.command])
+
+            Button("Studio Permissions...") {
+                appState.showPermissionsSheet = true
+            }
         }
 
         // Edit Menu (Undo/Redo, Overlay Copy/Paste, Sizing ⇧⌘= / ⌘-)

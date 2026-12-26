@@ -522,6 +522,14 @@ public struct CameraSwitcherWindowView: View {
                 Text("Connected Cameras")
                     .font(.headline)
                 Spacer()
+                Button {
+                    Task { await appState.refreshPermissionsAndDevices() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .help("Refresh Connected Cameras")
+
                 Button("Split Screen All (⌥⌘A)") {
                     appState.selectAllCamerasSplitScreen()
                 }
@@ -529,7 +537,26 @@ public struct CameraSwitcherWindowView: View {
             }
 
             if appState.cameraManager.availableCameras.isEmpty {
-                ContentUnavailableView("No Cameras Detected", systemImage: "video.slash")
+                ContentUnavailableView {
+                    Label("No Cameras Detected", systemImage: "video.slash")
+                } description: {
+                    if appState.cameraManager.authorizationStatus != .authorized {
+                        Text("Camera permission is required before macOS can expose your built-in or USB cameras.")
+                    } else {
+                        Text("Connect a webcam or Continuity Camera, then click Refresh.")
+                    }
+                } actions: {
+                    if appState.cameraManager.authorizationStatus != .authorized {
+                        Button("Review Permissions…") {
+                            appState.showPermissionsSheet = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    Button("Refresh Cameras") {
+                        Task { await appState.refreshPermissionsAndDevices() }
+                    }
+                    .buttonStyle(.bordered)
+                }
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 140))], spacing: 10) {
                     ForEach(Array(appState.cameraManager.availableCameras.enumerated()), id: \.element.id) { idx, cam in
