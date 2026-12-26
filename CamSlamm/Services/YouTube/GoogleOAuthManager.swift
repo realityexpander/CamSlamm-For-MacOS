@@ -365,6 +365,10 @@ public final class GoogleOAuthManager: Sendable {
         })?.name
     }
 
+    public func hasCredentials(forProfileID profileID: UUID) -> Bool {
+        (try? credentialStorage.load(forProfileID: profileID)) != nil
+    }
+
     public func disconnectProfile(profileID: UUID) throws {
         try credentialStorage.delete(forProfileID: profileID)
     }

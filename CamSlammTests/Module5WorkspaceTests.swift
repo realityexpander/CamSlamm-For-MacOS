@@ -231,4 +231,121 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertEqual(NumericStepperMath.steppedValue(current: 95, direction: 1, shiftPressed: true, range: 0...100), 100)
         XCTAssertEqual(NumericStepperMath.steppedValue(current: -175, direction: -1, shiftPressed: true, range: -180...180), -180)
     }
+
+    @MainActor
+    func testProfilesAndPortableDocumentExportImport() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammProfileDocTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let suiteName = "com.camslamm.tests.profiles.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), defaults: defaults, startHardware: false)
+        let second = state.createProfile(name: "Podcast Channel")
+        XCTAssertEqual(state.profiles.count, 2)
+        XCTAssertEqual(state.activeProfileID, second.id)
+
+        state.renameProfile(id: second.id, name: "Tech Podcast")
+        XCTAssertEqual(state.activeProfile.name, "Tech Podcast")
+
+        state.addShapeOverlay(scope: .scene, fillColorHex: "#112233FF")
+        state.createEmptyScene()
+        XCTAssertEqual(state.activeProfile.scenes.count, 2)
+
+        // 1. Export & import Profile document (regenerates UUIDs)
+        let profileData = try StudioDocumentExporter.encodeProfile(state.activeProfile)
+        let importedProfile = try state.importProfile(from: profileData)
+        XCTAssertNotEqual(importedProfile.id, second.id)
+        XCTAssertEqual(importedProfile.name, "Tech Podcast")
+        XCTAssertEqual(importedProfile.scenes.count, 2)
+        XCTAssertEqual(state.profiles.count, 3)
+
+        // 2. Export & import Single Scene document
+        let singleScene = try XCTUnwrap(state.activeProfile.scenes.first)
+        let singleSceneData = try StudioDocumentExporter.encodeScene(singleScene)
+        let importedScene = try state.importScene(from: singleSceneData)
+        XCTAssertNotEqual(importedScene.id, singleScene.id)
+        XCTAssertEqual(state.activeProfile.scenes.count, 3)
+
+        // 3. Export & import All Scenes document (Append and Replace)
+        let collectionData = try StudioDocumentExporter.encodeSceneCollection(
+            profileName: state.activeProfile.name,
+            scenes: state.activeProfile.scenes,
+            globalLayers: state.activeProfile.globalLayers
+        )
+        let appended = try state.importSceneCollection(from: collectionData, replaceExisting: false)
+        XCTAssertEqual(appended.count, 3)
+        XCTAssertEqual(state.activeProfile.scenes.count, 6)
+
+        let replaced = try state.importSceneCollection(from: collectionData, replaceExisting: true)
+        XCTAssertEqual(replaced.count, 3)
+        XCTAssertEqual(state.activeProfile.scenes.count, 3)
+
+        // 4. Duplicate & Delete profile (always retains >= 1)
+        let duplicated = try XCTUnwrap(state.duplicateProfile(id: importedProfile.id))
+        XCTAssertNil(duplicated.youtubeChannel)
+        XCTAssertEqual(state.profiles.count, 4)
+
+        state.deleteProfile(id: duplicated.id)
+        XCTAssertEqual(state.profiles.count, 3)
+    }
+
+    @MainActor
+    func testMultiSelectionAndGapCollapsingLayerReorder() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammMultiSelectTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        for i in 1...5 {
+            state.addShapeOverlay(scope: .scene, fillColorHex: "#112233FF")
+            if var layer = state.selectedLayer {
+                layer.name = "Layer \(i)"
+                state.updateLayer(layer, scope: .scene, persist: false)
+            }
+        }
+        // Display order (zIndex descending): [Layer 5, Layer 4, Layer 3, Layer 2, Layer 1]
+        let ordered = state.layersInDisplayOrder(scope: .scene)
+        XCTAssertEqual(ordered.map(\.name), ["Layer 5", "Layer 4", "Layer 3", "Layer 2", "Layer 1"])
+
+        // Click away deselects all
+        state.clearLayerSelection()
+        XCTAssertTrue(state.selectedLayerIDs.isEmpty)
+
+        // Shift + click-drag starting from no selection extends contiguous range
+        state.handleLayerClick(id: ordered[1].id, scope: .scene, commandPressed: false, shiftPressed: true)
+        state.extendShiftSelection(to: ordered[3].id, startingFrom: ordered[1].id, scope: .scene)
+        XCTAssertEqual(state.selectedLayerIDs, Set([ordered[1].id, ordered[2].id, ordered[3].id]))
+
+        // Plain click on already-selected layer keeps it selected
+        state.handleLayerClick(id: ordered[2].id, scope: .scene, commandPressed: false, shiftPressed: false)
+        XCTAssertTrue(state.selectedLayerIDs.contains(ordered[2].id))
+
+        // Command-click toggles selection on/off
+        state.clearLayerSelection()
+        state.handleLayerClick(id: ordered[0].id, scope: .scene, commandPressed: true, shiftPressed: false)
+        state.handleLayerClick(id: ordered[3].id, scope: .scene, commandPressed: true, shiftPressed: false)
+        XCTAssertEqual(state.selectedLayerIDs, Set([ordered[0].id, ordered[3].id]))
+        state.handleLayerClick(id: ordered[0].id, scope: .scene, commandPressed: true, shiftPressed: false)
+        XCTAssertEqual(state.selectedLayerIDs, Set([ordered[3].id]))
+
+        // Re-select non-contiguous [Layer 5 (idx 0), Layer 2 (idx 3)] with a gap, lock Layer 5,
+        // and drag them to dividing line index 2 (between Layer 4 and Layer 3) -> collapses gap!
+        state.handleLayerClick(id: ordered[0].id, scope: .scene, commandPressed: true, shiftPressed: false)
+        state.toggleLayerLock(id: ordered[0].id, scope: .scene)
+        state.moveLayers(ids: state.selectedLayerIDs, toDisplayIndex: 2, scope: .scene)
+
+        let afterCollapse = state.layersInDisplayOrder(scope: .scene)
+        XCTAssertEqual(afterCollapse.map(\.name), ["Layer 4", "Layer 5", "Layer 2", "Layer 3", "Layer 1"])
+
+        // Dragging a single unselected layer ("Layer 1", idx 4) to top (idx 0) moves only that layer
+        let layer1ID = try XCTUnwrap(afterCollapse.last?.id)
+        state.moveLayers(ids: [layer1ID], toDisplayIndex: 0, scope: .scene)
+        let afterSingle = state.layersInDisplayOrder(scope: .scene)
+        XCTAssertEqual(afterSingle.map(\.name), ["Layer 1", "Layer 4", "Layer 5", "Layer 2", "Layer 3"])
+    }
 }

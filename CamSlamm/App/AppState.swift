@@ -19,7 +19,24 @@ public final class AppState {
 
     public var profiles: [Profile] = []
     public var activeProfileID: UUID
-    public var selectedLayerID: UUID?
+    public var selectedLayerID: UUID? {
+        didSet {
+            guard !isSyncingSelection else { return }
+            isSyncingSelection = true
+            defer { isSyncingSelection = false }
+            if let id = selectedLayerID {
+                if !selectedLayerIDs.contains(id) {
+                    selectedLayerIDs = [id]
+                    selectionAnchorLayerID = id
+                }
+            } else {
+                selectedLayerIDs = []
+                selectionAnchorLayerID = nil
+            }
+        }
+    }
+    public var selectedLayerIDs: Set<UUID> = []
+    public var selectionAnchorLayerID: UUID?
     public var selectedLayerScope: OverlayScope = .scene
     public var lastPlayedVideoBookmark: Data?
 
@@ -68,18 +85,23 @@ public final class AppState {
     public let presentation: ScenePresentationController
 
     @ObservationIgnored private let startHardwareEnabled: Bool
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private static let lastActiveProfileKey = "com.camslamm.lastActiveProfileID"
+    @ObservationIgnored private var isSyncingSelection: Bool = false
     @ObservationIgnored private var undoStack: [[Profile]] = []
     @ObservationIgnored private var redoStack: [[Profile]] = []
-    @ObservationIgnored private var copiedLayer: VideoLayer?
+    @ObservationIgnored private var copiedLayers: [VideoLayer] = []
     @ObservationIgnored private nonisolated let previewBusy = OSAllocatedUnfairLock<Bool>(initialState: false)
 
     // MARK: - Init
 
     public init(
         store: JSONStore = JSONStore(),
+        defaults: UserDefaults = .standard,
         startHardware: Bool = true
     ) {
         self.startHardwareEnabled = startHardware
+        self.defaults = defaults
         self.store = store
         self.audioMixer = AudioMixerEngine()
         self.cameraManager = CameraCaptureManager()
@@ -156,6 +178,15 @@ public final class AppState {
         }
     }
 
+    public var selectedLayersInDisplayOrder: [VideoLayer] {
+        layersInDisplayOrder(scope: selectedLayerScope).filter { selectedLayerIDs.contains($0.id) }
+    }
+
+    public func layersInDisplayOrder(scope: OverlayScope) -> [VideoLayer] {
+        let source = scope == .global ? activeProfile.globalLayers : editableScene.layers
+        return source.sorted { $0.zIndex > $1.zIndex }
+    }
+
     // MARK: - Lifecycle & Persistence
 
     public func bootstrap() async {
@@ -163,9 +194,18 @@ public final class AppState {
             let loaded = try await store.loadProfiles()
             if !loaded.isEmpty {
                 profiles = loaded
-                activeProfileID = loaded[0].id
-                if let firstScene = loaded[0].scenes.first {
-                    presentation.selectScene(firstScene)
+                if let savedIDString = defaults.string(forKey: Self.lastActiveProfileKey),
+                   let savedID = UUID(uuidString: savedIDString),
+                   let matched = loaded.first(where: { $0.id == savedID }) {
+                    activeProfileID = matched.id
+                    if let firstScene = matched.scenes.first {
+                        presentation.selectScene(firstScene)
+                    }
+                } else {
+                    activeProfileID = loaded[0].id
+                    if let firstScene = loaded[0].scenes.first {
+                        presentation.selectScene(firstScene)
+                    }
                 }
             }
             try await uploadQueueManager.load()
@@ -288,29 +328,247 @@ public final class AppState {
     public func selectProfile(id: UUID) {
         guard let target = profiles.first(where: { $0.id == id }) else { return }
         activeProfileID = target.id
+        defaults.set(target.id.uuidString, forKey: Self.lastActiveProfileKey)
         if let firstScene = target.scenes.first {
             presentation.selectScene(firstScene)
         }
-        selectedLayerID = nil
+        clearLayerSelection()
         preloadActiveAssets()
         syncRenderPlan()
         Task { await syncHardwareForActiveScene() }
     }
 
-    public func createProfile(name: String) {
+    @discardableResult
+    public func createProfile(name: String) -> Profile {
         recordUndoSnapshot()
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmed.isEmpty ? "Channel \(profiles.count + 1)" : trimmed
         let scene = Scene(name: "Main Camera", sourceMode: .camera)
-        let profile = Profile(name: name, scenes: [scene])
+        let profile = Profile(name: finalName, scenes: [scene])
         profiles.append(profile)
         selectProfile(id: profile.id)
         persistProfilesAsync()
+        return profile
+    }
+
+    public func renameProfile(id: UUID, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let idx = profiles.firstIndex(where: { $0.id == id }),
+              profiles[idx].name != trimmed else { return }
+        recordUndoSnapshot()
+        profiles[idx].name = trimmed
+        persistProfilesAsync()
+    }
+
+    @discardableResult
+    public func duplicateProfile(id: UUID) -> Profile? {
+        guard let original = profiles.first(where: { $0.id == id }) else { return nil }
+        recordUndoSnapshot()
+        var copy = StudioDocumentExporter.cloneWithFreshIDs(original, clearYouTubeLink: true)
+        copy.name = "\(original.name) Copy"
+        profiles.append(copy)
+        selectProfile(id: copy.id)
+        persistProfilesAsync()
+        return copy
+    }
+
+    public func deleteProfile(id: UUID) {
+        guard profiles.count > 1,
+              let idx = profiles.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
+        try? oauthManager.disconnectProfile(profileID: id)
+        profiles.remove(at: idx)
+        if activeProfileID == id, let fallback = profiles.first {
+            selectProfile(id: fallback.id)
+        }
+        persistProfilesAsync()
+    }
+
+    // MARK: - Portable Profile & Scene File Save / Open
+
+    @discardableResult
+    public func importProfile(from data: Data) throws -> Profile {
+        let imported = try StudioDocumentExporter.decodeProfile(from: data, regenerateIDs: true)
+        recordUndoSnapshot()
+        profiles.append(imported)
+        selectProfile(id: imported.id)
+        persistProfilesAsync()
+        statusBannerMessage = "Opened profile \"\(imported.name)\"."
+        return imported
+    }
+
+    @discardableResult
+    public func importSceneCollection(from data: Data, replaceExisting: Bool) throws -> [Scene] {
+        let decoded = try StudioDocumentExporter.decodeSceneCollection(from: data, regenerateIDs: true)
+        recordUndoSnapshot()
+        var profile = activeProfile
+        if replaceExisting {
+            profile.scenes = decoded.scenes
+            if !decoded.globalLayers.isEmpty {
+                profile.globalLayers = decoded.globalLayers
+            }
+        } else {
+            profile.scenes.append(contentsOf: decoded.scenes)
+            if !decoded.globalLayers.isEmpty {
+                let baseZ = (profile.globalLayers.map(\.zIndex).max() ?? 0)
+                let offsetGlobals = decoded.globalLayers.enumerated().map { idx, layer -> VideoLayer in
+                    var copy = layer
+                    copy.zIndex = baseZ + idx + 1
+                    return copy
+                }
+                profile.globalLayers.append(contentsOf: offsetGlobals)
+            }
+        }
+        activeProfile = profile
+        if let first = decoded.scenes.first {
+            selectScene(first)
+        }
+        statusBannerMessage = "\(replaceExisting ? "Loaded" : "Added") \(decoded.scenes.count) scene(s)."
+        return decoded.scenes
+    }
+
+    @discardableResult
+    public func importScene(from data: Data) throws -> Scene {
+        let imported = try StudioDocumentExporter.decodeScene(from: data, regenerateIDs: true)
+        recordUndoSnapshot()
+        var profile = activeProfile
+        profile.scenes.append(imported)
+        activeProfile = profile
+        selectScene(imported)
+        statusBannerMessage = "Opened scene \"\(imported.name)\"."
+        return imported
+    }
+
+    public func exportActiveProfileToFile() {
+        let profile = activeProfile
+        let panel = NSSavePanel()
+        panel.title = "Save Profile"
+        panel.allowedContentTypes = [StudioDocumentExporter.profileContentType, .json]
+        let baseName = StudioDocumentExporter.sanitizedFilename(profile.name, fallback: "CamSlammProfile")
+        panel.nameFieldStringValue = "\(baseName).\(CamSlammProfileDocument.fileExtension)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            let data = try StudioDocumentExporter.encodeProfile(profile)
+            try data.write(to: url, options: .atomic)
+            statusBannerMessage = "Saved profile to \(url.lastPathComponent)."
+        } catch {
+            statusBannerMessage = "Save profile failed: \(error.localizedDescription)"
+        }
+    }
+
+    public func importProfileFromFile() {
+        let panel = NSOpenPanel()
+        panel.title = "Open Profile"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [StudioDocumentExporter.profileContentType, .json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            let data = try Data(contentsOf: url)
+            _ = try importProfile(from: data)
+        } catch {
+            statusBannerMessage = "Open profile failed: \(error.localizedDescription)"
+        }
+    }
+
+    public func exportAllScenesToFile() {
+        let profile = activeProfile
+        let panel = NSSavePanel()
+        panel.title = "Save All Scenes"
+        panel.allowedContentTypes = [StudioDocumentExporter.sceneCollectionContentType, .json]
+        let baseName = StudioDocumentExporter.sanitizedFilename("\(profile.name) Scenes", fallback: "CamSlammScenes")
+        panel.nameFieldStringValue = "\(baseName).\(CamSlammSceneCollectionDocument.fileExtension)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            let data = try StudioDocumentExporter.encodeSceneCollection(
+                profileName: profile.name,
+                scenes: profile.scenes,
+                globalLayers: profile.globalLayers
+            )
+            try data.write(to: url, options: .atomic)
+            statusBannerMessage = "Saved \(profile.scenes.count) scene(s) to \(url.lastPathComponent)."
+        } catch {
+            statusBannerMessage = "Save scenes failed: \(error.localizedDescription)"
+        }
+    }
+
+    public func importAllScenesFromFile(replaceExisting: Bool? = nil) {
+        let panel = NSOpenPanel()
+        panel.title = "Open Scenes"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [StudioDocumentExporter.sceneCollectionContentType, .json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        let shouldReplace: Bool
+        if let explicit = replaceExisting {
+            shouldReplace = explicit
+        } else {
+            let alert = NSAlert()
+            alert.messageText = "Open Scenes into \"\(activeProfile.name)\""
+            alert.informativeText = "Choose whether to add these scenes to your current profile or replace all existing scenes."
+            alert.addButton(withTitle: "Add to Current Profile")
+            alert.addButton(withTitle: "Replace Existing Scenes")
+            alert.addButton(withTitle: "Cancel")
+            let response = alert.runModal()
+            if response == .alertThirdButtonReturn { return }
+            shouldReplace = (response == .alertSecondButtonReturn)
+        }
+
+        do {
+            let data = try Data(contentsOf: url)
+            _ = try importSceneCollection(from: data, replaceExisting: shouldReplace)
+        } catch {
+            statusBannerMessage = "Open scenes failed: \(error.localizedDescription)"
+        }
+    }
+
+    public func exportSceneToFile(_ scene: Scene? = nil) {
+        let target = scene ?? editableScene
+        let panel = NSSavePanel()
+        panel.title = "Save Scene"
+        panel.allowedContentTypes = [StudioDocumentExporter.sceneContentType, .json]
+        let baseName = StudioDocumentExporter.sanitizedFilename(target.name, fallback: "CamSlammScene")
+        panel.nameFieldStringValue = "\(baseName).\(CamSlammSceneDocument.fileExtension)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            let data = try StudioDocumentExporter.encodeScene(target)
+            try data.write(to: url, options: .atomic)
+            statusBannerMessage = "Saved scene \"\(target.name)\" to \(url.lastPathComponent)."
+        } catch {
+            statusBannerMessage = "Save scene failed: \(error.localizedDescription)"
+        }
+    }
+
+    public func importSingleSceneFromFile() {
+        let panel = NSOpenPanel()
+        panel.title = "Open Scene"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [StudioDocumentExporter.sceneContentType, .json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            let data = try Data(contentsOf: url)
+            _ = try importScene(from: data)
+        } catch {
+            statusBannerMessage = "Open scene failed: \(error.localizedDescription)"
+        }
     }
 
     // MARK: - Scenes (⌘B, ⌘D, ⇧⌘L, ⌘←, ⌘→, ⌘⌫)
 
     public func selectScene(_ scene: Scene) {
         presentation.selectScene(scene)
-        selectedLayerID = nil
+        clearLayerSelection()
         preloadActiveAssets()
         syncRenderPlan()
         Task { await syncHardwareForActiveScene() }
@@ -593,7 +851,123 @@ public final class AppState {
     }
 
     public func clearLayerSelection() {
+        isSyncingSelection = true
+        selectedLayerIDs = []
         selectedLayerID = nil
+        selectionAnchorLayerID = nil
+        isSyncingSelection = false
+    }
+
+    public func isLayerSelected(_ id: UUID, scope: OverlayScope) -> Bool {
+        selectedLayerScope == scope && selectedLayerIDs.contains(id)
+    }
+
+    public func setLayerSelection(
+        ids: Set<UUID>,
+        primaryID: UUID?,
+        anchorID: UUID?,
+        scope: OverlayScope
+    ) {
+        isSyncingSelection = true
+        selectedLayerScope = scope
+        selectedLayerIDs = ids
+        if let primary = primaryID, ids.contains(primary) {
+            selectedLayerID = primary
+        } else {
+            selectedLayerID = layersInDisplayOrder(scope: scope).first(where: { ids.contains($0.id) })?.id
+        }
+        selectionAnchorLayerID = anchorID
+        isSyncingSelection = false
+    }
+
+    /// Standard macOS multi-selection rules:
+    /// - Plain click on unselected layer: selects only that layer.
+    /// - Plain click on already-selected layer: keeps it selected.
+    /// - Command-click on unselected layer: adds it to selection.
+    /// - Command-click on selected layer: removes it from selection.
+    /// - Shift-click: selects contiguous range from anchor (or first layer if none selected) to clicked layer.
+    public func handleLayerClick(
+        id: UUID,
+        scope: OverlayScope,
+        commandPressed: Bool,
+        shiftPressed: Bool
+    ) {
+        let ordered = layersInDisplayOrder(scope: scope)
+        guard let clickedIndex = ordered.firstIndex(where: { $0.id == id }) else { return }
+
+        if shiftPressed {
+            let anchorIndex: Int
+            if selectedLayerScope == scope,
+               let anchorID = selectionAnchorLayerID ?? selectedLayerID,
+               let idx = ordered.firstIndex(where: { $0.id == anchorID }) {
+                anchorIndex = idx
+            } else {
+                anchorIndex = clickedIndex
+            }
+            let lower = min(anchorIndex, clickedIndex)
+            let upper = max(anchorIndex, clickedIndex)
+            let rangeIDs = Set(ordered[lower...upper].map(\.id))
+            let anchorID = ordered[anchorIndex].id
+            setLayerSelection(ids: rangeIDs, primaryID: id, anchorID: anchorID, scope: scope)
+            return
+        }
+
+        if commandPressed {
+            if selectedLayerScope != scope {
+                setLayerSelection(ids: [id], primaryID: id, anchorID: id, scope: scope)
+                return
+            }
+            var next = selectedLayerIDs
+            if next.contains(id) {
+                next.remove(id)
+                let nextPrimary = ordered.first(where: { next.contains($0.id) })?.id
+                setLayerSelection(ids: next, primaryID: nextPrimary, anchorID: nextPrimary, scope: scope)
+            } else {
+                next.insert(id)
+                setLayerSelection(ids: next, primaryID: id, anchorID: id, scope: scope)
+            }
+            return
+        }
+
+        // Plain click: clicking an already-selected layer keeps it selected.
+        if selectedLayerScope == scope && selectedLayerIDs.contains(id) {
+            setLayerSelection(
+                ids: selectedLayerIDs,
+                primaryID: id,
+                anchorID: selectionAnchorLayerID ?? id,
+                scope: scope
+            )
+            return
+        }
+
+        setLayerSelection(ids: [id], primaryID: id, anchorID: id, scope: scope)
+    }
+
+    /// Extends contiguous Shift-drag selection between the anchor layer and the layer under the cursor.
+    public func extendShiftSelection(to targetID: UUID, startingFrom startID: UUID, scope: OverlayScope) {
+        let ordered = layersInDisplayOrder(scope: scope)
+        guard let targetIndex = ordered.firstIndex(where: { $0.id == targetID }) else { return }
+
+        let anchorIndex: Int
+        if selectedLayerScope == scope,
+           let anchorID = selectionAnchorLayerID,
+           let idx = ordered.firstIndex(where: { $0.id == anchorID }) {
+            anchorIndex = idx
+        } else if let startIdx = ordered.firstIndex(where: { $0.id == startID }) {
+            anchorIndex = startIdx
+        } else {
+            anchorIndex = targetIndex
+        }
+
+        let lower = min(anchorIndex, targetIndex)
+        let upper = max(anchorIndex, targetIndex)
+        let rangeIDs = Set(ordered[lower...upper].map(\.id))
+        setLayerSelection(
+            ids: rangeIDs,
+            primaryID: targetID,
+            anchorID: ordered[anchorIndex].id,
+            scope: scope
+        )
     }
 
     public func updateLayer(
@@ -670,17 +1044,55 @@ public final class AppState {
         syncRenderPlan()
     }
 
+    /// Moves one or more layers to `targetDisplayIndex` (0 = topmost/frontmost, `count` = bottommost/backmost),
+    /// preserving their relative order and collapsing any gaps between selected layers. Works even on locked layers.
+    public func moveLayers(ids: Set<UUID>, toDisplayIndex targetDisplayIndex: Int, scope: OverlayScope) {
+        guard !ids.isEmpty else { return }
+        let sorted = layersInDisplayOrder(scope: scope)
+        let clampedTarget = max(0, min(sorted.count, targetDisplayIndex))
+
+        let moving = sorted.filter { ids.contains($0.id) }
+        guard !moving.isEmpty else { return }
+        let remaining = sorted.filter { !ids.contains($0.id) }
+
+        let countAboveTarget = sorted.prefix(clampedTarget).filter { ids.contains($0.id) }.count
+        let insertionIndex = max(0, min(remaining.count, clampedTarget - countAboveTarget))
+
+        var reordered = remaining
+        reordered.insert(contentsOf: moving, at: insertionIndex)
+
+        guard reordered.map(\.id) != sorted.map(\.id) else { return }
+
+        recordUndoSnapshot()
+        let total = reordered.count
+        for idx in reordered.indices {
+            reordered[idx].zIndex = total - idx
+        }
+
+        switch scope {
+        case .global:
+            var profile = activeProfile
+            profile.globalLayers = reordered
+            activeProfile = profile
+        case .scene:
+            _ = presentation.updateEditableScene { scene in
+                scene.layers = reordered
+            }
+            commitEditableSceneIntoProfileIfLive()
+        }
+        syncRenderPlan()
+    }
+
     /// Reorders layers by dragging one layer onto another in the Compositing list (works even on locked layers).
     public func moveLayer(draggedID: UUID, toTargetID targetID: UUID, scope: OverlayScope) {
         guard draggedID != targetID else { return }
-        let currentLayers: [VideoLayer] = (scope == .global ? activeProfile.globalLayers : editableScene.layers)
-            .sorted { $0.zIndex > $1.zIndex }
+        let currentLayers = layersInDisplayOrder(scope: scope)
         guard let fromIndex = currentLayers.firstIndex(where: { $0.id == draggedID }),
               let toIndex = currentLayers.firstIndex(where: { $0.id == targetID }) else {
             return
         }
         let destination = toIndex > fromIndex ? toIndex + 1 : toIndex
-        reorderLayers(fromOffsets: IndexSet(integer: fromIndex), toOffset: destination, scope: scope)
+        moveLayers(ids: [draggedID], toDisplayIndex: destination, scope: scope)
     }
 
     public func toggleLayerLock(id: UUID, scope: OverlayScope) {
@@ -691,37 +1103,53 @@ public final class AppState {
     }
 
     public func duplicateSelectedLayer() {
-        guard var copy = selectedLayer else { return }
+        let targets = selectedLayersInDisplayOrder
+        guard !targets.isEmpty else { return }
         recordUndoSnapshot()
-        copy.id = UUID()
-        copy.name = "\(copy.name) Copy"
-        copy.isLocked = false
-        copy.frame.origin.x = min(max(0, 1.0 - copy.frame.width), copy.frame.origin.x + 0.03)
-        copy.frame.origin.y = min(max(0, 1.0 - copy.frame.height), copy.frame.origin.y + 0.03)
-        copy.zIndex = nextZIndex(in: selectedLayerScope)
-        preloadAssetIfNeeded(for: copy)
-        appendLayer(copy, scope: selectedLayerScope)
+        var newIDs: Set<UUID> = []
+        var lastID: UUID?
+        for original in targets.reversed() {
+            var copy = original
+            copy.id = UUID()
+            copy.name = "\(copy.name) Copy"
+            copy.isLocked = false
+            copy.frame.origin.x = min(max(0, 1.0 - copy.frame.width), copy.frame.origin.x + 0.03)
+            copy.frame.origin.y = min(max(0, 1.0 - copy.frame.height), copy.frame.origin.y + 0.03)
+            copy.zIndex = nextZIndex(in: selectedLayerScope)
+            preloadAssetIfNeeded(for: copy)
+            appendLayer(copy, scope: selectedLayerScope)
+            newIDs.insert(copy.id)
+            lastID = copy.id
+        }
+        setLayerSelection(ids: newIDs, primaryID: lastID, anchorID: lastID, scope: selectedLayerScope)
     }
 
     public func deleteSelectedLayer() {
-        guard let id = selectedLayerID,
-              let target = selectedLayer,
-              !target.isLocked else { return }
+        let unlockedIDs = Set(selectedLayersInDisplayOrder.filter { !$0.isLocked }.map(\.id))
+        guard !unlockedIDs.isEmpty else { return }
         recordUndoSnapshot()
         switch selectedLayerScope {
         case .global:
             var profile = activeProfile
-            profile.globalLayers.removeAll { $0.id == id }
+            profile.globalLayers.removeAll { unlockedIDs.contains($0.id) }
             activeProfile = profile
         case .scene:
             _ = presentation.updateEditableScene { scene in
-                scene.layers.removeAll { $0.id == id }
+                scene.layers.removeAll { unlockedIDs.contains($0.id) }
             }
             commitEditableSceneIntoProfileIfLive()
         }
-        imageLoader.evict(layerID: id)
-        videoLoader.unload(layerID: id)
-        selectedLayerID = nil
+        for id in unlockedIDs {
+            imageLoader.evict(layerID: id)
+            videoLoader.unload(layerID: id)
+        }
+        let remaining = selectedLayerIDs.subtracting(unlockedIDs)
+        if remaining.isEmpty {
+            clearLayerSelection()
+        } else {
+            let primary = layersInDisplayOrder(scope: selectedLayerScope).first(where: { remaining.contains($0.id) })?.id
+            setLayerSelection(ids: remaining, primaryID: primary, anchorID: primary, scope: selectedLayerScope)
+        }
         syncRenderPlan()
     }
 
@@ -757,29 +1185,39 @@ public final class AppState {
     }
 
     public func cutSelectedOverlay() {
-        guard let current = selectedLayer, !current.isLocked else { return }
-        copiedLayer = current
+        let unlocked = selectedLayersInDisplayOrder.filter { !$0.isLocked }
+        guard !unlocked.isEmpty else { return }
+        copiedLayers = unlocked
         hasCopiedOverlay = true
         deleteSelectedLayer()
     }
 
     public func copySelectedOverlay() {
-        guard let current = selectedLayer else { return }
-        copiedLayer = current
+        let targets = selectedLayersInDisplayOrder
+        guard !targets.isEmpty else { return }
+        copiedLayers = targets
         hasCopiedOverlay = true
     }
 
     public func pasteAsOverlay() {
-        guard var copy = copiedLayer else { return }
+        guard !copiedLayers.isEmpty else { return }
         recordUndoSnapshot()
-        copy.id = UUID()
-        copy.name = "\(copy.name) Copy"
-        copy.isLocked = false
-        copy.frame.origin.x = min(max(0, 1.0 - copy.frame.width), copy.frame.origin.x + 0.03)
-        copy.frame.origin.y = min(max(0, 1.0 - copy.frame.height), copy.frame.origin.y + 0.03)
-        copy.zIndex = nextZIndex(in: selectedLayerScope)
-        preloadAssetIfNeeded(for: copy)
-        appendLayer(copy, scope: selectedLayerScope)
+        var pastedIDs: Set<UUID> = []
+        var lastID: UUID?
+        for original in copiedLayers.reversed() {
+            var copy = original
+            copy.id = UUID()
+            copy.name = "\(copy.name) Copy"
+            copy.isLocked = false
+            copy.frame.origin.x = min(max(0, 1.0 - copy.frame.width), copy.frame.origin.x + 0.03)
+            copy.frame.origin.y = min(max(0, 1.0 - copy.frame.height), copy.frame.origin.y + 0.03)
+            copy.zIndex = nextZIndex(in: selectedLayerScope)
+            preloadAssetIfNeeded(for: copy)
+            appendLayer(copy, scope: selectedLayerScope)
+            pastedIDs.insert(copy.id)
+            lastID = copy.id
+        }
+        setLayerSelection(ids: pastedIDs, primaryID: lastID, anchorID: lastID, scope: selectedLayerScope)
     }
 
     private func preloadAssetIfNeeded(for layer: VideoLayer) {
@@ -794,7 +1232,7 @@ public final class AppState {
     }
 
     public func pasteOverlaySettings() {
-        guard let source = copiedLayer, var target = selectedLayer, !target.isLocked else { return }
+        guard let source = copiedLayers.first, var target = selectedLayer, !target.isLocked else { return }
         recordUndoSnapshot()
         target.opacity = source.opacity
         target.cornerRadius = source.cornerRadius
@@ -807,7 +1245,7 @@ public final class AppState {
     }
 
     public func pasteOverlayTextStyle() {
-        guard let source = copiedLayer,
+        guard let source = copiedLayers.first,
               case .text(_, let sourceStyle) = source.sourceType,
               var target = selectedLayer,
               !target.isLocked,

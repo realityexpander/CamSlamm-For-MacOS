@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SwiftUI
 
 // MARK: - 1. Scenes Window
@@ -54,6 +55,20 @@ public struct ScenesWindowView: View {
                     .onTapGesture {
                         appState.selectScene(scene)
                     }
+                    .contextMenu {
+                        Button("Save Scene to File...") {
+                            appState.exportSceneToFile(scene)
+                        }
+                        Divider()
+                        Button("Duplicate Scene") {
+                            appState.selectScene(scene)
+                            appState.duplicateCurrentScene()
+                        }
+                        Button("Delete Scene", role: .destructive) {
+                            appState.deleteScene(id: scene.id)
+                        }
+                        .disabled(appState.activeProfile.scenes.count <= 1)
+                    }
                 }
             }
 
@@ -73,6 +88,25 @@ public struct ScenesWindowView: View {
                     Image(systemName: "plus.square.on.square")
                 }
                 .help("Duplicate Current Scene (⌘D)")
+
+                Menu {
+                    Button("Save Current Scene...") {
+                        appState.exportSceneToFile()
+                    }
+                    Button("Open Scene...") {
+                        appState.importSingleSceneFromFile()
+                    }
+                    Divider()
+                    Button("Save All Scenes...") {
+                        appState.exportAllScenesToFile()
+                    }
+                    Button("Open Scenes...") {
+                        appState.importAllScenesFromFile()
+                    }
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .help("Save or Open Scene Files")
 
                 Spacer()
 
@@ -99,11 +133,100 @@ public struct ScenesWindowView: View {
     }
 }
 
-// MARK: - 2. Compositing Window (SHOW IN ALL SCENES + SHOW IN CURRENT SCENE)
+// MARK: - 2. Compositing Window (Multi-Selection + Dividing-Line Drag & Drop)
+
+private struct LayerRowKey: Hashable, Sendable {
+    let id: UUID
+    let scope: OverlayScope
+}
+
+private struct LayerRowFramesPreferenceKey: PreferenceKey {
+    static let defaultValue: [LayerRowKey: CGRect] = [:]
+    static func reduce(value: inout [LayerRowKey: CGRect], nextValue: () -> [LayerRowKey: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private struct DropInsertionIndicator: Equatable {
+    let scope: OverlayScope
+    let displayIndex: Int
+    let lineY: CGFloat
+    let minX: CGFloat
+    let width: CGFloat
+}
+
+private enum CompositingDragSession: Equatable {
+    case pendingClickOrReorder(
+        layerID: UUID,
+        scope: OverlayScope,
+        wasSelected: Bool,
+        commandPressed: Bool
+    )
+    case shiftSelecting(
+        startID: UUID,
+        scope: OverlayScope
+    )
+    case reordering(
+        draggedIDs: Set<UUID>,
+        scope: OverlayScope,
+        primaryName: String
+    )
+}
+
+@MainActor
+private final class DragEscapeMonitor {
+    private struct MonitorBox: @unchecked Sendable {
+        var token: Any?
+    }
+
+    private nonisolated let box = OSAllocatedUnfairLock(initialState: MonitorBox())
+
+    func install(onEscape: @escaping @MainActor () -> Void) {
+        remove()
+        let token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 { // Escape key
+                MainActor.assumeIsolated {
+                    onEscape()
+                }
+                return nil
+            }
+            return event
+        }
+        box.withLockUnchecked { $0.token = token }
+    }
+
+    func remove() {
+        let token = box.withLockUnchecked { state -> Any? in
+            let current = state.token
+            state.token = nil
+            return current
+        }
+        if let token {
+            NSEvent.removeMonitor(token)
+        }
+    }
+
+    deinit {
+        let token = box.withLockUnchecked { state -> Any? in
+            let current = state.token
+            state.token = nil
+            return current
+        }
+        if let token {
+            NSEvent.removeMonitor(token)
+        }
+    }
+}
 
 public struct OverlaysWindowView: View {
     @Bindable var appState: AppState
-    @State private var dropTargetLayerID: UUID?
+    @State private var rowFrames: [LayerRowKey: CGRect] = [:]
+    @State private var dragSession: CompositingDragSession?
+    @State private var dropIndicator: DropInsertionIndicator?
+    @State private var dragPointerLocation: CGPoint = .zero
+    @State private var isDragCancelled: Bool = false
+    @State private var isPointerOutsideWindow: Bool = false
+    @State private var escapeMonitor = DragEscapeMonitor()
 
     public init(appState: AppState) {
         self.appState = appState
@@ -113,144 +236,257 @@ public struct OverlaysWindowView: View {
         !appState.activeOverlaySearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var canDeleteSelection: Bool {
+        appState.selectedLayersInDisplayOrder.contains(where: { !$0.isLocked })
+    }
+
     public var body: some View {
-        VStack(spacing: 0) {
-            TextField("Search Layers...", text: $appState.activeOverlaySearchText)
-                .textFieldStyle(.roundedBorder)
-                .padding(10)
+        GeometryReader { windowGeo in
+            let windowBounds = CGRect(origin: .zero, size: windowGeo.size)
 
-            Divider()
+            ZStack(alignment: .topLeading) {
+                VStack(spacing: 0) {
+                    TextField("Search Layers...", text: $appState.activeOverlaySearchText)
+                        .textFieldStyle(.roundedBorder)
+                        .padding(10)
 
-            List {
-                Section("SHOW IN ALL SCENES") {
-                    let globals = filtered(appState.activeProfile.globalLayers)
-                    if globals.isEmpty {
-                        Text("No global layers")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .onTapGesture { appState.clearLayerSelection() }
-                    } else {
-                        ForEach(globals) { layer in
-                            overlayRow(layer: layer, scope: .global)
+                    Divider()
+
+                    ZStack {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                appState.clearLayerSelection()
+                            }
+
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 10) {
+                                layerSection(
+                                    title: "SHOW IN ALL SCENES",
+                                    emptyText: "No global layers",
+                                    layers: filtered(appState.activeProfile.globalLayers),
+                                    scope: .global,
+                                    windowBounds: windowBounds
+                                )
+
+                                layerSection(
+                                    title: "SHOW IN CURRENT SCENE",
+                                    emptyText: "No layers in \(appState.editableScene.name)",
+                                    layers: filtered(appState.editableScene.layers),
+                                    scope: .scene,
+                                    windowBounds: windowBounds
+                                )
+
+                                Color.clear
+                                    .frame(minHeight: 60)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        appState.clearLayerSelection()
+                                    }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
                         }
                     }
-                }
 
-                Section("SHOW IN CURRENT SCENE") {
-                    let locals = filtered(appState.editableScene.layers)
-                    if locals.isEmpty {
-                        Text("No layers in \(appState.editableScene.name)")
+                    if appState.selectedLayerIDs.count > 1 {
+                        Divider()
+                        HStack {
+                            Label("\(appState.selectedLayerIDs.count) Layers Selected", systemImage: "square.stack.3d.up")
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Clear") {
+                                appState.clearLayerSelection()
+                            }
+                            .buttonStyle(.borderless)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .onTapGesture { appState.clearLayerSelection() }
-                    } else {
-                        ForEach(locals) { layer in
-                            overlayRow(layer: layer, scope: .scene)
                         }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                    } else if let selected = appState.selectedLayer {
+                        Divider()
+                        OverlayInspectorSection(
+                            layer: selected,
+                            scope: appState.selectedLayerScope,
+                            onUpdate: { updated in
+                                appState.updateLayer(updated, scope: appState.selectedLayerScope)
+                            }
+                        )
                     }
+
+                    Divider()
+
+                    // Bottom Action Bar (Image/GIF, Text, Shape, Video, Camera | Paste, Duplicate, Delete)
+                    HStack(spacing: 8) {
+                        Menu {
+                            Button("Add Image / Animated GIF to Current Scene") {
+                                appState.addImageOrGIFOverlayFromPanel(scope: .scene)
+                            }
+                            Button("Add Image / Animated GIF to All Scenes") {
+                                appState.addImageOrGIFOverlayFromPanel(scope: .global)
+                            }
+                        } label: {
+                            Image(systemName: "photo.badge.plus")
+                        }
+                        .help("Add Image or Animated GIF Layer")
+
+                        Menu {
+                            Button("Add Text Layer (Current Scene)") {
+                                appState.addTextOverlay(scope: .scene, lowerThird: false)
+                            }
+                            Button("Add Lower-Third (Current Scene)") {
+                                appState.addTextOverlay(scope: .scene, lowerThird: true)
+                            }
+                            Button("Add Global Text (All Scenes)") {
+                                appState.addTextOverlay(scope: .global, lowerThird: false)
+                            }
+                        } label: {
+                            Image(systemName: "textformat")
+                        }
+                        .help("Add Text / Lower-Third Layer")
+
+                        Menu {
+                            Button("Add Rectangle Shape (Current Scene)") {
+                                appState.addShapeOverlay(scope: .scene)
+                            }
+                            Button("Add Rectangle Shape (All Scenes)") {
+                                appState.addShapeOverlay(scope: .global)
+                            }
+                        } label: {
+                            Image(systemName: "rectangle.fill")
+                        }
+                        .help("Add Rectangle Shape Layer")
+
+                        Button {
+                            appState.addVideoOverlayFromPanel(scope: .scene)
+                        } label: {
+                            Image(systemName: "film.stack")
+                        }
+                        .help("Add Video Playback Layer (.mp4/.mov/ProRes 4444)")
+
+                        Button {
+                            appState.addCameraPiPOverlay(scope: .scene)
+                        } label: {
+                            Image(systemName: "video.fill")
+                        }
+                        .help("Add Camera Picture-in-Picture (⇧⌘P)")
+
+                        Spacer()
+
+                        Button {
+                            appState.pasteAsOverlay()
+                        } label: {
+                            Image(systemName: "doc.on.clipboard")
+                        }
+                        .disabled(!appState.hasCopiedOverlay)
+                        .help("Paste Layer (⌘V)")
+
+                        Button {
+                            appState.duplicateSelectedLayer()
+                        } label: {
+                            Image(systemName: "plus.square.on.square")
+                        }
+                        .disabled(appState.selectedLayerIDs.isEmpty)
+                        .help("Duplicate Selected Layer(s)")
+
+                        Button(role: .destructive) {
+                            appState.deleteSelectedLayer()
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .disabled(!canDeleteSelection)
+                        .help("Delete Selected Layer(s)")
+                    }
+                    .padding(8)
+                }
+
+                // Drop Target Dividing Line overlay
+                if let indicator = dropIndicator, !isDragCancelled, !isPointerOutsideWindow {
+                    HStack(spacing: 0) {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 7, height: 7)
+                        Rectangle()
+                            .fill(Color.accentColor)
+                            .frame(height: 2.5)
+                    }
+                    .frame(width: max(40, indicator.width))
+                    .offset(x: indicator.minX, y: indicator.lineY - 3.5)
+                    .allowsHitTesting(false)
+                }
+
+                // Floating drag badge showing layer count (or cancel hint if outside window)
+                if case .reordering(let ids, _, let primaryName) = dragSession, !isDragCancelled {
+                    HStack(spacing: 6) {
+                        Image(systemName: isPointerOutsideWindow ? "xmark.circle.fill" : "line.3.horizontal")
+                            .foregroundStyle(isPointerOutsideWindow ? .red : .accentColor)
+                        Text(
+                            isPointerOutsideWindow
+                                ? "Release to Cancel"
+                                : (ids.count > 1 ? "Move \(ids.count) Layers" : primaryName)
+                        )
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
+                    .shadow(radius: 4)
+                    .position(
+                        x: max(70, min(windowBounds.width - 70, dragPointerLocation.x)),
+                        y: max(20, min(windowBounds.height - 20, dragPointerLocation.y - 18))
+                    )
+                    .allowsHitTesting(false)
                 }
             }
-            .onTapGesture {
-                appState.clearLayerSelection()
+            .coordinateSpace(name: "compositingWindow")
+            .onPreferenceChange(LayerRowFramesPreferenceKey.self) { frames in
+                rowFrames = frames
             }
-
-            if let selected = appState.selectedLayer {
-                Divider()
-                OverlayInspectorSection(
-                    layer: selected,
-                    scope: appState.selectedLayerScope,
-                    onUpdate: { updated in
-                        appState.updateLayer(updated, scope: appState.selectedLayerScope)
-                    }
-                )
+            .onDisappear {
+                escapeMonitor.remove()
             }
-
-            Divider()
-
-            // Bottom Action Bar (Image/GIF, Text, Shape, Video, Camera | Paste, Duplicate, Delete)
-            HStack(spacing: 8) {
-                Menu {
-                    Button("Add Image / Animated GIF to Current Scene") {
-                        appState.addImageOrGIFOverlayFromPanel(scope: .scene)
-                    }
-                    Button("Add Image / Animated GIF to All Scenes") {
-                        appState.addImageOrGIFOverlayFromPanel(scope: .global)
-                    }
-                } label: {
-                    Image(systemName: "photo.badge.plus")
-                }
-                .help("Add Image or Animated GIF Layer")
-
-                Menu {
-                    Button("Add Text Layer (Current Scene)") {
-                        appState.addTextOverlay(scope: .scene, lowerThird: false)
-                    }
-                    Button("Add Lower-Third (Current Scene)") {
-                        appState.addTextOverlay(scope: .scene, lowerThird: true)
-                    }
-                    Button("Add Global Text (All Scenes)") {
-                        appState.addTextOverlay(scope: .global, lowerThird: false)
-                    }
-                } label: {
-                    Image(systemName: "textformat")
-                }
-                .help("Add Text / Lower-Third Layer")
-
-                Menu {
-                    Button("Add Rectangle Shape (Current Scene)") {
-                        appState.addShapeOverlay(scope: .scene)
-                    }
-                    Button("Add Rectangle Shape (All Scenes)") {
-                        appState.addShapeOverlay(scope: .global)
-                    }
-                } label: {
-                    Image(systemName: "rectangle.fill")
-                }
-                .help("Add Rectangle Shape Layer")
-
-                Button {
-                    appState.addVideoOverlayFromPanel(scope: .scene)
-                } label: {
-                    Image(systemName: "film.stack")
-                }
-                .help("Add Video Playback Layer (.mp4/.mov/ProRes 4444)")
-
-                Button {
-                    appState.addCameraPiPOverlay(scope: .scene)
-                } label: {
-                    Image(systemName: "video.fill")
-                }
-                .help("Add Camera Picture-in-Picture (⇧⌘P)")
-
-                Spacer()
-
-                Button {
-                    appState.pasteAsOverlay()
-                } label: {
-                    Image(systemName: "doc.on.clipboard")
-                }
-                .disabled(!appState.hasCopiedOverlay)
-                .help("Paste Layer (⌘V)")
-
-                Button {
-                    appState.duplicateSelectedLayer()
-                } label: {
-                    Image(systemName: "plus.square.on.square")
-                }
-                .disabled(appState.selectedLayerID == nil)
-                .help("Duplicate Selected Layer")
-
-                Button(role: .destructive) {
-                    appState.deleteSelectedLayer()
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .disabled(appState.selectedLayerID == nil || appState.selectedLayer?.isLocked == true)
-                .help("Delete Selected Layer")
-            }
-            .padding(8)
         }
         .frame(minWidth: 340, minHeight: 460)
+    }
+
+    @ViewBuilder
+    private func layerSection(
+        title: String,
+        emptyText: String,
+        layers: [VideoLayer],
+        scope: OverlayScope,
+        windowBounds: CGRect
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    appState.clearLayerSelection()
+                }
+
+            if layers.isEmpty {
+                Text(emptyText)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        appState.clearLayerSelection()
+                    }
+            } else {
+                ForEach(layers) { layer in
+                    overlayRow(layer: layer, scope: scope, windowBounds: windowBounds)
+                }
+            }
+        }
     }
 
     private func filtered(_ layers: [VideoLayer]) -> [VideoLayer] {
@@ -260,21 +496,52 @@ public struct OverlaysWindowView: View {
         return sorted.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
-    private func overlayRow(layer: VideoLayer, scope: OverlayScope) -> some View {
-        let isSelected = appState.selectedLayerID == layer.id && appState.selectedLayerScope == scope
-        let isDropTarget = dropTargetLayerID == layer.id
-
-        return HStack(spacing: 8) {
-            if !isFiltering {
-                Image(systemName: "line.3.horizontal")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+    private func overlayRow(
+        layer: VideoLayer,
+        scope: OverlayScope,
+        windowBounds: CGRect
+    ) -> some View {
+        let isSelected = appState.isLayerSelected(layer.id, scope: scope)
+        let isBeingDragged: Bool = {
+            if case .reordering(let ids, let dragScope, _) = dragSession, !isDragCancelled {
+                return dragScope == scope && ids.contains(layer.id)
             }
-            Image(systemName: iconForLayer(layer.sourceType))
-                .foregroundStyle(.secondary)
-            Text(layer.name)
-                .lineLimit(1)
-            Spacer()
+            return false
+        }()
+
+        return HStack(spacing: 6) {
+            HStack(spacing: 8) {
+                if !isFiltering {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                Image(systemName: iconForLayer(layer.sourceType))
+                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                Text(layer.name)
+                    .lineLimit(1)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .named("compositingWindow"))
+                    .onChanged { value in
+                        handleRowDragChanged(
+                            layer: layer,
+                            scope: scope,
+                            value: value,
+                            windowBounds: windowBounds
+                        )
+                    }
+                    .onEnded { value in
+                        handleRowDragEnded(
+                            value: value,
+                            windowBounds: windowBounds
+                        )
+                    }
+            )
+
             Button {
                 appState.toggleLayerLock(id: layer.id, scope: scope)
             } label: {
@@ -294,67 +561,41 @@ public struct OverlaysWindowView: View {
             .buttonStyle(.plain)
             .help(layer.isVisible ? "Hide Layer" : "Show Layer")
         }
-        .padding(.vertical, 3)
-        .padding(.horizontal, 4)
+        .padding(.vertical, 5)
+        .padding(.horizontal, 8)
         .background(
             RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                .fill(isSelected ? Color.accentColor.opacity(0.16) : Color(nsColor: .controlBackgroundColor).opacity(0.6))
         )
-        .overlay(alignment: .top) {
-            if isDropTarget {
-                Capsule()
-                    .fill(Color.accentColor)
-                    .frame(height: 2.5)
-                    .offset(y: -2)
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(isSelected ? Color.accentColor : Color.primary.opacity(0.06), lineWidth: isSelected ? 1.5 : 1)
+        )
+        .opacity(isBeingDragged ? 0.45 : 1.0)
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: LayerRowFramesPreferenceKey.self,
+                    value: [LayerRowKey(id: layer.id, scope: scope): geo.frame(in: .named("compositingWindow"))]
+                )
             }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if isSelected {
-                appState.clearLayerSelection()
-            } else {
-                appState.selectedLayerID = layer.id
-                appState.selectedLayerScope = scope
-            }
-        }
-        .draggable(layer.id.uuidString) {
-            HStack(spacing: 6) {
-                Image(systemName: iconForLayer(layer.sourceType))
-                Text(layer.name)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
-        }
-        .dropDestination(for: String.self) { items, _ in
-            dropTargetLayerID = nil
-            guard !isFiltering,
-                  let raw = items.first,
-                  let draggedID = UUID(uuidString: raw),
-                  draggedID != layer.id else {
-                return false
-            }
-            appState.moveLayer(draggedID: draggedID, toTargetID: layer.id, scope: scope)
-            return true
-        } isTargeted: { targeted in
-            if !isFiltering {
-                dropTargetLayerID = targeted ? layer.id : (dropTargetLayerID == layer.id ? nil : dropTargetLayerID)
-            }
-        }
+        )
         .contextMenu {
             Button(layer.isLocked ? "Unlock Layer" : "Lock Layer") {
                 appState.toggleLayerLock(id: layer.id, scope: scope)
             }
             Divider()
             Button("Cut (⌘X)") {
-                appState.selectedLayerID = layer.id
-                appState.selectedLayerScope = scope
+                if !appState.isLayerSelected(layer.id, scope: scope) {
+                    appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
+                }
                 appState.cutSelectedOverlay()
             }
             .disabled(layer.isLocked)
             Button("Copy (⌘C)") {
-                appState.selectedLayerID = layer.id
-                appState.selectedLayerScope = scope
+                if !appState.isLayerSelected(layer.id, scope: scope) {
+                    appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
+                }
                 appState.copySelectedOverlay()
             }
             Button("Paste (⌘V)") {
@@ -364,17 +605,187 @@ public struct OverlaysWindowView: View {
             .disabled(!appState.hasCopiedOverlay)
             Divider()
             Button("Duplicate") {
-                appState.selectedLayerID = layer.id
-                appState.selectedLayerScope = scope
+                if !appState.isLayerSelected(layer.id, scope: scope) {
+                    appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
+                }
                 appState.duplicateSelectedLayer()
             }
             Button("Delete", role: .destructive) {
-                appState.selectedLayerID = layer.id
-                appState.selectedLayerScope = scope
+                if !appState.isLayerSelected(layer.id, scope: scope) {
+                    appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
+                }
                 appState.deleteSelectedLayer()
             }
             .disabled(layer.isLocked)
         }
+    }
+
+    // MARK: - Selection & Drag-Reorder Gesture State Machine
+
+    private func handleRowDragChanged(
+        layer: VideoLayer,
+        scope: OverlayScope,
+        value: DragGesture.Value,
+        windowBounds: CGRect
+    ) {
+        dragPointerLocation = value.location
+
+        if dragSession == nil {
+            let flags = NSEvent.modifierFlags
+            let shiftPressed = flags.contains(.shift)
+            let commandPressed = flags.contains(.command)
+            isDragCancelled = false
+            isPointerOutsideWindow = false
+
+            if shiftPressed {
+                appState.handleLayerClick(
+                    id: layer.id,
+                    scope: scope,
+                    commandPressed: false,
+                    shiftPressed: true
+                )
+                dragSession = .shiftSelecting(startID: layer.id, scope: scope)
+                return
+            }
+
+            let wasSelected = appState.isLayerSelected(layer.id, scope: scope)
+            dragSession = .pendingClickOrReorder(
+                layerID: layer.id,
+                scope: scope,
+                wasSelected: wasSelected,
+                commandPressed: commandPressed
+            )
+            return
+        }
+
+        switch dragSession {
+        case .shiftSelecting(let startID, let dragScope):
+            if let hitID = hitLayerID(atY: value.location.y, scope: dragScope) {
+                appState.extendShiftSelection(to: hitID, startingFrom: startID, scope: dragScope)
+            }
+
+        case .pendingClickOrReorder(let layerID, let dragScope, let wasSelected, let commandPressed):
+            let distance = hypot(value.translation.width, value.translation.height)
+            guard distance >= 5, !isFiltering, !commandPressed else { return }
+
+            // Dragging an unselected layer moves just that 1 layer; dragging a selected layer moves all selected layers.
+            let draggedIDs: Set<UUID> = wasSelected && appState.selectedLayerScope == dragScope
+                ? appState.selectedLayerIDs
+                : [layerID]
+
+            dragSession = .reordering(
+                draggedIDs: draggedIDs,
+                scope: dragScope,
+                primaryName: layer.name
+            )
+            escapeMonitor.install {
+                isDragCancelled = true
+                dropIndicator = nil
+            }
+            updateDropIndicator(at: value.location, scope: dragScope, windowBounds: windowBounds)
+
+        case .reordering(_, let dragScope, _):
+            guard !isDragCancelled else { return }
+            updateDropIndicator(at: value.location, scope: dragScope, windowBounds: windowBounds)
+
+        case .none:
+            break
+        }
+    }
+
+    private func handleRowDragEnded(
+        value: DragGesture.Value,
+        windowBounds: CGRect
+    ) {
+        escapeMonitor.remove()
+        defer {
+            dragSession = nil
+            dropIndicator = nil
+            isDragCancelled = false
+            isPointerOutsideWindow = false
+        }
+
+        guard let session = dragSession else { return }
+
+        switch session {
+        case .pendingClickOrReorder(let layerID, let scope, _, let commandPressed):
+            appState.handleLayerClick(
+                id: layerID,
+                scope: scope,
+                commandPressed: commandPressed,
+                shiftPressed: false
+            )
+
+        case .shiftSelecting:
+            break
+
+        case .reordering(let draggedIDs, let scope, _):
+            let inside = windowBounds.contains(value.location)
+            guard !isDragCancelled, inside, let indicator = dropIndicator, indicator.scope == scope else {
+                return
+            }
+            appState.moveLayers(ids: draggedIDs, toDisplayIndex: indicator.displayIndex, scope: scope)
+        }
+    }
+
+    private func updateDropIndicator(at location: CGPoint, scope: OverlayScope, windowBounds: CGRect) {
+        let inside = windowBounds.contains(location)
+        isPointerOutsideWindow = !inside
+        guard inside else {
+            dropIndicator = nil
+            return
+        }
+
+        let ordered = appState.layersInDisplayOrder(scope: scope)
+        let measured: [(index: Int, rect: CGRect)] = ordered.enumerated().compactMap { idx, item in
+            guard let rect = rowFrames[LayerRowKey(id: item.id, scope: scope)] else { return nil }
+            return (idx, rect)
+        }
+        guard !measured.isEmpty else {
+            dropIndicator = nil
+            return
+        }
+
+        var chosenIndex = measured.count
+        var lineY = measured.last!.rect.maxY + 2
+        let minX = measured[0].rect.minX
+        let width = measured[0].rect.width
+
+        for i in measured.indices {
+            let rect = measured[i].rect
+            if location.y < rect.midY {
+                chosenIndex = measured[i].index
+                if i == 0 {
+                    lineY = rect.minY - 2
+                } else {
+                    lineY = (measured[i - 1].rect.maxY + rect.minY) * 0.5
+                }
+                break
+            }
+        }
+
+        dropIndicator = DropInsertionIndicator(
+            scope: scope,
+            displayIndex: chosenIndex,
+            lineY: lineY,
+            minX: minX,
+            width: width
+        )
+    }
+
+    private func hitLayerID(atY y: CGFloat, scope: OverlayScope) -> UUID? {
+        let ordered = appState.layersInDisplayOrder(scope: scope)
+        let measured: [(id: UUID, rect: CGRect)] = ordered.compactMap { item in
+            guard let rect = rowFrames[LayerRowKey(id: item.id, scope: scope)] else { return nil }
+            return (item.id, rect)
+        }
+        guard !measured.isEmpty else { return nil }
+        if let direct = measured.first(where: { y >= $0.rect.minY && y <= $0.rect.maxY }) {
+            return direct.id
+        }
+        if y < measured.first!.rect.minY { return measured.first!.id }
+        if y > measured.last!.rect.maxY { return measured.last!.id }
+        return measured.min(by: { abs($0.rect.midY - y) < abs($1.rect.midY - y) })?.id
     }
 
     private func iconForLayer(_ source: SourceType) -> String {

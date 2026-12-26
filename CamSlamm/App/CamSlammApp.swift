@@ -86,6 +86,31 @@ private struct CamSlammCommands: Commands {
                 openWindow(id: CamSlammWindowID.uploadQueue)
             }
             .keyboardShortcut("u", modifiers: [.shift, .command])
+
+            Divider()
+
+            Button("Save Profile...") {
+                appState.exportActiveProfileToFile()
+            }
+            Button("Open Profile...") {
+                appState.importProfileFromFile()
+            }
+
+            Divider()
+
+            Button("Save All Scenes...") {
+                appState.exportAllScenesToFile()
+            }
+            Button("Open Scenes...") {
+                appState.importAllScenesFromFile()
+            }
+
+            Button("Save Current Scene...") {
+                appState.exportSceneToFile()
+            }
+            Button("Open Scene...") {
+                appState.importSingleSceneFromFile()
+            }
         }
 
         // Preferences (⌘,) & Studio Permissions

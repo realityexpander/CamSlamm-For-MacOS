@@ -341,6 +341,7 @@ public struct PreferencesWindowView: View {
     @State private var openAIKey: String = ""
     @State private var keyStatus: String?
     @State private var oauthStatus: String?
+    @State private var newProfileName: String = ""
 
     public init(appState: AppState) {
         self.appState = appState
@@ -348,6 +349,9 @@ public struct PreferencesWindowView: View {
 
     public var body: some View {
         TabView {
+            profilesTab
+                .tabItem { Label("Profiles", systemImage: "person.2.crop.square.stack") }
+
             profileOutputTab
                 .tabItem { Label("Recording", systemImage: "record.circle") }
 
@@ -360,10 +364,107 @@ public struct PreferencesWindowView: View {
             PaywallView(subscriptionManager: appState.subscriptionManager)
                 .tabItem { Label("Subscription", systemImage: "creditcard") }
         }
-        .frame(minWidth: 560, minHeight: 420)
+        .frame(minWidth: 600, minHeight: 450)
         .onAppear {
             geminiKey = (try? KeychainStore.loadAPIKey(for: .gemini)) ?? ""
             openAIKey = (try? KeychainStore.loadAPIKey(for: .openAI)) ?? ""
+        }
+    }
+
+    private var profilesTab: some View {
+        VStack(spacing: 0) {
+            List {
+                ForEach(appState.profiles) { profile in
+                    let isActive = profile.id == appState.activeProfileID
+                    let hasTokens = appState.oauthManager.hasCredentials(forProfileID: profile.id)
+                    HStack(spacing: 10) {
+                        Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(isActive ? Color.accentColor : .secondary)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(profile.name)
+                                .fontWeight(isActive ? .semibold : .regular)
+                            HStack(spacing: 8) {
+                                Text("\(profile.scenes.count) scene\(profile.scenes.count == 1 ? "" : "s")")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                if let yt = profile.youtubeChannel {
+                                    Label(
+                                        hasTokens ? yt.channelTitle : "\(yt.channelTitle) (Reconnect Required)",
+                                        systemImage: hasTokens ? "play.rectangle.fill" : "exclamationmark.triangle"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(hasTokens ? .green : .orange)
+                                } else {
+                                    Text("No YouTube channel linked")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+
+                        Spacer()
+
+                        if !isActive {
+                            Button("Switch") {
+                                appState.selectProfile(id: profile.id)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+
+                        Button {
+                            _ = appState.duplicateProfile(id: profile.id)
+                        } label: {
+                            Image(systemName: "plus.square.on.square")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Duplicate Profile")
+
+                        Button(role: .destructive) {
+                            appState.deleteProfile(id: profile.id)
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(appState.profiles.count <= 1)
+                        .help("Delete Profile")
+                    }
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        appState.selectProfile(id: profile.id)
+                    }
+                }
+            }
+
+            Divider()
+
+            VStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    TextField("New Profile Name", text: $newProfileName)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Add Profile") {
+                        _ = appState.createProfile(name: newProfileName)
+                        newProfileName = ""
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+
+                HStack(spacing: 8) {
+                    Text("Active: \(appState.activeProfile.name)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Save Profile to File...") {
+                        appState.exportActiveProfileToFile()
+                    }
+                    Button("Open Profile File...") {
+                        appState.importProfileFromFile()
+                    }
+                }
+            }
+            .padding(12)
         }
     }
 
@@ -438,28 +539,49 @@ public struct PreferencesWindowView: View {
     }
 
     private var youTubeOAuthTab: some View {
-        Form {
-            if let channel = appState.activeProfile.youtubeChannel {
-                LabeledContent("Connected Channel", value: channel.channelTitle)
-                LabeledContent("Channel ID", value: channel.channelID)
-                Button("Disconnect YouTube Channel", role: .destructive) {
-                    try? appState.oauthManager.disconnectProfile(profileID: appState.activeProfile.id)
-                    var p = appState.activeProfile
-                    p.youtubeChannel = nil
-                    appState.activeProfile = p
+        let profile = appState.activeProfile
+        let hasTokens = appState.oauthManager.hasCredentials(forProfileID: profile.id)
+        return Form {
+            Section("Profile: \(profile.name)") {
+                if let channel = profile.youtubeChannel {
+                    LabeledContent("Connected Channel", value: channel.channelTitle)
+                    LabeledContent("Channel ID", value: channel.channelID)
+                    LabeledContent("Credentials") {
+                        Text(hasTokens ? "Authorized in Keychain" : "Sign-in required on this Mac")
+                            .foregroundStyle(hasTokens ? .green : .orange)
+                    }
+                    HStack {
+                        if !hasTokens {
+                            Button("Sign In / Reconnect YouTube Channel") {
+                                connectYouTube()
+                            }
+                            .buttonStyle(.borderedProminent)
+                        } else {
+                            Button("Switch YouTube Account...") {
+                                connectYouTube()
+                            }
+                        }
+                        Button("Disconnect YouTube Channel", role: .destructive) {
+                            try? appState.oauthManager.disconnectProfile(profileID: profile.id)
+                            var p = appState.activeProfile
+                            p.youtubeChannel = nil
+                            appState.activeProfile = p
+                        }
+                    }
+                } else {
+                    Text("No YouTube channel connected to \"\(profile.name)\". Each profile stores its own isolated OAuth credentials in Keychain.")
+                        .foregroundStyle(.secondary)
+                    Button("Connect YouTube Channel (OAuth + PKCE)") {
+                        connectYouTube()
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-            } else {
-                Text("No YouTube channel connected to \"\(appState.activeProfile.name)\".")
-                    .foregroundStyle(.secondary)
-                Button("Connect YouTube Channel (OAuth + PKCE)") {
-                    connectYouTube()
-                }
-            }
 
-            if let oauthStatus {
-                Text(oauthStatus)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if let oauthStatus {
+                    Text(oauthStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .formStyle(.grouped)

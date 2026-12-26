@@ -170,7 +170,11 @@ public struct MainStudioWindowView: View {
                         appState.selectProfile(id: profile.id)
                     } label: {
                         HStack {
-                            Text(profile.youtubeChannel?.channelTitle ?? profile.name)
+                            if let channel = profile.youtubeChannel {
+                                Text("\(profile.name) (\(channel.channelTitle))")
+                            } else {
+                                Text(profile.name)
+                            }
                             if profile.id == appState.activeProfileID {
                                 Image(systemName: "checkmark")
                             }
@@ -179,11 +183,25 @@ public struct MainStudioWindowView: View {
                 }
                 Divider()
                 Button("New Profile...") {
-                    appState.createProfile(name: "Channel \(appState.profiles.count + 1)")
+                    _ = appState.createProfile(name: "Channel \(appState.profiles.count + 1)")
+                }
+                Button("Duplicate Current Profile") {
+                    _ = appState.duplicateProfile(id: appState.activeProfileID)
+                }
+                Divider()
+                Button("Save Profile...") {
+                    appState.exportActiveProfileToFile()
+                }
+                Button("Open Profile...") {
+                    appState.importProfileFromFile()
+                }
+                Divider()
+                Button("Manage Profiles & YouTube...") {
+                    openWindow(id: CamSlammWindowID.preferences)
                 }
             } label: {
                 Label(
-                    appState.activeProfile.youtubeChannel?.channelTitle ?? appState.activeProfile.name,
+                    appState.activeProfile.name,
                     systemImage: "person.crop.circle"
                 )
             }
@@ -323,10 +341,14 @@ private struct LiveCanvasView: View {
                             layer: entry.layer,
                             scope: entry.scope,
                             canvasSize: fitted.size,
-                            isSelected: appState.selectedLayerID == entry.layer.id,
+                            isSelected: appState.isLayerSelected(entry.layer.id, scope: entry.scope),
                             onSelect: {
-                                appState.selectedLayerID = entry.layer.id
-                                appState.selectedLayerScope = entry.scope
+                                appState.handleLayerClick(
+                                    id: entry.layer.id,
+                                    scope: entry.scope,
+                                    commandPressed: NSEvent.modifierFlags.contains(.command),
+                                    shiftPressed: NSEvent.modifierFlags.contains(.shift)
+                                )
                             },
                             onDragBegan: {
                                 appState.recordUndoSnapshot()
@@ -352,7 +374,7 @@ private struct LiveCanvasView: View {
             .clipped()
             .position(x: outer.size.width * 0.5, y: outer.size.height * 0.5)
             .onTapGesture {
-                appState.selectedLayerID = nil
+                appState.clearLayerSelection()
             }
         }
     }
