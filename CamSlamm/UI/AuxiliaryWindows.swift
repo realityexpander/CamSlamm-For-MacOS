@@ -447,21 +447,11 @@ private struct NumericSliderRow: View {
                             commitText()
                         }
                     }
-                    .onKeyPress(.upArrow) { keyPress in
+                    .onKeyPress(keys: [.upArrow, .downArrow]) { keyPress in
+                        let direction = keyPress.key == .upArrow ? 1 : -1
                         let next = NumericStepperMath.steppedValue(
                             current: value,
-                            direction: 1,
-                            shiftPressed: keyPress.modifiers.contains(.shift),
-                            range: range
-                        )
-                        value = next
-                        textValue = "\(Int(next.rounded()))"
-                        return .handled
-                    }
-                    .onKeyPress(.downArrow) { keyPress in
-                        let next = NumericStepperMath.steppedValue(
-                            current: value,
-                            direction: -1,
+                            direction: direction,
                             shiftPressed: keyPress.modifiers.contains(.shift),
                             range: range
                         )
