@@ -7,12 +7,14 @@ public enum AudioSourceKind: Sendable, Equatable {
     case microphone(deviceID: String)
     case systemAudio
     case videoLayer(layerID: UUID)
+    case soundEffects
 
     public var key: String {
         switch self {
         case .microphone(let deviceID): return "mic:\(deviceID)"
         case .systemAudio: return "system"
         case .videoLayer(let layerID): return "video:\(layerID.uuidString)"
+        case .soundEffects: return "sfx"
         }
     }
 }
@@ -386,7 +388,7 @@ public final class AudioMixerEngine: Sendable {
                     hasUnmutedMic = true
                     unmutedMicEnergySum += sumSquares
                 }
-            case .videoLayer:
+            case .videoLayer, .soundEffects:
                 break
             }
         }

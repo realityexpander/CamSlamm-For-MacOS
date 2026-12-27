@@ -184,6 +184,24 @@ public enum StudioDocumentExporter {
             copy.scenes = [Scene(name: "Main Camera", sourceMode: .camera)]
         }
         copy.globalLayers = profile.globalLayers.map(cloneWithFreshIDs(_:))
+
+        var folderIDMap: [UUID: UUID] = [:]
+        copy.soundEffectFolders = profile.soundEffectFolders.map { folder in
+            var clonedFolder = folder
+            let newID = UUID()
+            folderIDMap[folder.id] = newID
+            clonedFolder.id = newID
+            return clonedFolder
+        }
+        copy.soundEffects = profile.soundEffects.map { item in
+            var clonedItem = item
+            clonedItem.id = UUID()
+            if let oldFolderID = item.folderID {
+                clonedItem.folderID = folderIDMap[oldFolderID]
+            }
+            return clonedItem
+        }
+
         if clearYouTubeLink {
             copy.youtubeChannel = nil
         }

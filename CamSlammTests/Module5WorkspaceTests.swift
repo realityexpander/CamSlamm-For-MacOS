@@ -643,4 +643,134 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertEqual(StudioDropHandler.parseCameraDeviceID(from: payload), "cam-abc")
         XCTAssertNil(StudioDropHandler.parseCameraDeviceID(from: "plain text"))
     }
+
+    func testSoundTimecodeFormatterAndTrimClamping() {
+        XCTAssertEqual(SoundTimecodeFormatter.format(0), "00:00:00.00")
+        XCTAssertEqual(SoundTimecodeFormatter.format(5.25), "00:00:05.25")
+        XCTAssertEqual(SoundTimecodeFormatter.format(3661.78), "01:01:01.78")
+        XCTAssertEqual(SoundTimecodeFormatter.format(59.999), "00:01:00.00")
+
+        XCTAssertEqual(SoundTimecodeFormatter.parse("01:02:03.45") ?? -1, 3723.45, accuracy: 0.001)
+        XCTAssertEqual(SoundTimecodeFormatter.parse("02:10.50") ?? -1, 130.50, accuracy: 0.001)
+        XCTAssertEqual(SoundTimecodeFormatter.parse("7.25") ?? -1, 7.25, accuracy: 0.001)
+        XCTAssertNil(SoundTimecodeFormatter.parse(""))
+        XCTAssertNil(SoundTimecodeFormatter.parse("-00:00:05.00"))
+        XCTAssertNil(SoundTimecodeFormatter.parse("invalid"))
+
+        let clampedStartEdit = SoundTimecodeFormatter.clampTrimRange(
+            start: 9.8,
+            end: 5.0,
+            duration: 10.0,
+            editingStart: true,
+            minimumGap: 0.05
+        )
+        XCTAssertEqual(clampedStartEdit.end, 5.0, accuracy: 0.001)
+        XCTAssertEqual(clampedStartEdit.start, 4.95, accuracy: 0.001)
+
+        let clampedStopEdit = SoundTimecodeFormatter.clampTrimRange(
+            start: 4.0,
+            end: 2.0,
+            duration: 10.0,
+            editingStart: false,
+            minimumGap: 0.05
+        )
+        XCTAssertEqual(clampedStopEdit.start, 4.0, accuracy: 0.001)
+        XCTAssertEqual(clampedStopEdit.end, 4.05, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testSoundEffectsOneLevelFoldersHotkeysAndPlayPause() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammSoundEffectsTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+
+        // 1. Create 1-level folder and add sounds at top level & inside folder
+        let stingers = state.createSoundEffectFolder(name: "Stingers")
+        XCTAssertEqual(state.activeProfile.soundEffectFolders.map(\.name), ["Stingers"])
+
+        let sfx1 = SoundEffectItem(
+            name: "Airhorn",
+            bookmark: Data("airhorn".utf8),
+            folderID: nil,
+            durationSeconds: 8.0
+        )
+        let sfx2 = SoundEffectItem(
+            name: "Applause",
+            bookmark: Data("applause".utf8),
+            folderID: stingers.id,
+            durationSeconds: 12.0
+        )
+        state.addSoundEffectItem(sfx1)
+        state.addSoundEffectItem(sfx2)
+        XCTAssertEqual(state.activeProfile.soundEffects.count, 2)
+        XCTAssertNil(state.activeProfile.soundEffects[0].folderID)
+        XCTAssertEqual(state.activeProfile.soundEffects[1].folderID, stingers.id)
+
+        // Invalid folderID falls back to top-level (strictly 1-level structure)
+        state.moveSoundEffect(id: sfx1.id, toFolderID: UUID())
+        XCTAssertNil(state.activeProfile.soundEffects[0].folderID)
+
+        // Move top-level sound into Stingers, then delete folder keeping sounds at top level
+        state.moveSoundEffect(id: sfx1.id, toFolderID: stingers.id)
+        XCTAssertEqual(state.activeProfile.soundEffects[0].folderID, stingers.id)
+        state.deleteSoundEffectFolder(id: stingers.id, deleteContainedSounds: false)
+        XCTAssertTrue(state.activeProfile.soundEffectFolders.isEmpty)
+        XCTAssertTrue(state.activeProfile.soundEffects.allSatisfy { $0.folderID == nil })
+
+        // 2. Options update: Trim, Volume (0-100%), Mute, and Hotkey assignment + deduplication
+        let hotkey = try XCTUnwrap(KeyboardShortcutMonitor.makeSoundHotkey(
+            keyCode: 18, // "1"
+            modifierFlags: [.option],
+            charactersIgnoringModifiers: "1"
+        ))
+        XCTAssertEqual(hotkey.displayString, "⌥1")
+
+        var edited = state.activeProfile.soundEffects[0]
+        edited.trimStartSeconds = 1.25
+        edited.trimEndSeconds = 4.75
+        edited.volume = 0.65
+        edited.isMuted = true
+        edited.hotkey = hotkey
+        state.updateSoundEffect(edited)
+
+        let updated1 = state.activeProfile.soundEffects[0]
+        XCTAssertEqual(updated1.trimStartSeconds, 1.25, accuracy: 0.001)
+        XCTAssertEqual(updated1.trimEndSeconds, 4.75, accuracy: 0.001)
+        XCTAssertEqual(updated1.volume, 0.65, accuracy: 0.001)
+        XCTAssertTrue(updated1.isMuted)
+        XCTAssertEqual(updated1.hotkey, hotkey)
+
+        // Assigning the same hotkey to sfx2 clears it from sfx1
+        state.setSoundEffectHotkey(id: sfx2.id, hotkey: hotkey)
+        XCTAssertNil(state.activeProfile.soundEffects[0].hotkey)
+        XCTAssertEqual(state.activeProfile.soundEffects[1].hotkey, hotkey)
+
+        // 3. Global hotkey dispatch toggles Play -> Pause and ignores key-repeats
+        XCTAssertEqual(state.soundEffectsEngine.snapshot(for: state.activeProfile.soundEffects[1]).status, .stopped)
+        XCTAssertTrue(state.handleSoundEffectHotkey(keyCode: 18, modifierMask: SoundEffectHotkey.optionBit, isRepeat: false))
+        XCTAssertEqual(state.soundEffectsEngine.snapshot(for: state.activeProfile.soundEffects[1]).status, .playing)
+
+        // Key-repeat is consumed without toggling off
+        XCTAssertTrue(state.handleSoundEffectHotkey(keyCode: 18, modifierMask: SoundEffectHotkey.optionBit, isRepeat: true))
+        XCTAssertEqual(state.soundEffectsEngine.snapshot(for: state.activeProfile.soundEffects[1]).status, .playing)
+
+        // Next non-repeat press pauses playback
+        XCTAssertTrue(state.handleSoundEffectHotkey(keyCode: 18, modifierMask: SoundEffectHotkey.optionBit, isRepeat: false))
+        XCTAssertEqual(state.soundEffectsEngine.snapshot(for: state.activeProfile.soundEffects[1]).status, .paused)
+
+        // 4. Profile clone remaps 1-level folder UUIDs cleanly
+        let folder2 = state.createSoundEffectFolder(name: "Intro FX")
+        state.moveSoundEffect(id: sfx1.id, toFolderID: folder2.id)
+        let cloned = StudioDocumentExporter.cloneWithFreshIDs(state.activeProfile)
+        let clonedFolderID = try XCTUnwrap(cloned.soundEffectFolders.first?.id)
+        XCTAssertNotEqual(clonedFolderID, folder2.id)
+        XCTAssertEqual(cloned.soundEffects.first?.folderID, clonedFolderID)
+
+        // 5. Internal drag payload round-trip
+        let sfxPayload = SoundEffectsDropHelper.internalPayload(for: sfx1.id)
+        XCTAssertEqual(SoundEffectsDropHelper.parseInternalSoundID(from: sfxPayload), sfx1.id)
+    }
 }

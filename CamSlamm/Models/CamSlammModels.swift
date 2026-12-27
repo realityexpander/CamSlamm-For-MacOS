@@ -15,6 +15,8 @@ public struct Profile: Identifiable, Codable, Sendable {
     public var outputFolderBookmark: Data?
     public var youtubeChannel: YouTubeChannelConfig?
     public var autoTranscribeAfterRecording: Bool
+    public var soundEffectFolders: [SoundEffectFolder]
+    public var soundEffects: [SoundEffectItem]
 
     public init(
         id: UUID = UUID(),
@@ -27,7 +29,9 @@ public struct Profile: Identifiable, Codable, Sendable {
         cameraEffects: [String: CameraEffectConfig] = [:],
         outputFolderBookmark: Data? = nil,
         youtubeChannel: YouTubeChannelConfig? = nil,
-        autoTranscribeAfterRecording: Bool = false
+        autoTranscribeAfterRecording: Bool = false,
+        soundEffectFolders: [SoundEffectFolder] = [],
+        soundEffects: [SoundEffectItem] = []
     ) {
         self.id = id
         self.name = name
@@ -40,6 +44,41 @@ public struct Profile: Identifiable, Codable, Sendable {
         self.outputFolderBookmark = outputFolderBookmark
         self.youtubeChannel = youtubeChannel
         self.autoTranscribeAfterRecording = autoTranscribeAfterRecording
+        self.soundEffectFolders = soundEffectFolders
+        self.soundEffects = soundEffects
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case resolution
+        case codec
+        case container
+        case scenes
+        case globalLayers
+        case cameraEffects
+        case outputFolderBookmark
+        case youtubeChannel
+        case autoTranscribeAfterRecording
+        case soundEffectFolders
+        case soundEffects
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        resolution = try c.decode(VideoResolution.self, forKey: .resolution)
+        codec = try c.decode(VideoCodec.self, forKey: .codec)
+        container = try c.decode(RecordingContainer.self, forKey: .container)
+        scenes = try c.decode([Scene].self, forKey: .scenes)
+        globalLayers = try c.decodeIfPresent([VideoLayer].self, forKey: .globalLayers) ?? []
+        cameraEffects = try c.decodeIfPresent([String: CameraEffectConfig].self, forKey: .cameraEffects) ?? [:]
+        outputFolderBookmark = try c.decodeIfPresent(Data.self, forKey: .outputFolderBookmark)
+        youtubeChannel = try c.decodeIfPresent(YouTubeChannelConfig.self, forKey: .youtubeChannel)
+        autoTranscribeAfterRecording = try c.decodeIfPresent(Bool.self, forKey: .autoTranscribeAfterRecording) ?? false
+        soundEffectFolders = try c.decodeIfPresent([SoundEffectFolder].self, forKey: .soundEffectFolders) ?? []
+        soundEffects = try c.decodeIfPresent([SoundEffectItem].self, forKey: .soundEffects) ?? []
     }
 }
 
@@ -455,5 +494,156 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         self.thumbnailAttached = thumbnailAttached
         self.lastError = lastError
         self.nextRetryAfter = nextRetryAfter
+    }
+}
+
+// MARK: - Sound Effects & HH:MM:SS.mm Timecode Utilities
+
+public struct SoundEffectHotkey: Codable, Hashable, Sendable {
+    public var keyCode: UInt16
+    /// Portable modifier bitmask: bit 0 = Control (⌃), bit 1 = Option (⌥), bit 2 = Shift (⇧), bit 3 = Command (⌘).
+    public var modifierMask: UInt32
+    public var keyLabel: String
+
+    public static let controlBit: UInt32 = 1 << 0
+    public static let optionBit: UInt32  = 1 << 1
+    public static let shiftBit: UInt32   = 1 << 2
+    public static let commandBit: UInt32 = 1 << 3
+
+    public init(keyCode: UInt16, modifierMask: UInt32, keyLabel: String) {
+        self.keyCode = keyCode
+        self.modifierMask = modifierMask
+        self.keyLabel = keyLabel
+    }
+
+    public var displayString: String {
+        var prefix = ""
+        if (modifierMask & Self.controlBit) != 0 { prefix += "⌃" }
+        if (modifierMask & Self.optionBit) != 0 { prefix += "⌥" }
+        if (modifierMask & Self.shiftBit) != 0 { prefix += "⇧" }
+        if (modifierMask & Self.commandBit) != 0 { prefix += "⌘" }
+        return prefix + keyLabel
+    }
+}
+
+/// 1-level folder for organizing Sound Effects inside a Profile.
+public struct SoundEffectFolder: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var isExpanded: Bool
+
+    public init(id: UUID = UUID(), name: String, isExpanded: Bool = true) {
+        self.id = id
+        self.name = name
+        self.isExpanded = isExpanded
+    }
+}
+
+public struct SoundEffectItem: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var bookmark: Data
+    /// `nil` = top-level sound; non-nil = inside a 1-level `SoundEffectFolder`.
+    public var folderID: UUID?
+    public var durationSeconds: TimeInterval
+    public var trimStartSeconds: TimeInterval
+    public var trimEndSeconds: TimeInterval
+    /// Normalized playback level `0.0 ... 1.0` (`0%` to `100%`).
+    public var volume: Float
+    public var isMuted: Bool
+    public var hotkey: SoundEffectHotkey?
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        bookmark: Data,
+        folderID: UUID? = nil,
+        durationSeconds: TimeInterval,
+        trimStartSeconds: TimeInterval = 0,
+        trimEndSeconds: TimeInterval? = nil,
+        volume: Float = 1.0,
+        isMuted: Bool = false,
+        hotkey: SoundEffectHotkey? = nil
+    ) {
+        let safeDuration = max(0.05, durationSeconds)
+        let clampedRange = SoundTimecodeFormatter.clampTrimRange(
+            start: trimStartSeconds,
+            end: trimEndSeconds ?? safeDuration,
+            duration: safeDuration,
+            editingStart: true
+        )
+        self.id = id
+        self.name = name
+        self.bookmark = bookmark
+        self.folderID = folderID
+        self.durationSeconds = safeDuration
+        self.trimStartSeconds = clampedRange.start
+        self.trimEndSeconds = clampedRange.end
+        self.volume = max(0.0, min(1.0, volume))
+        self.isMuted = isMuted
+        self.hotkey = hotkey
+    }
+}
+
+public enum SoundTimecodeFormatter {
+    /// Formats a non-negative duration in seconds as `HH:MM:SS.mm` (Hours:Minutes:Seconds.centiseconds).
+    public static func format(_ seconds: TimeInterval) -> String {
+        let safe = max(0.0, seconds.isFinite ? seconds : 0.0)
+        let totalCentiseconds = Int((safe * 100.0).rounded())
+        let centiseconds = totalCentiseconds % 100
+        let totalWholeSeconds = totalCentiseconds / 100
+        let secs = totalWholeSeconds % 60
+        let mins = (totalWholeSeconds / 60) % 60
+        let hours = totalWholeSeconds / 3600
+        return String(format: "%02d:%02d:%02d.%02d", hours, mins, secs, centiseconds)
+    }
+
+    /// Parses `HH:MM:SS.mm` (as well as `HH:MM:SS.mmm`, `MM:SS.mm`, or `SS.mm`) into `TimeInterval`.
+    public static func parse(_ raw: String) -> TimeInterval? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("-") else { return nil }
+
+        let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard (1...3).contains(parts.count), parts.allSatisfy({ !$0.isEmpty }) else { return nil }
+
+        guard let secondsPart = Double(parts.last!), secondsPart.isFinite, secondsPart >= 0 else {
+            return nil
+        }
+
+        var hours = 0
+        var minutes = 0
+        if parts.count == 2 {
+            guard let m = Int(parts[0]), m >= 0 else { return nil }
+            minutes = m
+        } else if parts.count == 3 {
+            guard let h = Int(parts[0]), h >= 0,
+                  let m = Int(parts[1]), m >= 0 else { return nil }
+            hours = h
+            minutes = m
+        }
+
+        return TimeInterval(hours * 3600 + minutes * 60) + secondsPart
+    }
+
+    /// Clamps `(start, end)` within `[0, duration]` while enforcing a minimum trim span.
+    public static func clampTrimRange(
+        start: TimeInterval,
+        end: TimeInterval,
+        duration: TimeInterval,
+        editingStart: Bool,
+        minimumGap: TimeInterval = 0.05
+    ) -> (start: TimeInterval, end: TimeInterval) {
+        let safeDuration = max(0.01, duration.isFinite ? duration : 0.05)
+        let gap = min(minimumGap, safeDuration)
+
+        if editingStart {
+            let clampedEnd = max(gap, min(safeDuration, end))
+            let clampedStart = max(0.0, min(clampedEnd - gap, start))
+            return (clampedStart, clampedEnd)
+        } else {
+            let clampedStart = max(0.0, min(safeDuration - gap, start))
+            let clampedEnd = max(clampedStart + gap, min(safeDuration, end))
+            return (clampedStart, clampedEnd)
+        }
     }
 }

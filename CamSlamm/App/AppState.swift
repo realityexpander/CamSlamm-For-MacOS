@@ -55,6 +55,7 @@ public final class AppState {
     public var isHeadphoneMonitoringEnabled: Bool = false
     public var activeSceneSearchText: String = ""
     public var activeOverlaySearchText: String = ""
+    public var activeSoundEffectSearchText: String = ""
     public private(set) var hasCopiedOverlay: Bool = false
     public var isSearchLayersFocused: Bool = false
 
@@ -84,6 +85,7 @@ public final class AppState {
     @ObservationIgnored public let subscriptionManager: SubscriptionManager
     @ObservationIgnored public let windowLayoutManager: WindowLayoutManager
     @ObservationIgnored public let hotkeyMonitor: KeyboardShortcutMonitor
+    public let soundEffectsEngine: SoundEffectsEngine
     public let presentation: ScenePresentationController
 
     @ObservationIgnored private let startHardwareEnabled: Bool
@@ -128,6 +130,7 @@ public final class AppState {
         self.subscriptionManager = SubscriptionManager(startListening: startHardware)
         self.windowLayoutManager = WindowLayoutManager()
         self.hotkeyMonitor = KeyboardShortcutMonitor()
+        self.soundEffectsEngine = SoundEffectsEngine(mixer: audioMixer, enableHardwareOutput: startHardware)
 
         let defaultScene = Scene(name: "Main Camera", sourceMode: .camera)
         let defaultProfile = Profile(name: "Default Channel", scenes: [defaultScene])
@@ -295,6 +298,9 @@ public final class AppState {
         hotkeyMonitor.onAction = { [weak self] action in
             self?.handleCanvasHotkey(action)
         }
+        hotkeyMonitor.onCustomKeyDown = { [weak self] keyCode, modifierMask, isRepeat in
+            self?.handleSoundEffectHotkey(keyCode: keyCode, modifierMask: modifierMask, isRepeat: isRepeat) ?? false
+        }
         hotkeyMonitor.onFnHoldChanged = { [weak self] held in
             self?.isFnHeld = held
         }
@@ -304,6 +310,7 @@ public final class AppState {
 
     public func stopEngines() {
         hotkeyMonitor.stop()
+        soundEffectsEngine.stopAll()
         compositorEngine.stop()
         audioMixer.stop()
         cameraManager.stopAllCameras()
@@ -345,6 +352,7 @@ public final class AppState {
 
     public func selectProfile(id: UUID) {
         guard let target = profiles.first(where: { $0.id == id }) else { return }
+        soundEffectsEngine.stopAll()
         activeProfileID = target.id
         defaults.set(target.id.uuidString, forKey: Self.lastActiveProfileKey)
         if let firstScene = target.scenes.first {
@@ -1592,6 +1600,7 @@ public final class AppState {
 
     public func setHeadphoneMonitoring(_ enabled: Bool) {
         isHeadphoneMonitoringEnabled = enabled
+        soundEffectsEngine.setDirectSpeakerOutputEnabled(!enabled)
         do {
             try audioMixer.setHeadphoneMonitoring(enabled: enabled, assumeHeadphonesConnected: true)
         } catch {
@@ -1874,5 +1883,276 @@ public final class AppState {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    // MARK: - Sound Effects & 1-Level Folders
+
+    @discardableResult
+    public func createSoundEffectFolder(name: String? = nil) -> SoundEffectFolder {
+        recordUndoSnapshot()
+        var profile = activeProfile
+        let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmed.isEmpty ? "Folder \(profile.soundEffectFolders.count + 1)" : trimmed
+        let folder = SoundEffectFolder(name: finalName, isExpanded: true)
+        profile.soundEffectFolders.append(folder)
+        activeProfile = profile
+        return folder
+    }
+
+    public func renameSoundEffectFolder(id: UUID, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var profile = activeProfile
+        guard let idx = profile.soundEffectFolders.firstIndex(where: { $0.id == id }),
+              profile.soundEffectFolders[idx].name != trimmed else { return }
+        recordUndoSnapshot()
+        profile.soundEffectFolders[idx].name = trimmed
+        activeProfile = profile
+    }
+
+    public func toggleSoundEffectFolderExpanded(id: UUID) {
+        var profile = activeProfile
+        guard let idx = profile.soundEffectFolders.firstIndex(where: { $0.id == id }) else { return }
+        profile.soundEffectFolders[idx].isExpanded.toggle()
+        activeProfile = profile
+    }
+
+    public func deleteSoundEffectFolder(id: UUID, deleteContainedSounds: Bool = false) {
+        var profile = activeProfile
+        guard profile.soundEffectFolders.contains(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
+        profile.soundEffectFolders.removeAll { $0.id == id }
+
+        if deleteContainedSounds {
+            let toRemove = profile.soundEffects.filter { $0.folderID == id }.map(\.id)
+            for soundID in toRemove {
+                soundEffectsEngine.removeSound(itemID: soundID)
+            }
+            profile.soundEffects.removeAll { $0.folderID == id }
+        } else {
+            for idx in profile.soundEffects.indices where profile.soundEffects[idx].folderID == id {
+                profile.soundEffects[idx].folderID = nil
+            }
+        }
+        activeProfile = profile
+    }
+
+    public func addSoundEffectsFromPanel(intoFolderID folderID: UUID? = nil) {
+        let panel = NSOpenPanel()
+        panel.title = "Add Sound Effects"
+        panel.allowedContentTypes = [.audio, .folder]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        _ = addDroppedSoundEffectURLs(panel.urls, intoFolderID: folderID)
+    }
+
+    /// Imports audio files (or 1-level Finder folders of audio files) dropped from Finder.
+    /// Enforces strictly 1-level folder nesting.
+    @discardableResult
+    public func addDroppedSoundEffectURLs(_ urls: [URL], intoFolderID targetFolderID: UUID? = nil) -> Int {
+        guard !urls.isEmpty else { return 0 }
+        var profile = activeProfile
+        let resolvedTargetFolderID: UUID? = {
+            guard let id = targetFolderID,
+                  profile.soundEffectFolders.contains(where: { $0.id == id }) else {
+                return nil
+            }
+            return id
+        }()
+
+        var newFolders: [SoundEffectFolder] = []
+        var newItems: [SoundEffectItem] = []
+
+        for url in urls {
+            let started = url.startAccessingSecurityScopedResource()
+            defer {
+                if started {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+
+            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            if isDir {
+                let childURLs = (try? FileManager.default.contentsOfDirectory(
+                    at: url,
+                    includingPropertiesForKeys: [.isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                )) ?? []
+                let audioChildren = childURLs
+                    .filter { SoundEffectsEngine.isSupportedAudioFile($0) }
+                    .sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
+                guard !audioChildren.isEmpty else { continue }
+
+                // Enforce 1-level folders: if dropped onto top level, create 1 folder; if dropped onto an existing folder, place inside that folder.
+                let destinationFolderID: UUID
+                if let existingID = resolvedTargetFolderID {
+                    destinationFolderID = existingID
+                } else {
+                    let folderName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let createdFolder = SoundEffectFolder(
+                        name: folderName.isEmpty ? "Imported Sounds" : folderName,
+                        isExpanded: true
+                    )
+                    newFolders.append(createdFolder)
+                    destinationFolderID = createdFolder.id
+                }
+
+                for child in audioChildren {
+                    if let item = Self.makeSoundEffectItem(from: child, folderID: destinationFolderID) {
+                        newItems.append(item)
+                    }
+                }
+            } else if SoundEffectsEngine.isSupportedAudioFile(url) {
+                if let item = Self.makeSoundEffectItem(from: url, folderID: resolvedTargetFolderID) {
+                    newItems.append(item)
+                }
+            }
+        }
+
+        guard !newItems.isEmpty || !newFolders.isEmpty else { return 0 }
+        recordUndoSnapshot()
+        profile.soundEffectFolders.append(contentsOf: newFolders)
+        profile.soundEffects.append(contentsOf: newItems)
+        if let existingID = resolvedTargetFolderID,
+           let fIdx = profile.soundEffectFolders.firstIndex(where: { $0.id == existingID }) {
+            profile.soundEffectFolders[fIdx].isExpanded = true
+        }
+        activeProfile = profile
+        return newItems.count
+    }
+
+    private static func makeSoundEffectItem(from url: URL, folderID: UUID?) -> SoundEffectItem? {
+        guard let bookmark = try? BookmarkHelper.createBookmark(for: url) else {
+            return nil
+        }
+        let duration = SoundEffectsEngine.inspectAudioDuration(at: url) ?? 1.0
+        let baseName = url.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        return SoundEffectItem(
+            name: baseName.isEmpty ? url.lastPathComponent : baseName,
+            bookmark: bookmark,
+            folderID: folderID,
+            durationSeconds: duration
+        )
+    }
+
+    public func addSoundEffectItem(_ item: SoundEffectItem) {
+        recordUndoSnapshot()
+        var profile = activeProfile
+        var sanitized = item
+        if let folderID = sanitized.folderID,
+           !profile.soundEffectFolders.contains(where: { $0.id == folderID }) {
+            sanitized.folderID = nil
+        }
+        if let hotkey = sanitized.hotkey {
+            for idx in profile.soundEffects.indices where profile.soundEffects[idx].hotkey == hotkey {
+                profile.soundEffects[idx].hotkey = nil
+            }
+        }
+        profile.soundEffects.append(sanitized)
+        activeProfile = profile
+    }
+
+    public func moveSoundEffect(id: UUID, toFolderID folderID: UUID?) {
+        var profile = activeProfile
+        guard let idx = profile.soundEffects.firstIndex(where: { $0.id == id }) else { return }
+        let validatedFolderID: UUID? = {
+            guard let fid = folderID,
+                  profile.soundEffectFolders.contains(where: { $0.id == fid }) else {
+                return nil
+            }
+            return fid
+        }()
+        guard profile.soundEffects[idx].folderID != validatedFolderID else { return }
+        recordUndoSnapshot()
+        profile.soundEffects[idx].folderID = validatedFolderID
+        if let fid = validatedFolderID,
+           let fIdx = profile.soundEffectFolders.firstIndex(where: { $0.id == fid }) {
+            profile.soundEffectFolders[fIdx].isExpanded = true
+        }
+        activeProfile = profile
+    }
+
+    public func renameSoundEffect(id: UUID, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var profile = activeProfile
+        guard let idx = profile.soundEffects.firstIndex(where: { $0.id == id }),
+              profile.soundEffects[idx].name != trimmed else { return }
+        recordUndoSnapshot()
+        profile.soundEffects[idx].name = trimmed
+        activeProfile = profile
+    }
+
+    public func updateSoundEffect(_ updated: SoundEffectItem, recordUndo: Bool = true) {
+        var profile = activeProfile
+        guard let idx = profile.soundEffects.firstIndex(where: { $0.id == updated.id }) else { return }
+        if recordUndo {
+            recordUndoSnapshot()
+        }
+
+        var sanitized = updated
+        let clamped = SoundTimecodeFormatter.clampTrimRange(
+            start: sanitized.trimStartSeconds,
+            end: sanitized.trimEndSeconds,
+            duration: sanitized.durationSeconds,
+            editingStart: true
+        )
+        sanitized.trimStartSeconds = clamped.start
+        sanitized.trimEndSeconds = clamped.end
+        sanitized.volume = max(0.0, min(1.0, sanitized.volume))
+        if let fid = sanitized.folderID,
+           !profile.soundEffectFolders.contains(where: { $0.id == fid }) {
+            sanitized.folderID = nil
+        }
+
+        // Ensure hotkeys remain unique within the active profile
+        if let hotkey = sanitized.hotkey {
+            for otherIdx in profile.soundEffects.indices where otherIdx != idx {
+                if profile.soundEffects[otherIdx].hotkey?.keyCode == hotkey.keyCode &&
+                    profile.soundEffects[otherIdx].hotkey?.modifierMask == hotkey.modifierMask {
+                    profile.soundEffects[otherIdx].hotkey = nil
+                }
+            }
+        }
+
+        profile.soundEffects[idx] = sanitized
+        activeProfile = profile
+        soundEffectsEngine.syncItemSettings(sanitized)
+    }
+
+    public func toggleSoundEffectMute(id: UUID) {
+        guard var target = activeProfile.soundEffects.first(where: { $0.id == id }) else { return }
+        target.isMuted.toggle()
+        updateSoundEffect(target, recordUndo: true)
+    }
+
+    public func setSoundEffectHotkey(id: UUID, hotkey: SoundEffectHotkey?) {
+        guard var target = activeProfile.soundEffects.first(where: { $0.id == id }) else { return }
+        target.hotkey = hotkey
+        updateSoundEffect(target, recordUndo: true)
+    }
+
+    public func deleteSoundEffect(id: UUID) {
+        var profile = activeProfile
+        guard profile.soundEffects.contains(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
+        soundEffectsEngine.removeSound(itemID: id)
+        profile.soundEffects.removeAll { $0.id == id }
+        activeProfile = profile
+    }
+
+    @discardableResult
+    public func handleSoundEffectHotkey(keyCode: UInt16, modifierMask: UInt32, isRepeat: Bool) -> Bool {
+        guard let matched = activeProfile.soundEffects.first(where: {
+            $0.hotkey?.keyCode == keyCode && $0.hotkey?.modifierMask == modifierMask
+        }) else {
+            return false
+        }
+        if !isRepeat {
+            soundEffectsEngine.togglePlayPause(for: matched)
+        }
+        return true
     }
 }

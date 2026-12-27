@@ -12,6 +12,7 @@ public final class FloatingPanelManager {
         CamSlammWindowID.scenes,
         CamSlammWindowID.overlays,
         CamSlammWindowID.soundLevels,
+        CamSlammWindowID.soundEffects,
         CamSlammWindowID.cameraSwitcher,
         CamSlammWindowID.cameraEffects
     ]
@@ -86,6 +87,12 @@ public final class FloatingPanelManager {
                 title: "Sound Levels",
                 defaultSize: NSSize(width: 320, height: 440),
                 rootView: AnyView(SoundLevelsWindowView(appState: appState))
+            )
+        case CamSlammWindowID.soundEffects:
+            return PanelDescriptor(
+                title: "Sound Effects",
+                defaultSize: NSSize(width: 360, height: 500),
+                rootView: AnyView(SoundEffectsWindowView(appState: appState))
             )
         case CamSlammWindowID.cameraSwitcher:
             return PanelDescriptor(

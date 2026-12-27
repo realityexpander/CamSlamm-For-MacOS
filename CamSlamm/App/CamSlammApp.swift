@@ -321,6 +321,11 @@ private struct CamSlammCommands: Commands {
             }
                 .keyboardShortcut("=", modifiers: [.command])
 
+            Button("Sound Effects Window") {
+                FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.soundEffects, appState: appState)
+            }
+                .keyboardShortcut("'", modifiers: [.command])
+
             Button("Hide / Show Window Controls") {
                 appState.isChromeHiddenByToggle.toggle()
             }

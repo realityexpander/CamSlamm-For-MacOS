@@ -7,6 +7,7 @@ public enum CamSlammWindowID {
     public static let scenes = "scenes-panel"
     public static let overlays = "overlays-panel"
     public static let soundLevels = "sound-levels-panel"
+    public static let soundEffects = "sound-effects-panel"
     public static let cameraSwitcher = "camera-switcher-panel"
     public static let cameraEffects = "camera-effects-panel"
     public static let uploadQueue = "upload-queue-panel"

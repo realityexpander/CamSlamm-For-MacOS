@@ -90,6 +90,7 @@ public struct MainStudioWindowView: View {
             // Top Right: Panel toggle buttons matching Ecamm's toolbar order
             HStack(spacing: 6) {
                 toolbarPanelButton(icon: "waveform", help: "Sound Levels (⌘=)", id: CamSlammWindowID.soundLevels)
+                toolbarPanelButton(icon: "music.note.list", help: "Sound Effects (⌘')", id: CamSlammWindowID.soundEffects)
                 toolbarPanelButton(icon: "square.3.layers.3d", help: "Compositing (⌘])", id: CamSlammWindowID.overlays)
                 toolbarPanelButton(icon: "video.fill", help: "Camera Switcher (⇧⌘;)", id: CamSlammWindowID.cameraSwitcher)
                 toolbarPanelButton(icon: "camera.filters", help: "Camera Effects", id: CamSlammWindowID.cameraEffects)
