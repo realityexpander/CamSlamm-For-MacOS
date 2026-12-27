@@ -962,17 +962,19 @@ public final class AppState {
             return
         }
 
-        // Plain click: clicking an already-selected layer keeps it selected.
+        // Plain click: clicking an already-selected layer keeps selection unchanged.
         if selectedLayerScope == scope && selectedLayerIDs.contains(id) {
-            setLayerSelection(
-                ids: selectedLayerIDs,
-                primaryID: id,
-                anchorID: selectionAnchorLayerID ?? id,
-                scope: scope
-            )
             return
         }
 
+        setLayerSelection(ids: [id], primaryID: id, anchorID: id, scope: scope)
+    }
+
+    /// Double-clicking a layer selects it if unselected, or leaves the current selection completely unchanged if already selected.
+    public func handleLayerDoubleClick(id: UUID, scope: OverlayScope) {
+        if isLayerSelected(id, scope: scope) {
+            return
+        }
         setLayerSelection(ids: [id], primaryID: id, anchorID: id, scope: scope)
     }
 

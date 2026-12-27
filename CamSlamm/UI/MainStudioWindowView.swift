@@ -632,6 +632,12 @@ private struct OverlayHandleBox: View {
                             onDragEnded()
                         }
                 )
+                .onTapGesture(count: 2) {
+                    appState.handleLayerDoubleClick(id: layer.id, scope: scope)
+                    if appState.editableScene.sourceMode == .videoFile {
+                        FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.overlays, appState: appState)
+                    }
+                }
                 .onTapGesture {
                     onSelect()
                 }

@@ -504,4 +504,39 @@ final class Module5WorkspaceTests: XCTestCase {
         state.sendLayerToBack(id: idC, scope: .scene)
         XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).map(\.name), ["A", "B", "C"])
     }
+
+    @MainActor
+    func testHandleLayerDoubleClickSelectionSemantics() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammDoubleClickTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        for _ in 1...3 {
+            state.addShapeOverlay(scope: .scene)
+        }
+        let ordered = state.layersInDisplayOrder(scope: .scene)
+        let firstID = ordered[0].id
+        let secondID = ordered[1].id
+        let thirdID = ordered[2].id
+
+        // 1. Double-clicking an unselected layer selects it
+        state.clearLayerSelection()
+        state.handleLayerDoubleClick(id: secondID, scope: .scene)
+        XCTAssertEqual(state.selectedLayerIDs, [secondID])
+        XCTAssertEqual(state.selectedLayerID, secondID)
+
+        // 2. Double-clicking an already-selected layer inside a multi-selection leaves selection completely unchanged
+        state.setLayerSelection(ids: [firstID, secondID], primaryID: firstID, anchorID: firstID, scope: .scene)
+        state.handleLayerClick(id: secondID, scope: .scene, commandPressed: false, shiftPressed: false)
+        state.handleLayerDoubleClick(id: secondID, scope: .scene)
+        XCTAssertEqual(state.selectedLayerIDs, [firstID, secondID])
+        XCTAssertEqual(state.selectedLayerID, firstID)
+
+        // 3. Double-clicking a different unselected layer replaces selection with that layer
+        state.handleLayerDoubleClick(id: thirdID, scope: .scene)
+        XCTAssertEqual(state.selectedLayerIDs, [thirdID])
+        XCTAssertEqual(state.selectedLayerID, thirdID)
+    }
 }
