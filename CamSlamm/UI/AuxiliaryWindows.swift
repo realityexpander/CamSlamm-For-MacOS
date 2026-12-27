@@ -218,6 +218,13 @@ private final class DragEscapeMonitor {
     }
 }
 
+private struct SectionFramesPreferenceKey: PreferenceKey {
+    static let defaultValue: [OverlayScope: CGRect] = [:]
+    static func reduce(value: inout [OverlayScope: CGRect], nextValue: () -> [OverlayScope: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
 private struct DesktopPickerRequest: Identifiable {
     let id = UUID()
     let retargetLayerID: UUID?
@@ -227,14 +234,21 @@ private struct DesktopPickerRequest: Identifiable {
 public struct OverlaysWindowView: View {
     @Bindable var appState: AppState
     @State private var rowFrames: [LayerRowKey: CGRect] = [:]
+    @State private var sectionFrames: [OverlayScope: CGRect] = [:]
     @State private var dragSession: CompositingDragSession?
     @State private var dropIndicator: DropInsertionIndicator?
     @State private var dragPointerLocation: CGPoint = .zero
     @State private var isDragCancelled: Bool = false
     @State private var isPointerOutsideWindow: Bool = false
+    @State private var isOptionCopyActive: Bool = false
+    @State private var externalDropTargetScope: OverlayScope?
     @State private var escapeMonitor = DragEscapeMonitor()
     @State private var desktopPickerRequest: DesktopPickerRequest?
+    @State private var renamingLayerKey: LayerRowKey?
+    @State private var renameDraftText: String = ""
+    @State private var didCancelRename: Bool = false
     @FocusState private var isSearchFieldFocused: Bool
+    @FocusState private var isRenameFieldFocused: Bool
 
     public init(appState: AppState) {
         self.appState = appState
@@ -365,8 +379,27 @@ public struct OverlaysWindowView: View {
                         }
                         .help("Add Rectangle Shape Layer")
 
-                        Button {
-                            appState.addCameraPiPOverlay(scope: .scene)
+                        Menu {
+                            if appState.cameraManager.availableCameras.isEmpty {
+                                Text("No Cameras Detected")
+                                Button("Refresh Cameras") {
+                                    Task { await appState.refreshPermissionsAndDevices() }
+                                }
+                            } else {
+                                ForEach(appState.cameraManager.availableCameras) { cam in
+                                    Button("Add \(cam.name) (Current Scene)") {
+                                        appState.addCameraPiPOverlay(deviceID: cam.id, scope: .scene)
+                                    }
+                                }
+                                Divider()
+                                Menu("Show in All Scenes") {
+                                    ForEach(appState.cameraManager.availableCameras) { cam in
+                                        Button("Add \(cam.name) (All Scenes)") {
+                                            appState.addCameraPiPOverlay(deviceID: cam.id, scope: .global)
+                                        }
+                                    }
+                                }
+                            }
                         } label: {
                             Image(systemName: "video.fill")
                         }
@@ -418,10 +451,10 @@ public struct OverlaysWindowView: View {
                 if let indicator = dropIndicator, !isDragCancelled, !isPointerOutsideWindow {
                     HStack(spacing: 0) {
                         Circle()
-                            .fill(Color.accentColor)
+                            .fill(isOptionCopyActive ? Color.green : Color.accentColor)
                             .frame(width: 7, height: 7)
                         Rectangle()
-                            .fill(Color.accentColor)
+                            .fill(isOptionCopyActive ? Color.green : Color.accentColor)
                             .frame(height: 2.5)
                     }
                     .frame(width: max(40, indicator.width))
@@ -429,15 +462,21 @@ public struct OverlaysWindowView: View {
                     .allowsHitTesting(false)
                 }
 
-                // Floating drag badge showing layer count (or cancel hint if outside window)
+                // Floating drag badge showing layer count (or Copy / Cancel hint)
                 if case .reordering(let ids, _, let primaryName) = dragSession, !isDragCancelled {
                     HStack(spacing: 6) {
-                        Image(systemName: isPointerOutsideWindow ? "xmark.circle.fill" : "line.3.horizontal")
-                            .foregroundStyle(isPointerOutsideWindow ? .red : .accentColor)
+                        Image(systemName: isPointerOutsideWindow
+                              ? "xmark.circle.fill"
+                              : (isOptionCopyActive ? "plus.circle.fill" : "line.3.horizontal"))
+                            .foregroundStyle(isPointerOutsideWindow
+                                             ? .red
+                                             : (isOptionCopyActive ? .green : .accentColor))
                         Text(
                             isPointerOutsideWindow
                                 ? "Release to Cancel"
-                                : (ids.count > 1 ? "Move \(ids.count) Layers" : primaryName)
+                                : (isOptionCopyActive
+                                   ? (ids.count > 1 ? "Copy \(ids.count) Layers" : "Copy \(primaryName)")
+                                   : (ids.count > 1 ? "Move \(ids.count) Layers" : primaryName))
                         )
                         .font(.caption.weight(.medium))
                         .lineLimit(1)
@@ -457,6 +496,9 @@ public struct OverlaysWindowView: View {
             .coordinateSpace(name: "compositingWindow")
             .onPreferenceChange(LayerRowFramesPreferenceKey.self) { frames in
                 rowFrames = frames
+            }
+            .onPreferenceChange(SectionFramesPreferenceKey.self) { frames in
+                sectionFrames = frames
             }
             .onDisappear {
                 escapeMonitor.remove()
@@ -496,6 +538,8 @@ public struct OverlaysWindowView: View {
         scope: OverlayScope,
         windowBounds: CGRect
     ) -> some View {
+        let isExternalDropTargeted = externalDropTargetScope == scope
+
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.caption.weight(.semibold))
@@ -512,7 +556,7 @@ public struct OverlaysWindowView: View {
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -525,6 +569,49 @@ public struct OverlaysWindowView: View {
                 }
             }
         }
+        .padding(4)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(isExternalDropTargeted ? Color.accentColor.opacity(0.10) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(
+                    isExternalDropTargeted ? Color.accentColor : Color.clear,
+                    style: StrokeStyle(lineWidth: 1.5, dash: [5, 3])
+                )
+        )
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: SectionFramesPreferenceKey.self,
+                    value: [scope: geo.frame(in: .named("compositingWindow"))]
+                )
+            }
+        )
+        .onDrop(
+            of: StudioDropHandler.supportedDropTypes,
+            isTargeted: Binding(
+                get: { externalDropTargetScope == scope },
+                set: { targeted in
+                    if targeted {
+                        externalDropTargetScope = scope
+                    } else if externalDropTargetScope == scope {
+                        externalDropTargetScope = nil
+                    }
+                }
+            )
+        ) { providers in
+            StudioDropHandler.handleDrop(
+                providers: providers,
+                onCameraID: { deviceID in
+                    appState.addCameraPiPOverlay(deviceID: deviceID, scope: scope)
+                },
+                onFileURLs: { urls in
+                    appState.addDroppedMediaFiles(urls: urls, scope: scope)
+                }
+            )
+        }
     }
 
     private func filtered(_ layers: [VideoLayer]) -> [VideoLayer] {
@@ -534,11 +621,41 @@ public struct OverlaysWindowView: View {
         return sorted.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
+    private func beginRename(layer: VideoLayer, scope: OverlayScope) {
+        isSearchFieldFocused = false
+        didCancelRename = false
+        renameDraftText = layer.name
+        renamingLayerKey = LayerRowKey(id: layer.id, scope: scope)
+        Task { @MainActor in
+            isRenameFieldFocused = true
+        }
+    }
+
+    private func commitRename(layer: VideoLayer, scope: OverlayScope) {
+        let key = LayerRowKey(id: layer.id, scope: scope)
+        guard renamingLayerKey == key else { return }
+        renamingLayerKey = nil
+        isRenameFieldFocused = false
+        guard !didCancelRename else {
+            didCancelRename = false
+            return
+        }
+        appState.renameLayer(id: layer.id, scope: scope, newName: renameDraftText)
+    }
+
+    private func cancelRename() {
+        didCancelRename = true
+        renamingLayerKey = nil
+        isRenameFieldFocused = false
+    }
+
     private func overlayRow(
         layer: VideoLayer,
         scope: OverlayScope,
         windowBounds: CGRect
     ) -> some View {
+        let rowKey = LayerRowKey(id: layer.id, scope: scope)
+        let isRenaming = renamingLayerKey == rowKey
         let isSelected = appState.isLayerSelected(layer.id, scope: scope)
         let isBeingDragged: Bool = {
             if case .reordering(let ids, let dragScope, _) = dragSession, !isDragCancelled {
@@ -566,8 +683,31 @@ public struct OverlaysWindowView: View {
                     Image(systemName: iconForLayer(layer.sourceType))
                         .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                 }
-                Text(layer.name)
-                    .lineLimit(1)
+
+                if isRenaming {
+                    TextField("Layer Name", text: $renameDraftText)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.body)
+                        .focused($isRenameFieldFocused)
+                        .onSubmit {
+                            commitRename(layer: layer, scope: scope)
+                        }
+                        .onExitCommand {
+                            cancelRename()
+                        }
+                        .onKeyPress(.escape) {
+                            cancelRename()
+                            return .handled
+                        }
+                        .onChange(of: isRenameFieldFocused) { _, focused in
+                            if !focused && renamingLayerKey == rowKey {
+                                commitRename(layer: layer, scope: scope)
+                            }
+                        }
+                } else {
+                    Text(layer.name)
+                        .lineLimit(1)
+                }
                 Spacer()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -575,6 +715,7 @@ public struct OverlaysWindowView: View {
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .named("compositingWindow"))
                     .onChanged { value in
+                        guard !isRenaming else { return }
                         handleRowDragChanged(
                             layer: layer,
                             scope: scope,
@@ -583,6 +724,7 @@ public struct OverlaysWindowView: View {
                         )
                     }
                     .onEnded { value in
+                        guard !isRenaming else { return }
                         handleRowDragEnded(
                             value: value,
                             windowBounds: windowBounds
@@ -624,11 +766,14 @@ public struct OverlaysWindowView: View {
             GeometryReader { geo in
                 Color.clear.preference(
                     key: LayerRowFramesPreferenceKey.self,
-                    value: [LayerRowKey(id: layer.id, scope: scope): geo.frame(in: .named("compositingWindow"))]
+                    value: [rowKey: geo.frame(in: .named("compositingWindow"))]
                 )
             }
         )
         .contextMenu {
+            Button("Rename Layer...") {
+                beginRename(layer: layer, scope: scope)
+            }
             Button(layer.isLocked ? "Unlock Layer" : "Lock Layer") {
                 appState.toggleLayerLock(id: layer.id, scope: scope)
             }
@@ -677,6 +822,7 @@ public struct OverlaysWindowView: View {
         windowBounds: CGRect
     ) {
         dragPointerLocation = value.location
+        isOptionCopyActive = NSEvent.modifierFlags.contains(.option)
 
         if dragSession == nil {
             isSearchFieldFocused = false
@@ -731,11 +877,11 @@ public struct OverlaysWindowView: View {
                 isDragCancelled = true
                 dropIndicator = nil
             }
-            updateDropIndicator(at: value.location, scope: dragScope, windowBounds: windowBounds)
+            updateDropIndicator(at: value.location, sourceScope: dragScope, windowBounds: windowBounds)
 
         case .reordering(_, let dragScope, _):
             guard !isDragCancelled else { return }
-            updateDropIndicator(at: value.location, scope: dragScope, windowBounds: windowBounds)
+            updateDropIndicator(at: value.location, sourceScope: dragScope, windowBounds: windowBounds)
 
         case .none:
             break
@@ -747,11 +893,13 @@ public struct OverlaysWindowView: View {
         windowBounds: CGRect
     ) {
         escapeMonitor.remove()
+        let copyRequested = NSEvent.modifierFlags.contains(.option) || isOptionCopyActive
         defer {
             dragSession = nil
             dropIndicator = nil
             isDragCancelled = false
             isPointerOutsideWindow = false
+            isOptionCopyActive = false
         }
 
         guard let session = dragSession else { return }
@@ -768,16 +916,22 @@ public struct OverlaysWindowView: View {
         case .shiftSelecting:
             break
 
-        case .reordering(let draggedIDs, let scope, _):
+        case .reordering(let draggedIDs, let sourceScope, _):
             let inside = windowBounds.contains(value.location)
-            guard !isDragCancelled, inside, let indicator = dropIndicator, indicator.scope == scope else {
+            guard !isDragCancelled, inside, let indicator = dropIndicator else {
                 return
             }
-            appState.moveLayers(ids: draggedIDs, toDisplayIndex: indicator.displayIndex, scope: scope)
+            appState.transferLayers(
+                ids: draggedIDs,
+                fromScope: sourceScope,
+                toScope: indicator.scope,
+                toDisplayIndex: indicator.displayIndex,
+                copy: copyRequested
+            )
         }
     }
 
-    private func updateDropIndicator(at location: CGPoint, scope: OverlayScope, windowBounds: CGRect) {
+    private func updateDropIndicator(at location: CGPoint, sourceScope: OverlayScope, windowBounds: CGRect) {
         let inside = windowBounds.contains(location)
         isPointerOutsideWindow = !inside
         guard inside else {
@@ -785,13 +939,40 @@ public struct OverlaysWindowView: View {
             return
         }
 
-        let ordered = appState.layersInDisplayOrder(scope: scope)
+        // Determine target scope from section frames (supports dragging between Current Scene and All Scenes)
+        let targetScope: OverlayScope
+        if let globalRect = sectionFrames[.global], let sceneRect = sectionFrames[.scene] {
+            if location.y <= globalRect.maxY {
+                targetScope = .global
+            } else if location.y >= sceneRect.minY {
+                targetScope = .scene
+            } else {
+                let midpoint = (globalRect.maxY + sceneRect.minY) * 0.5
+                targetScope = location.y <= midpoint ? .global : .scene
+            }
+        } else {
+            targetScope = sourceScope
+        }
+
+        let ordered = appState.layersInDisplayOrder(scope: targetScope)
         let measured: [(index: Int, rect: CGRect)] = ordered.enumerated().compactMap { idx, item in
-            guard let rect = rowFrames[LayerRowKey(id: item.id, scope: scope)] else { return nil }
+            guard let rect = rowFrames[LayerRowKey(id: item.id, scope: targetScope)] else { return nil }
             return (idx, rect)
         }
-        guard !measured.isEmpty else {
-            dropIndicator = nil
+
+        if measured.isEmpty {
+            // Allow dropping into an empty target section
+            if let sectionRect = sectionFrames[targetScope] {
+                dropIndicator = DropInsertionIndicator(
+                    scope: targetScope,
+                    displayIndex: 0,
+                    lineY: sectionRect.maxY - 6,
+                    minX: sectionRect.minX + 6,
+                    width: max(40, sectionRect.width - 12)
+                )
+            } else {
+                dropIndicator = nil
+            }
             return
         }
 
@@ -814,7 +995,7 @@ public struct OverlaysWindowView: View {
         }
 
         dropIndicator = DropInsertionIndicator(
-            scope: scope,
+            scope: targetScope,
             displayIndex: chosenIndex,
             lineY: lineY,
             minX: minX,
@@ -966,10 +1147,12 @@ private struct OverlayInspectorSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Inspector (\(scope == .global ? "All Scenes" : "Current Scene"))")
+            HStack(spacing: 6) {
+                Text("Inspect (\(scope == .global ? "All Scenes" : "Current Scene")): \(layer.name)")
                     .font(.caption.bold())
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 if layer.isLocked {
                     Label("Locked", systemImage: "lock.fill")
                         .font(.caption2.weight(.medium))
@@ -1637,6 +1820,14 @@ public struct CameraSwitcherWindowView: View {
                         .onTapGesture {
                             appState.switchCamera(index: idx + 1)
                         }
+                        .draggable(StudioDropHandler.cameraPayload(for: cam.id)) {
+                            Label(cam.name, systemImage: "video.fill")
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(.regularMaterial, in: Capsule())
+                        }
+                        .help("Click to switch camera, or drag onto the Composite canvas or Compositing panel")
                     }
                 }
             }

@@ -592,4 +592,55 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertTrue(ScreenCaptureManager.isPerLayerSourceKey("window:42"))
         XCTAssertFalse(ScreenCaptureManager.isPerLayerSourceKey(ScreenCaptureManager.screenFrameKey))
     }
+
+    @MainActor
+    func testRenameCrossScopeTransferAndDropClassification() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild14Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        state.addShapeOverlay(scope: .scene)
+        let layer = try XCTUnwrap(state.selectedLayer)
+
+        // 1. Rename layer (trims whitespace, ignores blank)
+        state.renameLayer(id: layer.id, scope: .scene, newName: "  Hero Banner  ")
+        XCTAssertEqual(state.selectedLayer?.name, "Hero Banner")
+        state.renameLayer(id: layer.id, scope: .scene, newName: "   ")
+        XCTAssertEqual(state.selectedLayer?.name, "Hero Banner")
+
+        // 2. Move layer from Current Scene to empty Show In All Scenes
+        state.transferLayers(ids: [layer.id], fromScope: .scene, toScope: .global, toDisplayIndex: 0, copy: false)
+        XCTAssertTrue(state.layersInDisplayOrder(scope: .scene).isEmpty)
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .global).map(\.name), ["Hero Banner"])
+        XCTAssertEqual(state.selectedLayerScope, .global)
+
+        // 3. Option-Copy layer from Show In All Scenes back to Current Scene
+        state.transferLayers(ids: [layer.id], fromScope: .global, toScope: .scene, toDisplayIndex: 0, copy: true)
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .global).count, 1)
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).count, 1)
+        XCTAssertNotEqual(
+            state.layersInDisplayOrder(scope: .global).first?.id,
+            state.layersInDisplayOrder(scope: .scene).first?.id
+        )
+
+        // 4. Explicit camera deviceID + drop frame
+        let dropFrame = CGRect(x: 0.2, y: 0.2, width: 0.26, height: 0.28)
+        state.addCameraPiPOverlay(deviceID: "usb-cam-2", scope: .scene, frame: dropFrame)
+        let camLayer = try XCTUnwrap(state.selectedLayer)
+        XCTAssertEqual(camLayer.sourceType, .camera(deviceID: "usb-cam-2"))
+        XCTAssertEqual(camLayer.frame.origin.x, 0.2, accuracy: 0.001)
+
+        // 5. Finder media classification & Camera Switcher drag payload parsing
+        XCTAssertEqual(AppState.classifyDroppedMediaURL(URL(fileURLWithPath: "/tmp/logo.png")), .image)
+        XCTAssertEqual(AppState.classifyDroppedMediaURL(URL(fileURLWithPath: "/tmp/party.gif")), .image)
+        XCTAssertEqual(AppState.classifyDroppedMediaURL(URL(fileURLWithPath: "/tmp/intro.mov")), .video)
+        XCTAssertEqual(AppState.classifyDroppedMediaURL(URL(fileURLWithPath: "/tmp/clip.mp4")), .video)
+        XCTAssertNil(AppState.classifyDroppedMediaURL(URL(fileURLWithPath: "/tmp/notes.txt")))
+
+        let payload = StudioDropHandler.cameraPayload(for: "cam-abc")
+        XCTAssertEqual(StudioDropHandler.parseCameraDeviceID(from: payload), "cam-abc")
+        XCTAssertNil(StudioDropHandler.parseCameraDeviceID(from: "plain text"))
+    }
 }

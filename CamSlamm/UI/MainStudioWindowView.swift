@@ -272,6 +272,7 @@ private struct LiveCanvasView: View {
     @Bindable var appState: AppState
     @State private var snapCenterX: Bool = false
     @State private var snapCenterY: Bool = false
+    @State private var isDropTargeted: Bool = false
 
     var body: some View {
         GeometryReader { outer in
@@ -406,12 +407,26 @@ private struct LiveCanvasView: View {
                 .frame(width: fitted.width, height: fitted.height)
                 .clipped()
                 .overlay {
-                    if showRecordingFrameHairline {
+                    if isDropTargeted && isCompositeMode {
+                        Rectangle()
+                            .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, dash: [8, 4]))
+                            .background(Color.accentColor.opacity(0.08))
+                            .allowsHitTesting(false)
+                    } else if showRecordingFrameHairline {
                         Rectangle()
                             .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
                             .allowsHitTesting(false)
                     }
                 }
+                .onDrop(
+                    of: StudioDropHandler.supportedDropTypes,
+                    delegate: CanvasDropDelegate(
+                        appState: appState,
+                        canvasSize: fitted.size,
+                        isEnabled: isCompositeMode,
+                        isTargeted: $isDropTargeted
+                    )
+                )
                 .onTapGesture {
                     appState.clearLayerSelection()
                 }
@@ -425,6 +440,54 @@ private struct LiveCanvasView: View {
         let w = min(container.width, container.height * aspect)
         let h = w / aspect
         return CGRect(x: 0, y: 0, width: w, height: h)
+    }
+}
+
+private struct CanvasDropDelegate: DropDelegate {
+    let appState: AppState
+    let canvasSize: CGSize
+    let isEnabled: Bool
+    @Binding var isTargeted: Bool
+
+    func validateDrop(info: DropInfo) -> Bool {
+        isEnabled && info.hasItemsConforming(to: StudioDropHandler.supportedDropTypes)
+    }
+
+    func dropEntered(info: DropInfo) {
+        if isEnabled {
+            isTargeted = true
+        }
+    }
+
+    func dropExited(info: DropInfo) {
+        isTargeted = false
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        isTargeted = false
+        guard isEnabled else { return false }
+
+        let normX = max(0, min(1, info.location.x / max(1, canvasSize.width)))
+        let normY = max(0, min(1, info.location.y / max(1, canvasSize.height)))
+        let dropCenter = CGPoint(x: normX, y: normY)
+        let providers = info.itemProviders(for: StudioDropHandler.supportedDropTypes)
+
+        return StudioDropHandler.handleDrop(
+            providers: providers,
+            onCameraID: { deviceID in
+                let size = CGSize(width: 0.26, height: 0.28)
+                let frame = CGRect(
+                    x: max(0, min(1.0 - size.width, dropCenter.x - size.width * 0.5)),
+                    y: max(0, min(1.0 - size.height, dropCenter.y - size.height * 0.5)),
+                    width: size.width,
+                    height: size.height
+                )
+                appState.addCameraPiPOverlay(deviceID: deviceID, scope: .scene, frame: frame)
+            },
+            onFileURLs: { urls in
+                appState.addDroppedMediaFiles(urls: urls, scope: .scene, dropCenter: dropCenter)
+            }
+        )
     }
 }
 

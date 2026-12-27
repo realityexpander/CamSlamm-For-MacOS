@@ -823,13 +823,152 @@ public final class AppState {
         appendLayer(layer, scope: scope)
     }
 
-    public func addCameraPiPOverlay(scope: OverlayScope = .scene) {
-        guard let device = cameraManager.availableCameras.first else { return }
+    public enum DroppedMediaKind: Equatable, Sendable {
+        case image
+        case video
+    }
+
+    public nonisolated static func classifyDroppedMediaURL(_ url: URL) -> DroppedMediaKind? {
+        let ext = url.pathExtension.lowercased()
+        if let type = UTType(filenameExtension: ext) {
+            if type.conforms(to: .movie) || type.conforms(to: .video) {
+                return .video
+            }
+            if type.conforms(to: .gif) || type.conforms(to: .image) {
+                return .image
+            }
+        }
+        switch ext {
+        case "png", "jpg", "jpeg", "gif", "heic", "heif", "tif", "tiff", "webp", "bmp":
+            return .image
+        case "mov", "mp4", "m4v", "avi", "mkv", "webm":
+            return .video
+        default:
+            return nil
+        }
+    }
+
+    @discardableResult
+    public func addDroppedMediaFiles(
+        urls: [URL],
+        scope: OverlayScope = .scene,
+        dropCenter: CGPoint? = nil
+    ) -> Bool {
+        var addedAny = false
+        var dropOffsetIndex: CGFloat = 0
+
+        for url in urls {
+            guard let kind = Self.classifyDroppedMediaURL(url),
+                  let bookmark = try? BookmarkHelper.createBookmark(for: url) else {
+                continue
+            }
+
+            if !addedAny {
+                recordUndoSnapshot()
+            }
+
+            let offset = dropOffsetIndex * 0.025
+            switch kind {
+            case .image:
+                let defaultSize = CGSize(width: 0.28, height: 0.28)
+                let frame = Self.centeredDropFrame(
+                    size: defaultSize,
+                    center: dropCenter,
+                    fallbackOrigin: CGPoint(x: 0.36 + offset, y: 0.36 + offset),
+                    extraOffset: offset
+                )
+                let layer = VideoLayer(
+                    name: url.lastPathComponent,
+                    sourceType: .image(bookmark: bookmark),
+                    frame: frame,
+                    zIndex: nextZIndex(in: scope)
+                )
+                _ = try? imageLoader.loadImage(for: layer.id, bookmark: bookmark)
+                appendLayer(layer, scope: scope)
+                addedAny = true
+                dropOffsetIndex += 1
+
+            case .video:
+                let defaultSize = CGSize(width: 0.42, height: 0.42)
+                let frame = Self.centeredDropFrame(
+                    size: defaultSize,
+                    center: dropCenter,
+                    fallbackOrigin: CGPoint(x: 0.29 + offset, y: 0.29 + offset),
+                    extraOffset: offset
+                )
+                let options = VideoPlaybackOptions()
+                let layer = VideoLayer(
+                    name: url.lastPathComponent,
+                    sourceType: .video(bookmark: bookmark, options: options),
+                    frame: frame,
+                    zIndex: nextZIndex(in: scope)
+                )
+                _ = try? videoLoader.loadVideo(for: layer.id, bookmark: bookmark, options: options)
+                appendLayer(layer, scope: scope)
+                addedAny = true
+                dropOffsetIndex += 1
+            }
+        }
+        return addedAny
+    }
+
+    private static func centeredDropFrame(
+        size: CGSize,
+        center: CGPoint?,
+        fallbackOrigin: CGPoint,
+        extraOffset: CGFloat
+    ) -> CGRect {
+        let origin: CGPoint
+        if let center {
+            origin = CGPoint(
+                x: center.x - size.width * 0.5 + extraOffset,
+                y: center.y - size.height * 0.5 + extraOffset
+            )
+        } else {
+            origin = fallbackOrigin
+        }
+        let clampedX = max(0, min(1.0 - size.width, origin.x))
+        let clampedY = max(0, min(1.0 - size.height, origin.y))
+        return CGRect(x: clampedX, y: clampedY, width: size.width, height: size.height)
+    }
+
+    public func addCameraPiPOverlay(
+        deviceID: String? = nil,
+        scope: OverlayScope = .scene,
+        frame: CGRect? = nil
+    ) {
+        let device: CameraDeviceInfo?
+        if let deviceID {
+            device = cameraManager.availableCameras.first(where: { $0.id == deviceID })
+        } else {
+            device = cameraManager.availableCameras.first
+        }
+
+        let resolvedID: String
+        let resolvedName: String
+        if let device {
+            resolvedID = device.id
+            resolvedName = device.name
+        } else if let deviceID {
+            resolvedID = deviceID
+            resolvedName = "Camera"
+        } else {
+            return
+        }
+
         recordUndoSnapshot()
+        let defaultFrame = CGRect(x: 0.70, y: 0.66, width: 0.26, height: 0.28)
+        let targetFrame = frame ?? defaultFrame
+        let clampedFrame = CGRect(
+            x: max(0, min(1.0 - targetFrame.width, targetFrame.origin.x)),
+            y: max(0, min(1.0 - targetFrame.height, targetFrame.origin.y)),
+            width: min(1.0, max(0.05, targetFrame.width)),
+            height: min(1.0, max(0.05, targetFrame.height))
+        )
         let layer = VideoLayer(
-            name: "PiP: \(device.name)",
-            sourceType: .camera(deviceID: device.id),
-            frame: CGRect(x: 0.70, y: 0.66, width: 0.26, height: 0.28),
+            name: "PiP: \(resolvedName)",
+            sourceType: .camera(deviceID: resolvedID),
+            frame: clampedFrame,
             zIndex: nextZIndex(in: scope),
             cornerRadius: 16,
             borderWidth: 3,
@@ -1142,6 +1281,101 @@ public final class AppState {
             commitEditableSceneIntoProfileIfLive()
         }
         syncRenderPlan()
+    }
+
+    /// Moves or copies one or more layers between `fromScope` and `toScope` at `toDisplayIndex`
+    /// (0 = topmost/frontmost). Holding Option (`copy: true`) duplicates the layers into `toScope`.
+    public func transferLayers(
+        ids: Set<UUID>,
+        fromScope: OverlayScope,
+        toScope: OverlayScope,
+        toDisplayIndex targetDisplayIndex: Int,
+        copy: Bool
+    ) {
+        guard !ids.isEmpty else { return }
+
+        if fromScope == toScope && !copy {
+            moveLayers(ids: ids, toDisplayIndex: targetDisplayIndex, scope: fromScope)
+            return
+        }
+
+        let sourceSorted = layersInDisplayOrder(scope: fromScope)
+        let selectedSource = sourceSorted.filter { ids.contains($0.id) }
+        guard !selectedSource.isEmpty else { return }
+
+        recordUndoSnapshot()
+
+        let itemsToInsert: [VideoLayer]
+        if copy {
+            itemsToInsert = selectedSource.map { original in
+                var clone = original
+                clone.id = UUID()
+                clone.isLocked = false
+                if fromScope == toScope {
+                    clone.name = "\(original.name) Copy"
+                    clone.frame.origin.x = min(max(0, 1.0 - clone.frame.width), clone.frame.origin.x + 0.03)
+                    clone.frame.origin.y = min(max(0, 1.0 - clone.frame.height), clone.frame.origin.y + 0.03)
+                }
+                preloadAssetIfNeeded(for: clone)
+                return clone
+            }
+        } else {
+            itemsToInsert = selectedSource
+        }
+
+        // Remove from source scope if moving across scopes
+        if !copy && fromScope != toScope {
+            var remainingSource = sourceSorted.filter { !ids.contains($0.id) }
+            let srcTotal = remainingSource.count
+            for idx in remainingSource.indices {
+                remainingSource[idx].zIndex = srcTotal - idx
+            }
+            setLayers(remainingSource, for: fromScope)
+        }
+
+        // Insert into destination scope at targetDisplayIndex
+        var destSorted = layersInDisplayOrder(scope: toScope)
+        let clampedIndex = max(0, min(destSorted.count, targetDisplayIndex))
+        destSorted.insert(contentsOf: itemsToInsert, at: clampedIndex)
+        let destTotal = destSorted.count
+        for idx in destSorted.indices {
+            destSorted[idx].zIndex = destTotal - idx
+        }
+        setLayers(destSorted, for: toScope)
+
+        let insertedIDs = Set(itemsToInsert.map(\.id))
+        setLayerSelection(
+            ids: insertedIDs,
+            primaryID: itemsToInsert.first?.id,
+            anchorID: itemsToInsert.first?.id,
+            scope: toScope
+        )
+        syncRenderPlan()
+        Task { await syncHardwareForActiveScene() }
+    }
+
+    public func renameLayer(id: UUID, scope: OverlayScope, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, var target = layer(withID: id, scope: scope), target.name != trimmed else {
+            return
+        }
+        recordUndoSnapshot()
+        target.name = trimmed
+        updateLayer(target, scope: scope, persist: true, allowLockedEdit: true)
+    }
+
+    private func setLayers(_ layers: [VideoLayer], for scope: OverlayScope) {
+        switch scope {
+        case .global:
+            var profile = activeProfile
+            profile.globalLayers = layers
+            activeProfile = profile
+        case .scene:
+            _ = presentation.updateEditableScene { scene in
+                scene.layers = layers
+            }
+            commitEditableSceneIntoProfileIfLive()
+        }
     }
 
     /// Reorders layers by dragging one layer onto another in the Compositing list (works even on locked layers).
