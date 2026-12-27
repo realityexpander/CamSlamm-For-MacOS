@@ -2,6 +2,7 @@ import AppKit
 import AuthenticationServices
 import CryptoKit
 import Foundation
+import os
 import Security
 
 // MARK: - Credential Storage Abstraction (Keychain Default + Testable Mock)
@@ -136,7 +137,7 @@ public struct AuthenticatedYouTubeChannel: Sendable, Equatable {
     }
 }
 
-public enum GoogleOAuthError: Error, Sendable, Equatable {
+public enum GoogleOAuthError: Error, LocalizedError, Sendable, Equatable {
     case missingClientConfiguration
     case userCancelled
     case stateMismatch
@@ -149,14 +150,67 @@ public enum GoogleOAuthError: Error, Sendable, Equatable {
     case noYouTubeChannelFound
     case channelFetchFailed(Int, String)
     case invalidResponse
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingClientConfiguration:
+            return "Google OAuth Client ID is not configured in this build."
+        case .userCancelled:
+            return "Sign-in was cancelled or blocked (Error 403: access_denied). If CamSlamm is in Testing mode in Google Cloud Console, add your Google account email under OAuth Consent Screen → Audience → Test users."
+        case .stateMismatch:
+            return "OAuth security state verification failed. Please try signing in again."
+        case .missingAuthorizationCode:
+            return "Google did not return an authorization code."
+        case .authorizationError(let code):
+            return "Google authorization failed (\(code))."
+        case .tokenExchangeFailed(let status, _):
+            return "Google token exchange failed (HTTP \(status))."
+        case .tokenRefreshFailed(let status, _):
+            return "Google token refresh failed (HTTP \(status)). Please reconnect your YouTube channel."
+        case .missingCredentials:
+            return "No saved YouTube credentials found for this profile."
+        case .missingRefreshToken:
+            return "Google did not return a refresh token. Please sign in again and grant offline access."
+        case .noYouTubeChannelFound:
+            return "No YouTube channel was found on the selected Google account."
+        case .channelFetchFailed(let status, _):
+            return "Could not fetch YouTube channel info (HTTP \(status))."
+        case .invalidResponse:
+            return "Received an unexpected response from Google sign-in."
+        }
+    }
 }
 
 // MARK: - ASWebAuthenticationSession Presentation Context
 
 @MainActor
 private final class WindowPresentationContextProvider: NSObject, ASWebAuthenticationPresentationContextProviding {
+    private weak var anchorWindow: NSWindow?
+    private var fallbackWindow: NSWindow?
+
+    init(preferredWindow: NSWindow?) {
+        self.anchorWindow = preferredWindow
+        super.init()
+    }
+
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor()
+        if let anchorWindow {
+            return anchorWindow
+        }
+        if let visible = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible }) ?? NSApp.windows.first {
+            return visible
+        }
+        if let fallbackWindow {
+            return fallbackWindow
+        }
+        let created = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 360),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: true
+        )
+        self.fallbackWindow = created
+        return created
     }
 }
 
@@ -166,9 +220,15 @@ private final class WindowPresentationContextProvider: NSObject, ASWebAuthentica
 /// with reversed client ID custom URI scheme (keeping the 4-entitlement App Sandbox)
 /// and per-profile Keychain token isolation.
 public final class GoogleOAuthManager: Sendable {
+    private struct ActiveWebAuthState: @unchecked Sendable {
+        var session: ASWebAuthenticationSession?
+        var provider: WindowPresentationContextProvider?
+    }
+
     public let config: GoogleOAuthConfig
     private let credentialStorage: any OAuthCredentialStorage
     private let urlSession: URLSession
+    private let activeAuthState = OSAllocatedUnfairLock(initialState: ActiveWebAuthState())
 
     public init(
         config: GoogleOAuthConfig,
@@ -226,6 +286,13 @@ public final class GoogleOAuthManager: Sendable {
     /// queries `channels.list(mine: true)` (supporting Brand Accounts), and persists credentials for `profileID`.
     @MainActor
     public func authorizeProfile(profileID: UUID) async throws -> AuthenticatedYouTubeChannel {
+        let rawClient = config.clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if rawClient.isEmpty
+            || rawClient.contains("CONFIGURE_CLIENT_ID")
+            || rawClient.contains("REPLACE_WITH_CLIENT_ID") {
+            throw GoogleOAuthError.missingClientConfiguration
+        }
+
         let pkce = PKCEGenerator.generate()
         let authURL = buildAuthorizationURL(pkce: pkce)
 
@@ -377,31 +444,82 @@ public final class GoogleOAuthManager: Sendable {
 
     @MainActor
     private func startWebAuthSession(url: URL, callbackScheme: String) async throws -> URL {
-        let provider = WindowPresentationContextProvider()
-        return try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(
-                url: url,
-                callbackURLScheme: callbackScheme
-            ) { callbackURL, error in
-                if let error {
-                    if let authError = error as? ASWebAuthenticationSessionError,
-                       authError.code == .canceledLogin {
-                        continuation.resume(throwing: GoogleOAuthError.userCancelled)
-                    } else {
-                        continuation.resume(throwing: error)
+        // Cancel any previously active web auth session cleanly before starting a new one.
+        let staleSession: ASWebAuthenticationSession? = activeAuthState.withLock { state in
+            let prev = state.session
+            state.session = nil
+            state.provider = nil
+            return prev
+        }
+        staleSession?.cancel()
+
+        let preferredWindow = NSApp.keyWindow
+            ?? NSApp.mainWindow
+            ?? NSApp.windows.first(where: { $0.isVisible && !($0 is NSPanel) })
+            ?? NSApp.windows.first(where: { $0.isVisible })
+        let provider = WindowPresentationContextProvider(preferredWindow: preferredWindow)
+        let resumedGate = OSAllocatedUnfairLock(initialState: false)
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let finishOnce: @Sendable (Result<URL, Error>) -> Void = { [weak self] result in
+                    let shouldResume = resumedGate.withLock { alreadyResumed -> Bool in
+                        if alreadyResumed { return false }
+                        alreadyResumed = true
+                        return true
                     }
-                    return
+                    guard shouldResume else { return }
+
+                    Task { @MainActor in
+                        self?.activeAuthState.withLock { state in
+                            state.session = nil
+                            state.provider = nil
+                        }
+                        continuation.resume(with: result)
+                    }
                 }
-                guard let callbackURL else {
-                    continuation.resume(throwing: GoogleOAuthError.invalidResponse)
-                    return
+
+                let session = ASWebAuthenticationSession(
+                    url: url,
+                    callbackURLScheme: callbackScheme
+                ) { callbackURL, error in
+                    if let error {
+                        if let authError = error as? ASWebAuthenticationSessionError,
+                           authError.code == .canceledLogin {
+                            finishOnce(.failure(GoogleOAuthError.userCancelled))
+                        } else {
+                            finishOnce(.failure(error))
+                        }
+                        return
+                    }
+                    guard let callbackURL else {
+                        finishOnce(.failure(GoogleOAuthError.invalidResponse))
+                        return
+                    }
+                    finishOnce(.success(callbackURL))
                 }
-                continuation.resume(returning: callbackURL)
+
+                // Strongly retain BOTH `session` and `provider` (since `presentationContextProvider` is weak!)
+                // until the completion handler finishes on `@MainActor`.
+                session.presentationContextProvider = provider
+                session.prefersEphemeralWebBrowserSession = false
+                self.activeAuthState.withLock { state in
+                    state.session = session
+                    state.provider = provider
+                }
+
+                if !session.start() {
+                    finishOnce(.failure(GoogleOAuthError.invalidResponse))
+                }
             }
-            session.presentationContextProvider = provider
-            // Keep ephemeral = false so Google's Brand Account picker works smoothly with Safari cookies.
-            session.prefersEphemeralWebBrowserSession = false
-            session.start()
+        } onCancel: {
+            let toCancel: ASWebAuthenticationSession? = self.activeAuthState.withLock { state in
+                let current = state.session
+                state.session = nil
+                state.provider = nil
+                return current
+            }
+            toCancel?.cancel()
         }
     }
 

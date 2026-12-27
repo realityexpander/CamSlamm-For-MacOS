@@ -112,6 +112,24 @@ final class Module3YouTubeTests: XCTestCase {
         XCTAssertThrowsError(try GoogleOAuthManager.parseCallbackURL(hijackedCallback, expectedState: pkce.state)) { error in
             XCTAssertEqual(error as? GoogleOAuthError, .stateMismatch)
         }
+
+        let deniedCallback = URL(string: "\(config.redirectURI)?error=access_denied&state=\(pkce.state)")!
+        XCTAssertThrowsError(try GoogleOAuthManager.parseCallbackURL(deniedCallback, expectedState: pkce.state)) { error in
+            XCTAssertEqual(error as? GoogleOAuthError, .userCancelled)
+            XCTAssertTrue(error.localizedDescription.contains("Test users"))
+        }
+    }
+
+    @MainActor
+    func testUnconfiguredClientIDPreflightThrowsCleanly() async {
+        let placeholderConfig = GoogleOAuthConfig(clientID: "CONFIGURE_CLIENT_ID.apps.googleusercontent.com")
+        let manager = GoogleOAuthManager(config: placeholderConfig, credentialStorage: InMemoryOAuthStorage())
+        do {
+            _ = try await manager.authorizeProfile(profileID: UUID())
+            XCTFail("Expected missingClientConfiguration error")
+        } catch {
+            XCTAssertEqual(error as? GoogleOAuthError, .missingClientConfiguration)
+        }
     }
 
     // MARK: - Token Exchange, Auto-Refresh & Brand Account Lookup
