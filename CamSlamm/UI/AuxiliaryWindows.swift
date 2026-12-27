@@ -1313,14 +1313,20 @@ private struct DesktopSourcePickerSheet: View {
             Divider()
 
             // Footer
-            HStack(spacing: 12) {
+            HStack(alignment: .bottom, spacing: 12) {
                 if !isRetargeting {
-                    Picker("Show In", selection: $chosenScope) {
-                        Text("Current Scene").tag(OverlayScope.scene)
-                        Text("All Scenes").tag(OverlayScope.global)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Show In")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Picker("Show In", selection: $chosenScope) {
+                            Text("Current Scene").tag(OverlayScope.scene)
+                            Text("All Scenes").tag(OverlayScope.global)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 210)
                 }
 
                 Spacer()
@@ -1342,7 +1348,8 @@ private struct DesktopSourcePickerSheet: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
-        .frame(width: 500, height: 440)
+        .frame(minWidth: 440, idealWidth: 520, maxWidth: .infinity, minHeight: 360, idealHeight: 460, maxHeight: .infinity)
+        .background(ResizableSheetAccessor())
         .task {
             await appState.screenCaptureManager.refreshShareableSources()
             if selectedSourceID == nil {
@@ -1353,6 +1360,30 @@ private struct DesktopSourcePickerSheet: View {
             if let first = displayedSources.first, selectedSource?.kind != selectedTab {
                 selectedSourceID = first.id
             }
+        }
+    }
+}
+
+private struct ResizableSheetAccessor: NSViewRepresentable {
+    func makeNSView(context: Context) -> ResizableSheetHostView {
+        ResizableSheetHostView()
+    }
+
+    func updateNSView(_ nsView: ResizableSheetHostView, context: Context) {
+        nsView.enableResizeIfNeeded()
+    }
+}
+
+private final class ResizableSheetHostView: NSView {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        enableResizeIfNeeded()
+    }
+
+    func enableResizeIfNeeded() {
+        guard let window else { return }
+        if !window.styleMask.contains(.resizable) {
+            window.styleMask.insert(.resizable)
         }
     }
 }
