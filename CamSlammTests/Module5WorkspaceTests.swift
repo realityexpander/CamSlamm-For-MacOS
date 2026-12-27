@@ -539,4 +539,57 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertEqual(state.selectedLayerIDs, [thirdID])
         XCTAssertEqual(state.selectedLayerID, thirdID)
     }
+
+    @MainActor
+    func testDesktopAndWindowOverlayCreationAndRetargeting() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammDesktopOverlayTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+
+        // 1. Add a 16:9 display source
+        let displaySource = ShareableDesktopSource(
+            id: ScreenCaptureManager.displayKey(for: 1),
+            kind: .display,
+            title: "Desktop 1 — Studio Display",
+            subtitle: "2560 × 1440",
+            pixelSize: CGSize(width: 2560, height: 1440),
+            displayID: 1
+        )
+        state.addDesktopOverlay(source: displaySource, scope: .scene)
+        let added = try XCTUnwrap(state.selectedLayer)
+        XCTAssertEqual(added.name, "Desktop 1 — Studio Display")
+        XCTAssertEqual(added.sourceType, .screenShare(displayHint: "display:1"))
+        // Aspect ratio on 16:9 canvas matches 16:9 display
+        let visualAspect = (added.frame.width * 16.0) / (added.frame.height * 9.0)
+        XCTAssertEqual(visualAspect, 16.0 / 9.0, accuracy: 0.01)
+
+        // 2. Retarget the same layer to a 4:3 application window without losing position/border
+        var styled = added
+        styled.borderWidth = 4
+        styled.cornerRadius = 12
+        state.updateLayer(styled, scope: .scene, persist: false)
+
+        let windowSource = ShareableDesktopSource(
+            id: ScreenCaptureManager.windowKey(for: 42),
+            kind: .window,
+            title: "Safari — YouTube",
+            subtitle: "Safari • 1200 × 900",
+            appName: "Safari",
+            bundleIdentifier: "com.apple.Safari",
+            pixelSize: CGSize(width: 1200, height: 900),
+            windowID: 42
+        )
+        state.updateDesktopOverlaySource(layerID: added.id, scope: .scene, source: windowSource)
+        let updated = try XCTUnwrap(state.selectedLayer)
+        XCTAssertEqual(updated.name, "Safari — YouTube")
+        XCTAssertEqual(updated.sourceType, .screenShare(displayHint: "window:42"))
+        XCTAssertEqual(updated.borderWidth, 4)
+        XCTAssertEqual(updated.cornerRadius, 12)
+        XCTAssertTrue(ScreenCaptureManager.isPerLayerSourceKey("display:1"))
+        XCTAssertTrue(ScreenCaptureManager.isPerLayerSourceKey("window:42"))
+        XCTAssertFalse(ScreenCaptureManager.isPerLayerSourceKey(ScreenCaptureManager.screenFrameKey))
+    }
 }

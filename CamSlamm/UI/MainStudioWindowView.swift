@@ -15,9 +15,10 @@ public struct MainStudioWindowView: View {
                 Divider()
             }
 
+            let isCompositeMode = appState.editableScene.sourceMode == .videoFile
             LiveCanvasView(appState: appState)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.black)
+                .background(isCompositeMode ? Color(white: 0.12) : Color.black)
 
             if !appState.isChromeHidden {
                 Divider()
@@ -275,29 +276,46 @@ private struct LiveCanvasView: View {
     var body: some View {
         GeometryReader { outer in
             let fitted = fittedAspectRect(in: outer.size, aspect: 16.0 / 9.0)
+            let isCompositeMode = appState.editableScene.sourceMode == .videoFile
+            let showRecordingFrameHairline = isCompositeMode
+                && !appState.isChromeHidden
+                && !appState.presentation.isPreviewMode
+                && appState.recordingSnapshot.state == .idle
 
-            ZStack(alignment: .topLeading) {
-                // Live GPU-composited image or dark studio backdrop
-                Group {
-                    if let cgImage = appState.previewImage {
-                        Image(decorative: cgImage, scale: 1.0)
-                            .resizable()
-                            .interpolation(.medium)
-                    } else {
-                        ZStack {
-                            Color(white: 0.08)
-                            VStack(spacing: 8) {
-                                Image(systemName: "video.badge.waveform")
-                                    .font(.system(size: 40))
-                                    .foregroundStyle(.secondary)
-                                Text(appState.editableScene.name)
-                                    .font(.headline)
-                                    .foregroundStyle(.secondary)
+            ZStack {
+                // Clickable non-recorded outer border area clears layer selection
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        appState.clearLayerSelection()
+                    }
+
+                ZStack(alignment: .topLeading) {
+                    // Pure black 16:9 recorded canvas base so it contrasts with the dark gray outer borders
+                    Color.black
+                        .frame(width: fitted.width, height: fitted.height)
+
+                    // Live GPU-composited image or dark studio backdrop
+                    Group {
+                        if let cgImage = appState.previewImage {
+                            Image(decorative: cgImage, scale: 1.0)
+                                .resizable()
+                                .interpolation(.medium)
+                        } else {
+                            ZStack {
+                                Color(white: 0.08)
+                                VStack(spacing: 8) {
+                                    Image(systemName: "video.badge.waveform")
+                                        .font(.system(size: 40))
+                                        .foregroundStyle(.secondary)
+                                    Text(appState.editableScene.name)
+                                        .font(.headline)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
-                }
-                .frame(width: fitted.width, height: fitted.height)
+                    .frame(width: fitted.width, height: fitted.height)
 
                 // Screen Share re-pick prompt (non-blocking)
                 if appState.editableScene.sourceMode == .screenShare && appState.screenCaptureManager.needsSelection {
@@ -383,14 +401,22 @@ private struct LiveCanvasView: View {
                         )
                     }
                 }
+                }
+                .coordinateSpace(name: "liveCanvas")
+                .frame(width: fitted.width, height: fitted.height)
+                .clipped()
+                .overlay {
+                    if showRecordingFrameHairline {
+                        Rectangle()
+                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .onTapGesture {
+                    appState.clearLayerSelection()
+                }
             }
-            .coordinateSpace(name: "liveCanvas")
-            .frame(width: fitted.width, height: fitted.height)
-            .clipped()
-            .position(x: outer.size.width * 0.5, y: outer.size.height * 0.5)
-            .onTapGesture {
-                appState.clearLayerSelection()
-            }
+            .frame(width: outer.size.width, height: outer.size.height)
         }
     }
 

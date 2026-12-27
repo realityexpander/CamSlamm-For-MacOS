@@ -854,6 +854,32 @@ public final class AppState {
         appendLayer(layer, scope: scope)
     }
 
+    public func addDesktopOverlay(source: ShareableDesktopSource, scope: OverlayScope = .scene) {
+        recordUndoSnapshot()
+        let initialFrame = ScreenCaptureManager.normalizedInitialFrame(for: source.pixelSize)
+        let layer = VideoLayer(
+            name: source.title,
+            sourceType: .screenShare(displayHint: source.id),
+            frame: initialFrame,
+            zIndex: nextZIndex(in: scope),
+            opacity: 1.0,
+            cornerRadius: 0,
+            borderWidth: 0,
+            borderColorHex: "#FFFFFFFF"
+        )
+        appendLayer(layer, scope: scope)
+        Task { await syncHardwareForActiveScene() }
+    }
+
+    public func updateDesktopOverlaySource(layerID: UUID, scope: OverlayScope, source: ShareableDesktopSource) {
+        guard var existing = layer(withID: layerID, scope: scope) else { return }
+        recordUndoSnapshot()
+        existing.name = source.title
+        existing.sourceType = .screenShare(displayHint: source.id)
+        updateLayer(existing, scope: scope, persist: true, allowLockedEdit: true)
+        Task { await syncHardwareForActiveScene() }
+    }
+
     public func appendLayer(_ layer: VideoLayer, scope: OverlayScope) {
         switch scope {
         case .global:
@@ -1207,6 +1233,7 @@ public final class AppState {
             setLayerSelection(ids: remaining, primaryID: primary, anchorID: primary, scope: selectedLayerScope)
         }
         syncRenderPlan()
+        Task { await syncHardwareForActiveScene() }
     }
 
     public func toggleLayerVisibility(id: UUID, scope: OverlayScope) {
@@ -1274,6 +1301,7 @@ public final class AppState {
             lastID = copy.id
         }
         setLayerSelection(ids: pastedIDs, primaryID: lastID, anchorID: lastID, scope: selectedLayerScope)
+        Task { await syncHardwareForActiveScene() }
     }
 
     private func preloadAssetIfNeeded(for layer: VideoLayer) {
@@ -1515,9 +1543,20 @@ public final class AppState {
         if let staged = presentation.stagedScene {
             requiredCams.formUnion(staged.primaryCameraDeviceIDs)
         }
-        for layer in presentation.liveScene.layers + activeProfile.globalLayers {
-            if case .camera(let deviceID) = layer.sourceType {
+        var requiredScreenKeys: Set<String> = []
+        let allActiveLayers = presentation.liveScene.layers
+            + (presentation.stagedScene?.layers ?? [])
+            + activeProfile.globalLayers
+        for layer in allActiveLayers {
+            switch layer.sourceType {
+            case .camera(let deviceID):
                 requiredCams.insert(deviceID)
+            case .screenShare(let displayHint):
+                if let key = displayHint, ScreenCaptureManager.isPerLayerSourceKey(key) {
+                    requiredScreenKeys.insert(key)
+                }
+            default:
+                break
             }
         }
         await cameraManager.syncActiveCameras(requiredDeviceIDs: requiredCams)
@@ -1532,6 +1571,7 @@ public final class AppState {
             captureSystemAudio: presentation.liveScene.includeSystemAudio,
             systemAudioGain: presentation.liveScene.systemAudioGain
         )
+        await screenCaptureManager.syncLayerCaptures(requiredSourceKeys: requiredScreenKeys)
     }
 
     private func preloadActiveAssets() {

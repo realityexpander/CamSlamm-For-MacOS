@@ -237,12 +237,18 @@ public final class CompositorEngine: Sendable {
 
         var videoLayerFrames: [UUID: SendablePixelBuffer] = [:]
         var imageAssets: [UUID: MediaImageAsset] = [:]
+        var screenLayerFrames: [String: SendablePixelBuffer] = [:]
 
         for layer in scene.layers + globalLayers {
             switch layer.sourceType {
             case .camera(let deviceID):
                 if cameraFrames[deviceID] == nil, let frame = cameraFrameStore.frame(for: deviceID) {
                     cameraFrames[deviceID] = frame
+                }
+            case .screenShare(let displayHint):
+                if let key = displayHint, screenLayerFrames[key] == nil,
+                   let frame = screenFrameStore.frame(for: key) {
+                    screenLayerFrames[key] = frame
                 }
             case .image:
                 if let asset = imageLoader.cachedAsset(for: layer.id) {
@@ -252,7 +258,7 @@ public final class CompositorEngine: Sendable {
                 if let frame = videoLoader.currentFrame(for: layer.id) {
                     videoLayerFrames[layer.id] = frame
                 }
-            case .screenShare, .text, .shape:
+            case .text, .shape:
                 break
             }
         }
@@ -263,6 +269,7 @@ public final class CompositorEngine: Sendable {
         return CompositorFrameInput(
             cameraFrames: cameraFrames,
             screenFrame: screenFrame,
+            screenLayerFrames: screenLayerFrames,
             primaryVideoFrame: primaryVideoFrame,
             videoLayerFrames: videoLayerFrames,
             imageAssets: imageAssets,

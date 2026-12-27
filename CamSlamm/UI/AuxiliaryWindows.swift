@@ -218,6 +218,12 @@ private final class DragEscapeMonitor {
     }
 }
 
+private struct DesktopPickerRequest: Identifiable {
+    let id = UUID()
+    let retargetLayerID: UUID?
+    let retargetScope: OverlayScope
+}
+
 public struct OverlaysWindowView: View {
     @Bindable var appState: AppState
     @State private var rowFrames: [LayerRowKey: CGRect] = [:]
@@ -227,6 +233,7 @@ public struct OverlaysWindowView: View {
     @State private var isDragCancelled: Bool = false
     @State private var isPointerOutsideWindow: Bool = false
     @State private var escapeMonitor = DragEscapeMonitor()
+    @State private var desktopPickerRequest: DesktopPickerRequest?
     @FocusState private var isSearchFieldFocused: Bool
 
     public init(appState: AppState) {
@@ -317,13 +324,19 @@ public struct OverlaysWindowView: View {
                             scope: appState.selectedLayerScope,
                             onUpdate: { updated in
                                 appState.updateLayer(updated, scope: appState.selectedLayerScope)
+                            },
+                            onChangeDesktopSource: {
+                                desktopPickerRequest = DesktopPickerRequest(
+                                    retargetLayerID: selected.id,
+                                    retargetScope: appState.selectedLayerScope
+                                )
                             }
                         )
                     }
 
                     Divider()
 
-                    // Bottom Action Bar (Text, Rectangle, Camera, Graphic, Video | Delete)
+                    // Bottom Action Bar (Text, Rectangle, Camera, Desktop, Graphic, Video | Delete)
                     HStack(spacing: 8) {
                         Menu {
                             Button("Add Text Layer (Current Scene)") {
@@ -358,6 +371,16 @@ public struct OverlaysWindowView: View {
                             Image(systemName: "video.fill")
                         }
                         .help("Add Camera Picture-in-Picture (⇧⌘P)")
+
+                        Button {
+                            desktopPickerRequest = DesktopPickerRequest(
+                                retargetLayerID: nil,
+                                retargetScope: .scene
+                            )
+                        } label: {
+                            Image(systemName: "display")
+                        }
+                        .help("Add Desktop or Application Window Layer")
 
                         Menu {
                             Button("Add Image / Animated GIF to Current Scene") {
@@ -441,6 +464,28 @@ public struct OverlaysWindowView: View {
             }
         }
         .frame(minWidth: 340, minHeight: 460)
+        .sheet(item: $desktopPickerRequest) { request in
+            DesktopSourcePickerSheet(
+                appState: appState,
+                isRetargeting: request.retargetLayerID != nil,
+                initialScope: request.retargetScope,
+                onConfirm: { source, chosenScope in
+                    if let retargetID = request.retargetLayerID {
+                        appState.updateDesktopOverlaySource(
+                            layerID: retargetID,
+                            scope: request.retargetScope,
+                            source: source
+                        )
+                    } else {
+                        appState.addDesktopOverlay(source: source, scope: chosenScope)
+                    }
+                    desktopPickerRequest = nil
+                },
+                onCancel: {
+                    desktopPickerRequest = nil
+                }
+            )
+        }
     }
 
     @ViewBuilder
@@ -795,7 +840,11 @@ public struct OverlaysWindowView: View {
     private func iconForLayer(_ source: SourceType) -> String {
         switch source {
         case .camera: return "video"
-        case .screenShare: return "display"
+        case .screenShare(let displayHint):
+            if let displayHint, displayHint.hasPrefix(ScreenCaptureManager.windowKeyPrefix) {
+                return "macwindow"
+            }
+            return "display"
         case .image: return "photo"
         case .video: return "film"
         case .text: return "textformat"
@@ -907,6 +956,7 @@ private struct OverlayInspectorSection: View {
     let layer: VideoLayer
     let scope: OverlayScope
     let onUpdate: (VideoLayer) -> Void
+    let onChangeDesktopSource: () -> Void
 
     @Environment(\.self) private var environment
 
@@ -1049,11 +1099,261 @@ private struct OverlayInspectorSection: View {
                     ))
                     .textFieldStyle(.roundedBorder)
                 }
+
+                if case .screenShare(let displayHint) = layer.sourceType {
+                    HStack(spacing: 8) {
+                        Image(systemName: (displayHint?.hasPrefix(ScreenCaptureManager.windowKeyPrefix) ?? false) ? "macwindow" : "display")
+                            .foregroundStyle(.secondary)
+                        Text(layer.name)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer()
+                        Button("Change Desktop / Window…") {
+                            onChangeDesktopSource()
+                        }
+                        .controlSize(.small)
+                    }
+                }
             }
             .disabled(layer.isLocked)
             .opacity(layer.isLocked ? 0.55 : 1.0)
         }
         .padding(10)
+    }
+}
+
+// MARK: - Desktop / Application Window Picker Dialog
+
+private struct DesktopSourcePickerSheet: View {
+    @Bindable var appState: AppState
+    let isRetargeting: Bool
+    let initialScope: OverlayScope
+    let onConfirm: (ShareableDesktopSource, OverlayScope) -> Void
+    let onCancel: () -> Void
+
+    @State private var selectedTab: DesktopSourceKind = .display
+    @State private var selectedSourceID: String?
+    @State private var chosenScope: OverlayScope
+    @State private var windowSearchText: String = ""
+
+    init(
+        appState: AppState,
+        isRetargeting: Bool,
+        initialScope: OverlayScope,
+        onConfirm: @escaping (ShareableDesktopSource, OverlayScope) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.appState = appState
+        self.isRetargeting = isRetargeting
+        self.initialScope = initialScope
+        self.onConfirm = onConfirm
+        self.onCancel = onCancel
+        self._chosenScope = State(initialValue: initialScope)
+    }
+
+    private var displayedSources: [ShareableDesktopSource] {
+        switch selectedTab {
+        case .display:
+            return appState.screenCaptureManager.shareableDisplays
+        case .window:
+            let all = appState.screenCaptureManager.shareableWindows
+            let query = windowSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else { return all }
+            return all.filter {
+                $0.title.localizedCaseInsensitiveContains(query)
+                    || $0.subtitle.localizedCaseInsensitiveContains(query)
+            }
+        }
+    }
+
+    private var selectedSource: ShareableDesktopSource? {
+        guard let selectedSourceID else { return nil }
+        return appState.screenCaptureManager.shareableDisplays.first(where: { $0.id == selectedSourceID })
+            ?? appState.screenCaptureManager.shareableWindows.first(where: { $0.id == selectedSourceID })
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Header
+            HStack {
+                Image(systemName: selectedTab == .display ? "display.2" : "macwindow.on.rectangle")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                Text(isRetargeting ? "Change Desktop or Window Source" : "Add Desktop or Application Window")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    Task { await appState.screenCaptureManager.refreshShareableSources() }
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.bordered)
+                .disabled(appState.screenCaptureManager.isRefreshingSources)
+                .help("Refresh available desktops and application windows")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            // Source Type Tabs
+            VStack(spacing: 10) {
+                Picker("Source Type", selection: $selectedTab) {
+                    Text("Desktops (\(appState.screenCaptureManager.shareableDisplays.count))")
+                        .tag(DesktopSourceKind.display)
+                    Text("Application Windows (\(appState.screenCaptureManager.shareableWindows.count))")
+                        .tag(DesktopSourceKind.window)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                if selectedTab == .window {
+                    TextField("Search Application Windows...", text: $windowSearchText)
+                        .textFieldStyle(.roundedBorder)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+
+            // Source List
+            Group {
+                if appState.screenCaptureManager.isRefreshingSources && displayedSources.isEmpty {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("Scanning connected displays and open windows…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if displayedSources.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: selectedTab == .display ? "display.trianglebadge.exclamationmark" : "macwindow")
+                            .font(.system(size: 28))
+                            .foregroundStyle(.secondary)
+                        Text(selectedTab == .display
+                             ? "No desktops available."
+                             : (windowSearchText.isEmpty ? "No shareable application windows found." : "No windows match \"\(windowSearchText)\"."))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        if let errorMsg = appState.screenCaptureManager.lastErrorMessage {
+                            Text(errorMsg)
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 24)
+                        }
+                        if appState.screenCaptureManager.shareableDisplays.isEmpty {
+                            Button("Open Screen Recording Settings…") {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 6) {
+                            ForEach(displayedSources) { source in
+                                let isSelected = selectedSourceID == source.id
+                                HStack(spacing: 10) {
+                                    Image(systemName: source.kind == .display ? "display" : "macwindow")
+                                        .font(.title3)
+                                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                                        .frame(width: 24)
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(source.title)
+                                            .font(.body.weight(.medium))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        Text(source.subtitle)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+
+                                    Spacer()
+
+                                    if isSelected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .fill(isSelected ? Color.accentColor.opacity(0.16) : Color(nsColor: .controlBackgroundColor).opacity(0.65))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .strokeBorder(isSelected ? Color.accentColor : Color.primary.opacity(0.08), lineWidth: isSelected ? 1.5 : 1)
+                                )
+                                .contentShape(Rectangle())
+                                .onTapGesture(count: 2) {
+                                    selectedSourceID = source.id
+                                    onConfirm(source, chosenScope)
+                                }
+                                .onTapGesture {
+                                    selectedSourceID = source.id
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                    }
+                }
+            }
+
+            Divider()
+
+            // Footer
+            HStack(spacing: 12) {
+                if !isRetargeting {
+                    Picker("Show In", selection: $chosenScope) {
+                        Text("Current Scene").tag(OverlayScope.scene)
+                        Text("All Scenes").tag(OverlayScope.global)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 210)
+                }
+
+                Spacer()
+
+                Button("Cancel", role: .cancel) {
+                    onCancel()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button(isRetargeting ? "Use Selected" : "Add Layer") {
+                    if let source = selectedSource {
+                        onConfirm(source, chosenScope)
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .disabled(selectedSource == nil)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .frame(width: 500, height: 440)
+        .task {
+            await appState.screenCaptureManager.refreshShareableSources()
+            if selectedSourceID == nil {
+                selectedSourceID = appState.screenCaptureManager.shareableDisplays.first?.id
+            }
+        }
+        .onChange(of: selectedTab) { _, _ in
+            if let first = displayedSources.first, selectedSource?.kind != selectedTab {
+                selectedSourceID = first.id
+            }
+        }
     }
 }
 

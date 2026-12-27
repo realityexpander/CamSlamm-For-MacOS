@@ -27,6 +27,7 @@ public extension VideoResolution {
 public struct CompositorFrameInput: Sendable {
     public var cameraFrames: [String: SendablePixelBuffer]
     public var screenFrame: SendablePixelBuffer?
+    public var screenLayerFrames: [String: SendablePixelBuffer]
     public var primaryVideoFrame: SendablePixelBuffer?
     public var videoLayerFrames: [UUID: SendablePixelBuffer]
     public var imageAssets: [UUID: MediaImageAsset]
@@ -36,6 +37,7 @@ public struct CompositorFrameInput: Sendable {
     public init(
         cameraFrames: [String: SendablePixelBuffer] = [:],
         screenFrame: SendablePixelBuffer? = nil,
+        screenLayerFrames: [String: SendablePixelBuffer] = [:],
         primaryVideoFrame: SendablePixelBuffer? = nil,
         videoLayerFrames: [UUID: SendablePixelBuffer] = [:],
         imageAssets: [UUID: MediaImageAsset] = [:],
@@ -44,6 +46,7 @@ public struct CompositorFrameInput: Sendable {
     ) {
         self.cameraFrames = cameraFrames
         self.screenFrame = screenFrame
+        self.screenLayerFrames = screenLayerFrames
         self.primaryVideoFrame = primaryVideoFrame
         self.videoLayerFrames = videoLayerFrames
         self.imageAssets = imageAssets
@@ -377,7 +380,10 @@ public final class SceneCompositor: Sendable {
             let effect = input.cameraEffects[deviceID] ?? CameraEffectConfig()
             return applyCameraEffects(raw, effect: effect)
 
-        case .screenShare:
+        case .screenShare(let displayHint):
+            if let key = displayHint, let specific = input.screenLayerFrames[key] {
+                return CIImage(cvPixelBuffer: specific.pixelBuffer)
+            }
             guard let frame = input.screenFrame else { return nil }
             return CIImage(cvPixelBuffer: frame.pixelBuffer)
 
