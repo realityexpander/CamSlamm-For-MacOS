@@ -145,7 +145,8 @@ public final class SceneCompositor: Sendable {
         return contextHolder.ciContext.createCGImage(ciImage, from: ciImage.extent)
     }
 
-    /// Builds the full Core Image graph for a scene + optional cross-dissolve + global overlays.
+    /// Builds the full Core Image graph for a scene + optional cross-dissolve + global layers.
+    /// "Show in All Scenes" (`globalLayers`) are composited below "Show in Current Scene" (`scene.layers`).
     public func buildCompositeCIImage(
         scene: Scene,
         globalLayers: [VideoLayer],
@@ -154,13 +155,19 @@ public final class SceneCompositor: Sendable {
         crossDissolve: SceneCrossDissolveState? = nil
     ) -> CIImage {
         let canvasRect = CGRect(origin: .zero, size: canvasSize)
-        var sceneImage = buildSingleSceneImage(scene: scene, canvasSize: canvasSize, input: input)
+        var sceneImage = buildSingleSceneImage(
+            scene: scene,
+            globalLayers: globalLayers,
+            canvasSize: canvasSize,
+            input: input
+        )
 
         if let dissolve = crossDissolve {
             let progress = dissolve.progress(at: input.elapsedTime)
             if progress < 1.0 {
                 let outgoingImage = buildSingleSceneImage(
                     scene: dissolve.outgoingScene,
+                    globalLayers: globalLayers,
                     canvasSize: canvasSize,
                     input: input
                 )
@@ -173,14 +180,6 @@ public final class SceneCompositor: Sendable {
             }
         }
 
-        // Composite "Show in All Scenes" global overlays above the scene (stable across scene switches).
-        let sortedGlobals = globalLayers.sorted { $0.zIndex < $1.zIndex }
-        for layer in sortedGlobals {
-            if let renderedLayer = renderLayer(layer, canvasSize: canvasSize, input: input) {
-                sceneImage = renderedLayer.composited(over: sceneImage)
-            }
-        }
-
         return sceneImage.cropped(to: canvasRect)
     }
 
@@ -188,6 +187,7 @@ public final class SceneCompositor: Sendable {
 
     private func buildSingleSceneImage(
         scene: Scene,
+        globalLayers: [VideoLayer],
         canvasSize: CGSize,
         input: CompositorFrameInput
     ) -> CIImage {
@@ -199,7 +199,15 @@ public final class SceneCompositor: Sendable {
             canvas = primary.composited(over: canvas)
         }
 
-        // 2. Scene overlays sorted by zIndex
+        // 2. "Show in All Scenes" global layers (bottom-most overlay group)
+        let sortedGlobals = globalLayers.sorted { $0.zIndex < $1.zIndex }
+        for layer in sortedGlobals {
+            if let renderedLayer = renderLayer(layer, canvasSize: canvasSize, input: input) {
+                canvas = renderedLayer.composited(over: canvas)
+            }
+        }
+
+        // 3. "Show in Current Scene" layers (composited above all global layers)
         let sortedLayers = scene.layers.sorted { $0.zIndex < $1.zIndex }
         for layer in sortedLayers {
             if let renderedLayer = renderLayer(layer, canvasSize: canvasSize, input: input) {

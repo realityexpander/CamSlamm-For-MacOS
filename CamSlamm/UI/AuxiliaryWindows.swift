@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import os
 import SwiftUI
 
@@ -289,18 +290,18 @@ public struct OverlaysWindowView: View {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 10) {
                                 layerSection(
-                                    title: "SHOW IN ALL SCENES",
-                                    emptyText: "No global layers",
-                                    layers: filtered(appState.activeProfile.globalLayers),
-                                    scope: .global,
-                                    windowBounds: windowBounds
-                                )
-
-                                layerSection(
                                     title: "SHOW IN CURRENT SCENE",
                                     emptyText: "No layers in \(appState.editableScene.name)",
                                     layers: filtered(appState.editableScene.layers),
                                     scope: .scene,
+                                    windowBounds: windowBounds
+                                )
+
+                                layerSection(
+                                    title: "SHOW IN ALL SCENES",
+                                    emptyText: "No global layers",
+                                    layers: filtered(appState.activeProfile.globalLayers),
+                                    scope: .global,
                                     windowBounds: windowBounds
                                 )
 
@@ -309,6 +310,9 @@ public struct OverlaysWindowView: View {
                                     .contentShape(Rectangle())
                                     .onTapGesture {
                                         appState.clearLayerSelection()
+                                    }
+                                    .contextMenu {
+                                        addLayerContextMenuItems(for: .global)
                                     }
                             }
                             .padding(.horizontal, 10)
@@ -611,6 +615,61 @@ public struct OverlaysWindowView: View {
                     appState.addDroppedMediaFiles(urls: urls, scope: scope)
                 }
             )
+        }
+        .contentShape(Rectangle())
+        .contextMenu {
+            addLayerContextMenuItems(for: scope)
+        }
+    }
+
+    @ViewBuilder
+    private func addLayerContextMenuItems(for scope: OverlayScope) -> some View {
+        Button("Add Text Layer") {
+            appState.addTextOverlay(scope: scope, lowerThird: false)
+        }
+        Button("Add Lower-Third") {
+            appState.addTextOverlay(scope: scope, lowerThird: true)
+        }
+        Button("Add Rectangle Shape") {
+            appState.addShapeOverlay(scope: scope)
+        }
+        Divider()
+        if appState.cameraManager.availableCameras.isEmpty {
+            Button("Refresh Cameras") {
+                Task { await appState.refreshPermissionsAndDevices() }
+            }
+        } else if appState.cameraManager.availableCameras.count == 1,
+                  let cam = appState.cameraManager.availableCameras.first {
+            Button("Add Camera (\(cam.name))") {
+                appState.addCameraPiPOverlay(deviceID: cam.id, scope: scope)
+            }
+        } else {
+            Menu("Add Camera") {
+                ForEach(appState.cameraManager.availableCameras) { cam in
+                    Button(cam.name) {
+                        appState.addCameraPiPOverlay(deviceID: cam.id, scope: scope)
+                    }
+                }
+            }
+        }
+        Button("Add Desktop or Application Window…") {
+            desktopPickerRequest = DesktopPickerRequest(
+                retargetLayerID: nil,
+                retargetScope: scope
+            )
+        }
+        Button("Add Image / Animated GIF…") {
+            appState.addImageOrGIFOverlayFromPanel(scope: scope)
+        }
+        Button("Add Video File…") {
+            appState.addVideoOverlayFromPanel(scope: scope)
+        }
+        if appState.hasCopiedOverlay {
+            Divider()
+            Button("Paste Layer (⌘V)") {
+                appState.selectedLayerScope = scope
+                appState.pasteAsOverlay()
+            }
         }
     }
 
@@ -939,16 +998,16 @@ public struct OverlaysWindowView: View {
             return
         }
 
-        // Determine target scope from section frames (supports dragging between Current Scene and All Scenes)
+        // Determine target scope from section frames ("Current Scene" is above "Show In All Scenes")
         let targetScope: OverlayScope
-        if let globalRect = sectionFrames[.global], let sceneRect = sectionFrames[.scene] {
-            if location.y <= globalRect.maxY {
-                targetScope = .global
-            } else if location.y >= sceneRect.minY {
+        if let sceneRect = sectionFrames[.scene], let globalRect = sectionFrames[.global] {
+            if location.y <= sceneRect.maxY {
                 targetScope = .scene
+            } else if location.y >= globalRect.minY {
+                targetScope = .global
             } else {
-                let midpoint = (globalRect.maxY + sceneRect.minY) * 0.5
-                targetScope = location.y <= midpoint ? .global : .scene
+                let midpoint = (sceneRect.maxY + globalRect.minY) * 0.5
+                targetScope = location.y <= midpoint ? .scene : .global
             }
         } else {
             targetScope = sourceScope
@@ -1739,6 +1798,9 @@ private struct AudioMeterBar: View {
 
 public struct CameraSwitcherWindowView: View {
     @Bindable var appState: AppState
+    @State private var previewImages: [String: CGImage] = [:]
+
+    private static let thumbnailCIContext = CIContext(options: [.cacheIntermediates: false])
 
     public init(appState: AppState) {
         self.appState = appState
@@ -1786,21 +1848,34 @@ public struct CameraSwitcherWindowView: View {
                     .buttonStyle(.bordered)
                 }
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 140))], spacing: 10) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150))], spacing: 10) {
                     ForEach(Array(appState.cameraManager.availableCameras.enumerated()), id: \.element.id) { idx, cam in
                         let isActive = appState.editableScene.primaryCameraDeviceIDs.contains(cam.id)
                         VStack(alignment: .leading, spacing: 6) {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 8)
-                                    .fill(Color.black.opacity(0.85))
-                                    .aspectRatio(16 / 9, contentMode: .fit)
-                                Image(systemName: "video.fill")
-                                    .font(.title2)
-                                    .foregroundStyle(isActive ? Color.accentColor : .secondary)
+                                    .fill(Color.black)
+
+                                if let cgImage = previewImages[cam.id] {
+                                    Image(decorative: cgImage, scale: 1.0)
+                                        .resizable()
+                                        .scaledToFill()
+                                } else {
+                                    VStack(spacing: 4) {
+                                        Image(systemName: "video.slash")
+                                            .font(.callout)
+                                            .foregroundStyle(.secondary)
+                                        Text("NO SIGNAL")
+                                            .font(.caption.monospaced().weight(.bold))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
                             }
+                            .aspectRatio(16 / 9, contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8)
-                                    .strokeBorder(isActive ? Color.accentColor : Color.clear, lineWidth: 2)
+                                    .strokeBorder(isActive ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: isActive ? 2 : 1)
                             )
 
                             HStack {
@@ -1835,6 +1910,45 @@ public struct CameraSwitcherWindowView: View {
         }
         .padding(12)
         .frame(minWidth: 340, minHeight: 260)
+        .onAppear {
+            appState.isCameraSwitcherVisible = true
+            Task { await appState.syncHardwareForActiveScene() }
+        }
+        .onDisappear {
+            appState.isCameraSwitcherVisible = false
+            previewImages.removeAll()
+            Task { await appState.syncHardwareForActiveScene() }
+        }
+        .task {
+            while !Task.isCancelled {
+                refreshCameraPreviews()
+                try? await Task.sleep(for: .milliseconds(66))
+            }
+        }
+    }
+
+    private func refreshCameraPreviews() {
+        let cameras = appState.cameraManager.availableCameras
+        var updated: [String: CGImage] = [:]
+        for cam in cameras {
+            if let frame = appState.cameraManager.frameStore.frame(for: cam.id),
+               let cgImage = makePreviewThumbnail(from: frame.pixelBuffer) {
+                updated[cam.id] = cgImage
+            }
+        }
+        previewImages = updated
+    }
+
+    private func makePreviewThumbnail(from pixelBuffer: CVPixelBuffer) -> CGImage? {
+        let raw = CIImage(cvPixelBuffer: pixelBuffer)
+        let extent = raw.extent
+        guard extent.width > 0, extent.height > 0 else { return nil }
+        let targetWidth: CGFloat = 320
+        let scale = min(1.0, targetWidth / extent.width)
+        let scaled = scale < 0.99
+            ? raw.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            : raw
+        return Self.thumbnailCIContext.createCGImage(scaled, from: scaled.extent)
     }
 }
 

@@ -58,6 +58,7 @@ public final class AppState {
     public var activeSoundEffectSearchText: String = ""
     public private(set) var hasCopiedOverlay: Bool = false
     public var isSearchLayersFocused: Bool = false
+    public var isCameraSwitcherVisible: Bool = false
 
     public var isChromeHidden: Bool {
         isChromeHiddenByToggle || isFnHeld
@@ -1801,6 +1802,9 @@ public final class AppState {
             default:
                 break
             }
+        }
+        if isCameraSwitcherVisible {
+            requiredCams.formUnion(cameraManager.availableCameras.map(\.id))
         }
         await cameraManager.syncActiveCameras(requiredDeviceIDs: requiredCams)
         await audioCaptureManager.syncMicrophones(configs: presentation.liveScene.audioMix)

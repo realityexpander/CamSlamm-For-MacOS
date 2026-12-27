@@ -367,8 +367,8 @@ private struct LiveCanvasView: View {
 
                 if showOverlayBoxes {
                     let allEditable: [(layer: VideoLayer, scope: OverlayScope)] =
-                        appState.editableScene.layers.filter(\.isVisible).sorted { $0.zIndex < $1.zIndex }.map { ($0, .scene) } +
-                        appState.activeProfile.globalLayers.filter(\.isVisible).sorted { $0.zIndex < $1.zIndex }.map { ($0, .global) }
+                        appState.activeProfile.globalLayers.filter(\.isVisible).sorted { $0.zIndex < $1.zIndex }.map { ($0, .global) } +
+                        appState.editableScene.layers.filter(\.isVisible).sorted { $0.zIndex < $1.zIndex }.map { ($0, .scene) }
 
                     ForEach(allEditable, id: \.layer.id) { entry in
                         OverlayHandleBox(

@@ -365,4 +365,49 @@ final class Module2CompositorAndRecorderTests: XCTestCase {
         }
         return count
     }
+
+    func testCurrentSceneLayersCompositeAboveGlobalLayers() throws {
+        let compositor = SceneCompositor()
+
+        // Global ("Show in All Scenes") red square covering the center of the canvas
+        let globalRed = VideoLayer(
+            name: "Global Red",
+            sourceType: .shape(fillColorHex: "#FF0000FF"),
+            frame: CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
+            zIndex: 99
+        )
+        // Current Scene blue square overlapping the exact same center region (even with lower zIndex)
+        let sceneBlue = VideoLayer(
+            name: "Scene Blue",
+            sourceType: .shape(fillColorHex: "#0000FFFF"),
+            frame: CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
+            zIndex: 1
+        )
+        let scene = Scene(
+            name: "Composite Test",
+            sourceMode: .videoFile,
+            layers: [sceneBlue]
+        )
+
+        let output = try compositor.renderFrame(
+            scene: scene,
+            globalLayers: [globalRed],
+            resolution: .fhd1080p60,
+            input: CompositorFrameInput()
+        )
+
+        // Sample the center pixel (BGRA): blue channel should dominate red channel
+        CVPixelBufferLockBaseAddress(output.pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(output.pixelBuffer, .readOnly) }
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(output.pixelBuffer))
+        let width = CVPixelBufferGetWidth(output.pixelBuffer)
+        let height = CVPixelBufferGetHeight(output.pixelBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(output.pixelBuffer)
+        let ptr = base.assumingMemoryBound(to: UInt8.self)
+        let centerOffset = (height / 2) * bytesPerRow + (width / 2) * 4
+        let b = Int(ptr[centerOffset])
+        let r = Int(ptr[centerOffset + 2])
+        XCTAssertGreaterThan(b, 200, "Current Scene blue layer should render above Global red layer")
+        XCTAssertLessThan(r, 50, "Global red layer should be occluded by Current Scene blue layer")
+    }
 }
