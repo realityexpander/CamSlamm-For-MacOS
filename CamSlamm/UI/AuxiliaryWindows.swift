@@ -323,20 +323,8 @@ public struct OverlaysWindowView: View {
 
                     Divider()
 
-                    // Bottom Action Bar (Image/GIF, Text, Shape, Video, Camera | Paste, Duplicate, Delete)
+                    // Bottom Action Bar (Text, Rectangle, Camera, Graphic, Video | Delete)
                     HStack(spacing: 8) {
-                        Menu {
-                            Button("Add Image / Animated GIF to Current Scene") {
-                                appState.addImageOrGIFOverlayFromPanel(scope: .scene)
-                            }
-                            Button("Add Image / Animated GIF to All Scenes") {
-                                appState.addImageOrGIFOverlayFromPanel(scope: .global)
-                            }
-                        } label: {
-                            Image(systemName: "photo.badge.plus")
-                        }
-                        .help("Add Image or Animated GIF Layer")
-
                         Menu {
                             Button("Add Text Layer (Current Scene)") {
                                 appState.addTextOverlay(scope: .scene, lowerThird: false)
@@ -365,36 +353,32 @@ public struct OverlaysWindowView: View {
                         .help("Add Rectangle Shape Layer")
 
                         Button {
-                            appState.addVideoOverlayFromPanel(scope: .scene)
-                        } label: {
-                            Image(systemName: "film.stack")
-                        }
-                        .help("Add Video Playback Layer (.mp4/.mov/ProRes 4444)")
-
-                        Button {
                             appState.addCameraPiPOverlay(scope: .scene)
                         } label: {
                             Image(systemName: "video.fill")
                         }
                         .help("Add Camera Picture-in-Picture (⇧⌘P)")
 
+                        Menu {
+                            Button("Add Image / Animated GIF to Current Scene") {
+                                appState.addImageOrGIFOverlayFromPanel(scope: .scene)
+                            }
+                            Button("Add Image / Animated GIF to All Scenes") {
+                                appState.addImageOrGIFOverlayFromPanel(scope: .global)
+                            }
+                        } label: {
+                            Image(systemName: "photo.badge.plus")
+                        }
+                        .help("Add Image or Animated GIF Layer")
+
+                        Button {
+                            appState.addVideoOverlayFromPanel(scope: .scene)
+                        } label: {
+                            Image(systemName: "film.stack")
+                        }
+                        .help("Add Video Playback Layer (.mp4/.mov/ProRes 4444)")
+
                         Spacer()
-
-                        Button {
-                            appState.pasteAsOverlay()
-                        } label: {
-                            Image(systemName: "doc.on.clipboard")
-                        }
-                        .disabled(!appState.hasCopiedOverlay)
-                        .help("Paste Layer (⌘V)")
-
-                        Button {
-                            appState.duplicateSelectedLayer()
-                        } label: {
-                            Image(systemName: "plus.square.on.square")
-                        }
-                        .disabled(appState.selectedLayerIDs.isEmpty)
-                        .help("Duplicate Selected Layer(s)")
 
                         Button(role: .destructive) {
                             appState.deleteSelectedLayer()
@@ -402,7 +386,7 @@ public struct OverlaysWindowView: View {
                             Image(systemName: "trash")
                         }
                         .disabled(!canDeleteSelection)
-                        .help("Delete Selected Layer(s)")
+                        .help("Delete Selected Layer(s) (⌦)")
                     }
                     .padding(8)
                 }
@@ -525,8 +509,18 @@ public struct OverlaysWindowView: View {
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
-                Image(systemName: iconForLayer(layer.sourceType))
-                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                if case .shape(let fillColorHex) = layer.sourceType {
+                    let fillNSColor = TextLayerRenderer.parseHexColor(fillColorHex) ?? .systemBlue
+                    Image(systemName: "rectangle.fill")
+                        .foregroundStyle(Color(nsColor: fillNSColor))
+                        .overlay(
+                            Image(systemName: "rectangle")
+                                .foregroundStyle(Color.primary.opacity(0.35))
+                        )
+                } else {
+                    Image(systemName: iconForLayer(layer.sourceType))
+                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                }
                 Text(layer.name)
                     .lineLimit(1)
                 Spacer()
@@ -1007,7 +1001,7 @@ private struct OverlayInspectorSection: View {
                 )
 
                 HStack(spacing: 8) {
-                    Text("Color").font(.caption).frame(width: 54, alignment: .leading)
+                    Text("Border Color").font(.caption).frame(width: 72, alignment: .leading)
                     ColorPicker(
                         "Border Color",
                         selection: Binding(

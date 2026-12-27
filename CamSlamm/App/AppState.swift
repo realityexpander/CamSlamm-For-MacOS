@@ -1128,6 +1128,27 @@ public final class AppState {
         moveLayers(ids: [draggedID], toDisplayIndex: destination, scope: scope)
     }
 
+    public func sendLayerToFront(id: UUID, scope: OverlayScope) {
+        moveLayers(ids: [id], toDisplayIndex: 0, scope: scope)
+    }
+
+    public func sendLayerToBack(id: UUID, scope: OverlayScope) {
+        let count = layersInDisplayOrder(scope: scope).count
+        moveLayers(ids: [id], toDisplayIndex: count, scope: scope)
+    }
+
+    public func moveLayerUp(id: UUID, scope: OverlayScope) {
+        let sorted = layersInDisplayOrder(scope: scope)
+        guard let index = sorted.firstIndex(where: { $0.id == id }), index > 0 else { return }
+        moveLayers(ids: [id], toDisplayIndex: index - 1, scope: scope)
+    }
+
+    public func moveLayerDown(id: UUID, scope: OverlayScope) {
+        let sorted = layersInDisplayOrder(scope: scope)
+        guard let index = sorted.firstIndex(where: { $0.id == id }), index + 1 < sorted.count else { return }
+        moveLayers(ids: [id], toDisplayIndex: index + 2, scope: scope)
+    }
+
     public func toggleLayerLock(id: UUID, scope: OverlayScope) {
         guard var target = layer(withID: id, scope: scope) else { return }
         recordUndoSnapshot()

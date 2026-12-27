@@ -408,4 +408,100 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).count, 2)
         XCTAssertTrue(state.hasCopiedOverlay)
     }
+
+    func testLayerResizeMathCornersEdgesAndModifiers() {
+        let canvas = CGSize(width: 1600, height: 900)
+        // 320 x 180 px box centered at (800, 450) -> 16:9 pixel aspect ratio (1.777...)
+        let start = CGRect(x: 0.4, y: 0.4, width: 0.2, height: 0.2)
+
+        // 1. Top-left corner drag inward keeps bottom-right corner anchored
+        let tl = LayerResizeMath.resizedFrame(
+            startFrame: start,
+            translation: CGSize(width: 80, height: 45),
+            canvasSize: canvas,
+            anchor: .topLeft,
+            lockAspectRatio: false,
+            fromCenter: false
+        )
+        XCTAssertEqual(tl.maxX, start.maxX, accuracy: 0.001)
+        XCTAssertEqual(tl.maxY, start.maxY, accuracy: 0.001)
+        XCTAssertEqual(tl.width, 0.15, accuracy: 0.001)
+        XCTAssertEqual(tl.height, 0.15, accuracy: 0.001)
+
+        // 2. Right edge drag with Shift locks aspect ratio
+        let rightShift = LayerResizeMath.resizedFrame(
+            startFrame: start,
+            translation: CGSize(width: 160, height: 0), // +0.1 normalized width (1.5x)
+            canvasSize: canvas,
+            anchor: .right,
+            lockAspectRatio: true,
+            fromCenter: false
+        )
+        XCTAssertEqual(rightShift.minX, start.minX, accuracy: 0.001)
+        XCTAssertEqual(rightShift.width, 0.3, accuracy: 0.001)
+        XCTAssertEqual(rightShift.height, 0.3, accuracy: 0.001)
+
+        // 3. Bottom-right corner with Option scales symmetrically from center
+        let brOption = LayerResizeMath.resizedFrame(
+            startFrame: start,
+            translation: CGSize(width: 80, height: 45),
+            canvasSize: canvas,
+            anchor: .bottomRight,
+            lockAspectRatio: false,
+            fromCenter: true
+        )
+        XCTAssertEqual(brOption.midX, start.midX, accuracy: 0.001)
+        XCTAssertEqual(brOption.midY, start.midY, accuracy: 0.001)
+        XCTAssertEqual(brOption.width, 0.3, accuracy: 0.001)
+        XCTAssertEqual(brOption.height, 0.3, accuracy: 0.001)
+
+        // 4. Top-right corner with Shift + Option locks aspect and preserves center
+        let trBoth = LayerResizeMath.resizedFrame(
+            startFrame: start,
+            translation: CGSize(width: 80, height: -10),
+            canvasSize: canvas,
+            anchor: .topRight,
+            lockAspectRatio: true,
+            fromCenter: true
+        )
+        XCTAssertEqual(trBoth.midX, start.midX, accuracy: 0.001)
+        XCTAssertEqual(trBoth.midY, start.midY, accuracy: 0.001)
+        let resultingAspect = (trBoth.width * canvas.width) / (trBoth.height * canvas.height)
+        let originalAspect = (start.width * canvas.width) / (start.height * canvas.height)
+        XCTAssertEqual(resultingAspect, originalAspect, accuracy: 0.01)
+    }
+
+    @MainActor
+    func testLayerZOrderHelpers() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammZOrderTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        for name in ["A", "B", "C"] {
+            state.addShapeOverlay(scope: .scene)
+            if var layer = state.selectedLayer {
+                layer.name = name
+                state.updateLayer(layer, scope: .scene, persist: false)
+            }
+        }
+        // Display order (top/front first): [C, B, A]
+        let initial = state.layersInDisplayOrder(scope: .scene)
+        XCTAssertEqual(initial.map(\.name), ["C", "B", "A"])
+        let idA = initial[2].id
+        let idC = initial[0].id
+
+        state.sendLayerToFront(id: idA, scope: .scene)
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).map(\.name), ["A", "C", "B"])
+
+        state.moveLayerDown(id: idA, scope: .scene)
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).map(\.name), ["C", "A", "B"])
+
+        state.moveLayerUp(id: idA, scope: .scene)
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).map(\.name), ["A", "C", "B"])
+
+        state.sendLayerToBack(id: idC, scope: .scene)
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).map(\.name), ["A", "B", "C"])
+    }
 }

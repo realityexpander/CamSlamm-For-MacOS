@@ -44,7 +44,7 @@ public final class FloatingPanelManager {
         panel.identifier = NSUserInterfaceItemIdentifier(id)
         panel.isFloatingPanel = true
         panel.level = .floating
-        panel.hidesOnDeactivate = false
+        panel.hidesOnDeactivate = true
         panel.isReleasedWhenClosed = false
         panel.becomesKeyOnlyIfNeeded = false
         panel.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]

@@ -340,14 +340,19 @@ private struct LiveCanvasView: View {
                         .offset(y: fitted.height * 0.5)
                 }
 
-                // Interactive overlay selection boxes (hidden when fn chrome-hide is active)
-                if !appState.isChromeHidden {
+                // Interactive overlay selection boxes (hidden during Preview Mode, Recording, or fn chrome-hide)
+                let showOverlayBoxes = !appState.isChromeHidden
+                    && !appState.presentation.isPreviewMode
+                    && appState.recordingSnapshot.state == .idle
+
+                if showOverlayBoxes {
                     let allEditable: [(layer: VideoLayer, scope: OverlayScope)] =
                         appState.editableScene.layers.filter(\.isVisible).sorted { $0.zIndex < $1.zIndex }.map { ($0, .scene) } +
                         appState.activeProfile.globalLayers.filter(\.isVisible).sorted { $0.zIndex < $1.zIndex }.map { ($0, .global) }
 
                     ForEach(allEditable, id: \.layer.id) { entry in
                         OverlayHandleBox(
+                            appState: appState,
                             layer: entry.layer,
                             scope: entry.scope,
                             canvasSize: fitted.size,
@@ -397,7 +402,159 @@ private struct LiveCanvasView: View {
     }
 }
 
+// MARK: - 8-Anchor Layer Resize Geometry (Corners + Edges with Shift & Option Constraints)
+
+public enum LayerResizeAnchor: CaseIterable, Sendable {
+    case topLeft, topRight, bottomLeft, bottomRight
+    case top, bottom, left, right
+
+    public var horizontalSign: CGFloat {
+        switch self {
+        case .topLeft, .bottomLeft, .left: return -1
+        case .topRight, .bottomRight, .right: return 1
+        case .top, .bottom: return 0
+        }
+    }
+
+    public var verticalSign: CGFloat {
+        switch self {
+        case .topLeft, .topRight, .top: return -1
+        case .bottomLeft, .bottomRight, .bottom: return 1
+        case .left, .right: return 0
+        }
+    }
+
+    public var isCorner: Bool {
+        horizontalSign != 0 && verticalSign != 0
+    }
+}
+
+public enum LayerResizeMath {
+    public static let minimumNormalizedSize: CGFloat = 0.05
+
+    /// Computes a new normalized (0...1) layer frame given a drag translation in canvas points.
+    /// - `lockAspectRatio` (Shift): preserves the layer's visual pixel aspect ratio from `startFrame`.
+    /// - `fromCenter` (Option): scales symmetrically around `startFrame`'s center point.
+    public static func resizedFrame(
+        startFrame: CGRect,
+        translation: CGSize,
+        canvasSize: CGSize,
+        anchor: LayerResizeAnchor,
+        lockAspectRatio: Bool,
+        fromCenter: Bool
+    ) -> CGRect {
+        let canvasW = max(1, canvasSize.width)
+        let canvasH = max(1, canvasSize.height)
+
+        let startPx = CGRect(
+            x: startFrame.minX * canvasW,
+            y: startFrame.minY * canvasH,
+            width: max(1, startFrame.width * canvasW),
+            height: max(1, startFrame.height * canvasH)
+        )
+        let minW = minimumNormalizedSize * canvasW
+        let minH = minimumNormalizedSize * canvasH
+        let aspect = startPx.width / max(1, startPx.height)
+
+        let hSign = anchor.horizontalSign
+        let vSign = anchor.verticalSign
+        let multiplier: CGFloat = fromCenter ? 2.0 : 1.0
+
+        var newW = startPx.width + (hSign * translation.width * multiplier)
+        var newH = startPx.height + (vSign * translation.height * multiplier)
+
+        if lockAspectRatio {
+            if anchor.isCorner {
+                let scaleW = newW / startPx.width
+                let scaleH = newH / startPx.height
+                let relDeltaW = abs(translation.width) / startPx.width
+                let relDeltaH = abs(translation.height) / startPx.height
+                let chosenScale = relDeltaW >= relDeltaH ? scaleW : scaleH
+                let minScale = max(minW / startPx.width, minH / startPx.height)
+                let clampedScale = max(minScale, chosenScale)
+                newW = startPx.width * clampedScale
+                newH = startPx.height * clampedScale
+            } else if hSign != 0 {
+                newW = max(minW, newW)
+                newH = newW / aspect
+                if newH < minH {
+                    newH = minH
+                    newW = newH * aspect
+                }
+            } else if vSign != 0 {
+                newH = max(minH, newH)
+                newW = newH * aspect
+                if newW < minW {
+                    newW = minW
+                    newH = newW / aspect
+                }
+            }
+        } else {
+            newW = max(minW, newW)
+            newH = max(minH, newH)
+        }
+
+        var newX: CGFloat
+        var newY: CGFloat
+
+        if fromCenter {
+            newX = startPx.midX - newW * 0.5
+            newY = startPx.midY - newH * 0.5
+        } else {
+            if hSign < 0 {
+                newX = startPx.maxX - newW
+            } else if hSign > 0 {
+                newX = startPx.minX
+            } else {
+                newX = startPx.midX - newW * 0.5
+            }
+
+            if vSign < 0 {
+                newY = startPx.maxY - newH
+            } else if vSign > 0 {
+                newY = startPx.minY
+            } else {
+                newY = startPx.midY - newH * 0.5
+            }
+        }
+
+        // Clamp within canvas bounds [0, canvasW] x [0, canvasH]
+        if newX < 0 {
+            if !lockAspectRatio {
+                newW = max(minW, newW + newX)
+            }
+            newX = 0
+        }
+        if newY < 0 {
+            if !lockAspectRatio {
+                newH = max(minH, newH + newY)
+            }
+            newY = 0
+        }
+        if newX + newW > canvasW {
+            if lockAspectRatio {
+                newX = max(0, canvasW - newW)
+            }
+            newW = min(newW, canvasW - newX)
+        }
+        if newY + newH > canvasH {
+            if lockAspectRatio {
+                newY = max(0, canvasH - newH)
+            }
+            newH = min(newH, canvasH - newY)
+        }
+
+        return CGRect(
+            x: max(0, min(1.0 - minimumNormalizedSize, newX / canvasW)),
+            y: max(0, min(1.0 - minimumNormalizedSize, newY / canvasH)),
+            width: max(minimumNormalizedSize, min(1.0, newW / canvasW)),
+            height: max(minimumNormalizedSize, min(1.0, newH / canvasH))
+        )
+    }
+}
+
 private struct OverlayHandleBox: View {
+    @Bindable var appState: AppState
     let layer: VideoLayer
     let scope: OverlayScope
     let canvasSize: CGSize
@@ -410,6 +567,11 @@ private struct OverlayHandleBox: View {
     @State private var dragStartFrame: CGRect?
     @State private var resizeStartFrame: CGRect?
 
+    /// 10% smaller than the original 12pt corner handles.
+    private let handleVisualSize: CGFloat = 10.8
+    private let handleHitSize: CGFloat = 18.0
+    private let edgeHitThickness: CGFloat = 8.0
+
     var body: some View {
         let rect = CGRect(
             x: layer.frame.minX * canvasSize.width,
@@ -418,7 +580,8 @@ private struct OverlayHandleBox: View {
             height: max(24, layer.frame.height * canvasSize.height)
         )
 
-        ZStack(alignment: .bottomTrailing) {
+        ZStack {
+            // Main draggable body
             Rectangle()
                 .fill(Color.clear)
                 .contentShape(Rectangle())
@@ -472,43 +635,142 @@ private struct OverlayHandleBox: View {
                 .onTapGesture {
                     onSelect()
                 }
+                .contextMenu {
+                    Button("Cut") {
+                        ensureLayerSelected()
+                        appState.cutSelectedOverlay()
+                    }
+                    .disabled(layer.isLocked)
 
-            if isSelected && layer.isLocked {
+                    Button("Copy") {
+                        ensureLayerSelected()
+                        appState.copySelectedOverlay()
+                    }
+
+                    Button("Duplicate") {
+                        ensureLayerSelected()
+                        appState.duplicateSelectedLayer()
+                    }
+
+                    Divider()
+
+                    Button("Send to Front") {
+                        ensureLayerSelected()
+                        appState.sendLayerToFront(id: layer.id, scope: scope)
+                    }
+
+                    Button("Send to Back") {
+                        ensureLayerSelected()
+                        appState.sendLayerToBack(id: layer.id, scope: scope)
+                    }
+
+                    Button("Move Layer Up") {
+                        ensureLayerSelected()
+                        appState.moveLayerUp(id: layer.id, scope: scope)
+                    }
+
+                    Button("Move Layer Down") {
+                        ensureLayerSelected()
+                        appState.moveLayerDown(id: layer.id, scope: scope)
+                    }
+
+                    Divider()
+
+                    Button(layer.isLocked ? "Unlock" : "Lock") {
+                        appState.toggleLayerLock(id: layer.id, scope: scope)
+                    }
+                }
+
+            // Invisible edge resize strips (no visible edge handles) when selected and unlocked
+            if isSelected && !layer.isLocked {
+                let innerW = max(8, rect.width - handleHitSize)
+                let innerH = max(8, rect.height - handleHitSize)
+
+                edgeResizeZone(anchor: .top, width: innerW, height: edgeHitThickness)
+                    .position(x: rect.width * 0.5, y: 0)
+
+                edgeResizeZone(anchor: .bottom, width: innerW, height: edgeHitThickness)
+                    .position(x: rect.width * 0.5, y: rect.height)
+
+                edgeResizeZone(anchor: .left, width: edgeHitThickness, height: innerH)
+                    .position(x: 0, y: rect.height * 0.5)
+
+                edgeResizeZone(anchor: .right, width: edgeHitThickness, height: innerH)
+                    .position(x: rect.width, y: rect.height * 0.5)
+
+                // All 4 corner handles (10% smaller)
+                cornerHandle(anchor: .topLeft)
+                    .position(x: 0, y: 0)
+
+                cornerHandle(anchor: .topRight)
+                    .position(x: rect.width, y: 0)
+
+                cornerHandle(anchor: .bottomLeft)
+                    .position(x: 0, y: rect.height)
+
+                cornerHandle(anchor: .bottomRight)
+                    .position(x: rect.width, y: rect.height)
+            } else if isSelected && layer.isLocked {
                 Image(systemName: "lock.fill")
                     .font(.caption2)
                     .foregroundStyle(.white)
                     .padding(4)
                     .background(Color.orange, in: Circle())
-                    .offset(x: 6, y: 6)
-            } else if isSelected {
-                Circle()
-                    .fill(Color.accentColor)
-                    .frame(width: 12, height: 12)
-                    .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
-                    .offset(x: 5, y: 5)
-                    .gesture(
-                        DragGesture(minimumDistance: 1, coordinateSpace: .named("liveCanvas"))
-                            .onChanged { value in
-                                if resizeStartFrame == nil {
-                                    onDragBegan()
-                                    resizeStartFrame = layer.frame
-                                }
-                                let start = resizeStartFrame ?? layer.frame
-
-                                let dw = value.translation.width / max(1, canvasSize.width)
-                                let dh = value.translation.height / max(1, canvasSize.height)
-                                let newW = max(0.05, min(1.0 - start.origin.x, start.width + dw))
-                                let newH = max(0.05, min(1.0 - start.origin.y, start.height + dh))
-                                onUpdateFrame(CGRect(origin: start.origin, size: CGSize(width: newW, height: newH)), false, false)
-                            }
-                            .onEnded { _ in
-                                resizeStartFrame = nil
-                                onDragEnded()
-                            }
-                    )
+                    .position(x: rect.width, y: rect.height)
             }
         }
         .frame(width: rect.width, height: rect.height)
         .offset(x: rect.minX, y: rect.minY)
+    }
+
+    private func ensureLayerSelected() {
+        if !appState.isLayerSelected(layer.id, scope: scope) {
+            appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
+        }
+    }
+
+    private func cornerHandle(anchor: LayerResizeAnchor) -> some View {
+        ZStack {
+            Color.clear
+                .frame(width: handleHitSize, height: handleHitSize)
+                .contentShape(Rectangle())
+            Circle()
+                .fill(Color.accentColor)
+                .frame(width: handleVisualSize, height: handleVisualSize)
+                .overlay(Circle().stroke(Color.white, lineWidth: 1.35))
+        }
+        .gesture(resizeGesture(for: anchor))
+    }
+
+    private func edgeResizeZone(anchor: LayerResizeAnchor, width: CGFloat, height: CGFloat) -> some View {
+        Color.clear
+            .frame(width: width, height: height)
+            .contentShape(Rectangle())
+            .gesture(resizeGesture(for: anchor))
+    }
+
+    private func resizeGesture(for anchor: LayerResizeAnchor) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .named("liveCanvas"))
+            .onChanged { value in
+                if resizeStartFrame == nil {
+                    onDragBegan()
+                    resizeStartFrame = layer.frame
+                }
+                let start = resizeStartFrame ?? layer.frame
+                let flags = NSEvent.modifierFlags
+                let updated = LayerResizeMath.resizedFrame(
+                    startFrame: start,
+                    translation: value.translation,
+                    canvasSize: canvasSize,
+                    anchor: anchor,
+                    lockAspectRatio: flags.contains(.shift),
+                    fromCenter: flags.contains(.option)
+                )
+                onUpdateFrame(updated, false, false)
+            }
+            .onEnded { _ in
+                resizeStartFrame = nil
+                onDragEnded()
+            }
     }
 }

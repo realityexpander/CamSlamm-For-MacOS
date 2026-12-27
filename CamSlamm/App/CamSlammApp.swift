@@ -151,6 +151,15 @@ private struct CamSlammCommands: Commands {
             }
             .keyboardShortcut("v", modifiers: [.command])
 
+            Button("Delete") {
+                if NSApp.keyWindow?.firstResponder is NSTextView {
+                    NSApp.sendAction(#selector(NSResponder.deleteForward(_:)), to: nil, from: nil)
+                } else {
+                    appState.deleteSelectedLayer()
+                }
+            }
+            .keyboardShortcut(.deleteForward, modifiers: [])
+
             Button("Select All") {
                 if NSApp.keyWindow?.firstResponder is NSTextView {
                     NSApp.sendAction(#selector(NSResponder.selectAll(_:)), to: nil, from: nil)
@@ -171,7 +180,8 @@ private struct CamSlammCommands: Commands {
             Button("Duplicate Selected Layer") {
                 appState.duplicateSelectedLayer()
             }
-            .disabled(appState.selectedLayerID == nil)
+            .keyboardShortcut("d", modifiers: [.command])
+            .disabled(appState.selectedLayerIDs.isEmpty)
 
             Button("Paste Layer Settings") {
                 appState.pasteOverlaySettings()
