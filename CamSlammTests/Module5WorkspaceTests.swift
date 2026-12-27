@@ -395,13 +395,13 @@ final class Module5WorkspaceTests: XCTestCase {
         state.selectAllLayers(scope: .scene)
         XCTAssertEqual(state.selectedLayerIDs.count, 2)
 
-        // Copy selected layer, simulate Search Layers focus, and paste as a new layer
+        // Copy the 2 selected layers, simulate Search Layers focus, and paste them (2 + 2 = 4)
         state.copySelectedOverlay()
         XCTAssertTrue(state.hasCopiedOverlay)
         state.isSearchLayersFocused = true
         XCTAssertTrue(state.isSearchLayersFocused && state.hasCopiedOverlay)
         state.pasteAsOverlay()
-        XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).count, 3)
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).count, 4)
 
         // Cut removes the selected layer and keeps it on the clipboard
         state.cutSelectedOverlay()
