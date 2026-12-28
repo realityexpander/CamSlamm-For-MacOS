@@ -451,6 +451,32 @@ public final class GoogleOAuthManager: Sendable {
 
     // MARK: - Private
 
+    /// Builds the Objective-C `ASWebAuthenticationSession.CompletionHandler` in a `nonisolated` context.
+    /// In Swift 6 strict concurrency, defining this closure directly inside a `@MainActor` method causes
+    /// the compiler to infer `@MainActor` isolation and insert a runtime main-queue assertion, which traps
+    /// (`EXC_BREAKPOINT` / `SIGTRAP`) because `ASWebAuthenticationSession` invokes its completion handler
+    /// on a background XPC queue.
+    private nonisolated static func makeWebAuthCompletionHandler(
+        finishOnce: @escaping @Sendable (Result<URL, Error>) -> Void
+    ) -> ASWebAuthenticationSession.CompletionHandler {
+        { callbackURL, error in
+            if let error {
+                if let authError = error as? ASWebAuthenticationSessionError,
+                   authError.code == .canceledLogin {
+                    finishOnce(.failure(GoogleOAuthError.userCancelled))
+                } else {
+                    finishOnce(.failure(error))
+                }
+                return
+            }
+            guard let callbackURL else {
+                finishOnce(.failure(GoogleOAuthError.invalidResponse))
+                return
+            }
+            finishOnce(.success(callbackURL))
+        }
+    }
+
     @MainActor
     private func startWebAuthSession(url: URL, callbackScheme: String) async throws -> URL {
         // Cancel any previously active web auth session cleanly before starting a new one.
@@ -486,25 +512,12 @@ public final class GoogleOAuthManager: Sendable {
                     }
                 }
 
+                let completionHandler = Self.makeWebAuthCompletionHandler(finishOnce: finishOnce)
                 let session = ASWebAuthenticationSession(
                     url: url,
-                    callbackURLScheme: callbackScheme
-                ) { callbackURL, error in
-                    if let error {
-                        if let authError = error as? ASWebAuthenticationSessionError,
-                           authError.code == .canceledLogin {
-                            finishOnce(.failure(GoogleOAuthError.userCancelled))
-                        } else {
-                            finishOnce(.failure(error))
-                        }
-                        return
-                    }
-                    guard let callbackURL else {
-                        finishOnce(.failure(GoogleOAuthError.invalidResponse))
-                        return
-                    }
-                    finishOnce(.success(callbackURL))
-                }
+                    callbackURLScheme: callbackScheme,
+                    completionHandler: completionHandler
+                )
 
                 // Strongly retain BOTH `session` and `provider` (since `presentationContextProvider` is weak!)
                 // until the completion handler finishes on `@MainActor`.
@@ -525,7 +538,11 @@ public final class GoogleOAuthManager: Sendable {
                 state.box = nil
                 return current
             }
-            toCancel?.session.cancel()
+            if let toCancel {
+                Task { @MainActor in
+                    toCancel.session.cancel()
+                }
+            }
         }
     }
 
