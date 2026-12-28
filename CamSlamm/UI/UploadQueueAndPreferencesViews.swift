@@ -542,7 +542,10 @@ public struct PreferencesWindowView: View {
             HStack {
                 Text("Output Folder")
                 Spacer()
-                Text(appState.activeProfile.outputFolderBookmark == nil ? "Not Selected" : "Configured")
+                Text(appState.activeProfile.outputFolderBookmark == nil ? "Not Selected" : (AppState.outputFolderPath(for: appState.activeProfile.outputFolderBookmark) ?? "Configured"))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(AppState.outputFolderPath(for: appState.activeProfile.outputFolderBookmark) ?? "")
                     .foregroundStyle(.secondary)
                 Button("Choose...") {
                     _ = appState.chooseOutputFolder()
@@ -869,7 +872,10 @@ public struct ProfileInformationWindowView: View {
                     HStack {
                         Text("Output Folder")
                         Spacer()
-                        Text(current.outputFolderBookmark == nil ? "Not Selected" : "Configured")
+                        Text(current.outputFolderBookmark == nil ? "Not Selected" : (AppState.outputFolderPath(for: current.outputFolderBookmark) ?? "Configured"))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(AppState.outputFolderPath(for: current.outputFolderBookmark) ?? "")
                             .foregroundStyle(.secondary)
                         Button("Choose...") {
                             _ = appState.chooseOutputFolder(forProfileID: current.id)

@@ -1701,6 +1701,7 @@ public final class AppState {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Choose Recordings Folder"
+        panel.canCreateDirectories = true  // Shows the "New Folder" button
         guard panel.runModal() == .OK, let url = panel.url,
               let bookmark = try? BookmarkHelper.createBookmark(for: url) else {
             return false
@@ -1711,6 +1712,19 @@ public final class AppState {
             updateProfile(target)
         }
         return true
+    }
+
+    /// Full filesystem path for a profile's output folder bookmark (nil if unset/unresolvable).
+    public static func outputFolderPath(for bookmark: Data?) -> String? {
+        guard let bookmark else { return nil }
+        var isStale = false
+        guard let url = try? URL(
+            resolvingBookmarkData: bookmark,
+            options: [.withSecurityScope, .withoutUI],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) else { return nil }
+        return url.path
     }
 
     // MARK: - Private Wiring
