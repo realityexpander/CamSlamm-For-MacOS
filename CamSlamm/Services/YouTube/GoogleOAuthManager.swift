@@ -220,9 +220,18 @@ private final class WindowPresentationContextProvider: NSObject, ASWebAuthentica
 /// with reversed client ID custom URI scheme (keeping the 4-entitlement App Sandbox)
 /// and per-profile Keychain token isolation.
 public final class GoogleOAuthManager: Sendable {
-    private struct ActiveWebAuthState: @unchecked Sendable {
-        var session: ASWebAuthenticationSession?
-        var provider: WindowPresentationContextProvider?
+    /// Strongly retains the session AND its (weakly referenced) presentation provider.
+    private final class WebAuthSessionBox: @unchecked Sendable {
+        let session: ASWebAuthenticationSession
+        let provider: AnyObject
+        init(session: ASWebAuthenticationSession, provider: AnyObject) {
+            self.session = session
+            self.provider = provider
+        }
+    }
+
+    private struct ActiveWebAuthState: Sendable {
+        var box: WebAuthSessionBox?
     }
 
     public let config: GoogleOAuthConfig
@@ -445,13 +454,12 @@ public final class GoogleOAuthManager: Sendable {
     @MainActor
     private func startWebAuthSession(url: URL, callbackScheme: String) async throws -> URL {
         // Cancel any previously active web auth session cleanly before starting a new one.
-        let staleSession: ASWebAuthenticationSession? = activeAuthState.withLock { state in
-            let prev = state.session
-            state.session = nil
-            state.provider = nil
+        let staleBox: WebAuthSessionBox? = activeAuthState.withLock { state in
+            let prev = state.box
+            state.box = nil
             return prev
         }
-        staleSession?.cancel()
+        staleBox?.session.cancel()
 
         let preferredWindow = NSApp.keyWindow
             ?? NSApp.mainWindow
@@ -472,8 +480,7 @@ public final class GoogleOAuthManager: Sendable {
 
                     Task { @MainActor in
                         self?.activeAuthState.withLock { state in
-                            state.session = nil
-                            state.provider = nil
+                            state.box = nil
                         }
                         continuation.resume(with: result)
                     }
@@ -503,9 +510,9 @@ public final class GoogleOAuthManager: Sendable {
                 // until the completion handler finishes on `@MainActor`.
                 session.presentationContextProvider = provider
                 session.prefersEphemeralWebBrowserSession = false
+                let box = WebAuthSessionBox(session: session, provider: provider)
                 self.activeAuthState.withLock { state in
-                    state.session = session
-                    state.provider = provider
+                    state.box = box
                 }
 
                 if !session.start() {
@@ -513,13 +520,12 @@ public final class GoogleOAuthManager: Sendable {
                 }
             }
         } onCancel: {
-            let toCancel: ASWebAuthenticationSession? = self.activeAuthState.withLock { state in
-                let current = state.session
-                state.session = nil
-                state.provider = nil
+            let toCancel: WebAuthSessionBox? = self.activeAuthState.withLock { state in
+                let current = state.box
+                state.box = nil
                 return current
             }
-            toCancel?.cancel()
+            toCancel?.session.cancel()
         }
     }
 
