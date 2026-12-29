@@ -751,7 +751,7 @@ public enum YouTubeDescriptionValidator {
         var foundAngleBrackets = false
         var coveredTagRanges: [NSRange] = []
 
-        if let tagRegex = try? NSRegularExpression(pattern: "<[^>\\r\\n]+>", options: []) {
+        if let tagRegex = try? NSRegularExpression(pattern: "</?[A-Za-z][^<>\\r\\n]*>|<!--[^\\r\\n]*?-->", options: []) {
             for match in tagRegex.matches(in: text, options: [], range: fullRange) {
                 foundHTMLTags = true
                 coveredTagRanges.append(match.range)

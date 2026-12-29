@@ -968,7 +968,10 @@ final class Module4AITests: XCTestCase {
             sourceURL: oversizedSourceURL,
             forItem: importedItem
         )
-        XCTAssertEqual(reducedResult.savedURL.deletingLastPathComponent().path, videoFolder.path)
+        XCTAssertEqual(
+            reducedResult.savedURL.deletingLastPathComponent().resolvingSymlinksInPath().path,
+            videoFolder.resolvingSymlinksInPath().path
+        )
         XCTAssertEqual(reducedResult.savedURL.lastPathComponent, "BigGraphic_reduced.png")
         XCTAssertTrue(reducedResult.ref.existsOnDisk)
         let savedReducedDims = Self.imageDimensions(of: try Data(contentsOf: reducedResult.savedURL))
