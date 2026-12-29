@@ -119,8 +119,8 @@ public final class SubscriptionManager {
         if startListening {
             let txTask = observeTransactionUpdates()
             updatesTaskLock.withLock { $0 = txTask }
-            let token = observeAppActivation()
-            activationObserverLock.withLock { $0 = ObserverBox(token: token) }
+            let box = ObserverBox(token: observeAppActivation())
+            activationObserverLock.withLock { $0 = box }
             Task {
                 await loadProducts()
                 await refreshEntitlements()
