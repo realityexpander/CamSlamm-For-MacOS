@@ -45,7 +45,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         autoTranscribeAfterRecording: Bool = false,
         autoGenerateThumbnailAfterTranscription: Bool = false,
         preferredAIProvider: AIImageProvider? = nil,
-        defaultCategoryID: String? = "22",
+        defaultCategoryID: String? = nil,
         soundEffectFolders: [SoundEffectFolder] = [],
         soundEffects: [SoundEffectItem] = []
     ) {
@@ -62,7 +62,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         self.autoTranscribeAfterRecording = autoTranscribeAfterRecording
         self.autoGenerateThumbnailAfterTranscription = autoGenerateThumbnailAfterTranscription
         self.preferredAIProvider = preferredAIProvider
-        self.defaultCategoryID = defaultCategoryID
+        self.defaultCategoryID = defaultCategoryID ?? youtubeChannel?.defaultCategoryID ?? "22"
         self.soundEffectFolders = soundEffectFolders
         self.soundEffects = soundEffects
     }
