@@ -435,11 +435,11 @@ public final class RecordingEngine: Sendable {
         }
 
         let channelConfig = session.profile.youtubeChannel
-        let filenameSlug = session.fileURL.deletingPathExtension().lastPathComponent
+        let recordedFilename = session.fileURL.lastPathComponent
         let queueItem = UploadQueueItem(
             profileID: session.profile.id,
             videoFileBookmark: videoBookmark,
-            sourceFilename: filenameSlug,
+            sourceFilename: recordedFilename,
             durationSeconds: durationSeconds,
             fileSizeBytes: fileSize,
             title: "",

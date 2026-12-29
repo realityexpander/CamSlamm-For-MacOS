@@ -59,7 +59,7 @@ public enum ThumbnailImageProcessor {
         return (w, h)
     }
 
-    /// Enforces that a prompt image is readable and its dimensions do not exceed `1280×720`.
+    /// Enforces that a prompt image is readable and its dimensions do not exceed `1280×1280`.
     @discardableResult
     public static func validatePromptImageDimensions(
         data: Data,
@@ -78,7 +78,80 @@ public enum ThumbnailImageProcessor {
         return dims
     }
 
-    /// Normalizes a prompt image to PNG/JPEG/WebP within `1280×720` for Gemini / OpenAI multimodal upload.
+    /// Proportionally scales an image down so both width and height fit inside `maxWidth × maxHeight` (`1280×1280`),
+    /// preserving aspect ratio and returning encoded image bytes + file extension (`jpg` or `png`).
+    public static func reduceImageToMaxDimensions(
+        rawData: Data,
+        preferredExtension: String? = nil,
+        maxWidth: Int = ThumbnailPromptImageRef.maxPixelWidth,
+        maxHeight: Int = ThumbnailPromptImageRef.maxPixelHeight
+    ) throws -> (data: Data, fileExtension: String, width: Int, height: Int) {
+        guard let ci = CIImage(data: rawData, options: [.applyOrientationProperty: true]) ?? CIImage(data: rawData) else {
+            throw AIServiceError.imageDecodingFailed
+        }
+        let extent = ci.extent
+        guard extent.width > 0, extent.height > 0 else {
+            throw AIServiceError.imageDecodingFailed
+        }
+
+        let scale = min(
+            1.0,
+            min(
+                CGFloat(maxWidth) / extent.width,
+                CGFloat(maxHeight) / extent.height
+            )
+        )
+        let targetW = max(1, min(maxWidth, Int((extent.width * scale).rounded())))
+        let targetH = max(1, min(maxHeight, Int((extent.height * scale).rounded())))
+
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let ciContext = CIContext(options: [.workingColorSpace: colorSpace, .outputColorSpace: colorSpace])
+        let normalizedCI = ci.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+        let srcRect = CGRect(x: 0, y: 0, width: extent.width, height: extent.height)
+        guard let srcCG = ciContext.createCGImage(normalizedCI, from: srcRect) else {
+            throw AIServiceError.imageDecodingFailed
+        }
+
+        guard let bitmapCtx = CGContext(
+            data: nil,
+            width: targetW,
+            height: targetH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw AIServiceError.imageEncodingFailed
+        }
+        bitmapCtx.interpolationQuality = .high
+        bitmapCtx.draw(srcCG, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+        guard let scaledCG = bitmapCtx.makeImage() else {
+            throw AIServiceError.imageEncodingFailed
+        }
+
+        let lowerExt = preferredExtension?.lowercased() ?? ""
+        let isInputJPEG = rawData.starts(with: [0xFF, 0xD8])
+        let encodeAsJPEG = (lowerExt == "jpg" || lowerExt == "jpeg") || (lowerExt.isEmpty && isInputJPEG)
+
+        if encodeAsJPEG, let jpeg = encodeJPEG(cgImage: scaledCG, quality: 0.90) {
+            return (jpeg, "jpg", targetW, targetH)
+        }
+        guard let png = encodePNG(cgImage: scaledCG) else {
+            throw AIServiceError.imageEncodingFailed
+        }
+        return (png, "png", targetW, targetH)
+    }
+
+    /// Builds `<originalBaseName>_reduced.<outputExtension>` for saving a reduced prompt image beside the video file.
+    public static func reducedOutputFilename(originalURL: URL, outputExtension: String) -> String {
+        let base = originalURL.deletingPathExtension().lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBase = base.isEmpty ? "image" : base
+        let cleanExt = outputExtension.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        return "\(cleanBase)_reduced.\(cleanExt.isEmpty ? "png" : cleanExt)"
+    }
+
+    /// Normalizes a prompt image to PNG/JPEG/WebP within `1280×1280` for Gemini / OpenAI multimodal upload.
     public static func normalizePromptImageForAPI(
         _ rawData: Data
     ) throws -> (data: Data, mimeType: String, fileExtension: String) {
@@ -90,37 +163,9 @@ public enum ThumbnailImageProcessor {
             return (rawData, detected.mimeType, detected.ext)
         }
 
-        guard let ci = CIImage(data: rawData) else {
-            throw AIServiceError.imageDecodingFailed
-        }
-        let extent = ci.extent
-        guard extent.width > 0, extent.height > 0 else {
-            throw AIServiceError.imageDecodingFailed
-        }
-        let scale = min(
-            1.0,
-            min(
-                CGFloat(ThumbnailPromptImageRef.maxPixelWidth) / extent.width,
-                CGFloat(ThumbnailPromptImageRef.maxPixelHeight) / extent.height
-            )
-        )
-        let scaled = scale < 1.0
-            ? ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-            : ci
-        let outRect = CGRect(
-            x: 0,
-            y: 0,
-            width: max(1, Int(scaled.extent.width.rounded())),
-            height: max(1, Int(scaled.extent.height.rounded()))
-        )
-        let shifted = scaled.transformed(by: CGAffineTransform(translationX: -scaled.extent.minX, y: -scaled.extent.minY))
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        let context = CIContext(options: [.workingColorSpace: colorSpace, .outputColorSpace: colorSpace])
-        guard let cg = context.createCGImage(shifted, from: outRect),
-              let png = encodePNG(cgImage: cg) else {
-            throw AIServiceError.imageEncodingFailed
-        }
-        return (png, "image/png", "png")
+        let reduced = try reduceImageToMaxDimensions(rawData: rawData, preferredExtension: detected?.ext)
+        let mime = reduced.fileExtension == "jpg" ? "image/jpeg" : "image/png"
+        return (reduced.data, mime, reduced.fileExtension)
     }
 
     private static func detectSupportedWebImageFormat(for data: Data) -> (mimeType: String, ext: String)? {

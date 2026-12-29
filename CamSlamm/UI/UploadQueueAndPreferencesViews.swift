@@ -12,6 +12,12 @@ public struct UploadQueueWindowView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var selectedItemID: UUID?
     @State private var actionError: String?
+    @State private var sidebarWidth: CGFloat = 300
+    @State private var itemPendingRemoveOnly: UploadQueueItem?
+    @State private var itemPendingRemoveAndDelete: UploadQueueItem?
+
+    private static let minSidebarWidth: CGFloat = 250
+    private static let maxSidebarWidth: CGFloat = 460
 
     public init(appState: AppState) {
         self.appState = appState
@@ -26,9 +32,9 @@ public struct UploadQueueWindowView: View {
     }
 
     public var body: some View {
-        HSplitView {
-            // Left: Recordings Queue List
-            TimelineView(.periodic(from: .now, by: 1)) { timeline in
+        HStack(spacing: 0) {
+            // Left: Recordings Queue List + "+" Add Video footer
+            VStack(spacing: 0) {
                 List(selection: $selectedItemID) {
                     ForEach(appState.uploadQueueManager.items) { item in
                         let hasCustomTitle = !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -45,16 +51,11 @@ public struct UploadQueueWindowView: View {
                                 Spacer()
                                 statusBadge(for: item.status)
                             }
-                            Text(
-                                UploadQueueManager.recordedAgoDescription(
-                                    fileSizeBytes: item.fileSizeBytes,
-                                    createdAt: item.createdAt,
-                                    now: timeline.date
-                                )
+
+                            RecordedAgoCaptionView(
+                                fileSizeBytes: item.fileSizeBytes,
+                                createdAt: item.createdAt
                             )
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
 
                             if item.status == .uploading {
                                 let progress = appState.uploadQueueManager.progressByItemID[item.id] ?? 0
@@ -77,11 +78,49 @@ public struct UploadQueueWindowView: View {
                             }
                         }
                         .padding(.vertical, 4)
+                        .contentShape(Rectangle())
                         .tag(item.id)
+                        .contextMenu {
+                            Button("Remove from Queue...") {
+                                itemPendingRemoveOnly = item
+                            }
+                            Button("Remove from Queue and Delete Video File...", role: .destructive) {
+                                itemPendingRemoveAndDelete = item
+                            }
+                        }
                     }
                 }
+
+                Divider()
+
+                HStack {
+                    Button {
+                        addVideoFilesToQueue()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "plus")
+                                .font(.callout.weight(.semibold))
+                            Text("Add Video File to Queue...")
+                                .font(.caption.weight(.medium))
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Add Video File to Queue...")
+
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color(nsColor: .windowBackgroundColor))
             }
-            .frame(minWidth: 260, maxWidth: 340)
+            .frame(width: sidebarWidth)
+
+            // Steady left-right resize divider (cursor never flashes or resets while hovering/dragging)
+            QueueSplitDividerView(
+                sidebarWidth: $sidebarWidth,
+                minWidth: Self.minSidebarWidth,
+                maxWidth: Self.maxSidebarWidth
+            )
 
             // Right: Metadata, Transcription, AI Thumbnail & Upload Actions
             if let item = selectedItem {
@@ -90,11 +129,12 @@ public struct UploadQueueWindowView: View {
                     item: item,
                     actionError: $actionError
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView(
                     "No Recordings in Queue",
                     systemImage: "tray",
-                    description: Text("Stop a recording to add a draft here for review and YouTube upload.")
+                    description: Text("Stop a recording or click \"+\" below the queue to add a video file for YouTube upload.")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -111,6 +151,97 @@ public struct UploadQueueWindowView: View {
         }
         .onChange(of: appState.pendingOpenPreferencesRequest) { _, _ in
             openWindow(id: CamSlammWindowID.preferences)
+        }
+        .alert(
+            "Remove from Queue?",
+            isPresented: Binding(
+                get: { itemPendingRemoveOnly != nil },
+                set: { if !$0 { itemPendingRemoveOnly = nil } }
+            ),
+            presenting: itemPendingRemoveOnly
+        ) { target in
+            Button("Remove", role: .destructive) {
+                let targetID = target.id
+                itemPendingRemoveOnly = nil
+                Task {
+                    do {
+                        try await appState.uploadQueueManager.removeItem(id: targetID)
+                        if selectedItemID == targetID {
+                            selectedItemID = appState.uploadQueueManager.items.first?.id
+                        }
+                    } catch {
+                        actionError = error.localizedDescription
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                itemPendingRemoveOnly = nil
+            }
+        } message: { target in
+            Text("Remove \"\(target.sidebarDisplayTitle)\" from the Upload Queue? The video file on disk will not be deleted.")
+        }
+        .alert(
+            "Remove from Queue and Delete Video File?",
+            isPresented: Binding(
+                get: { itemPendingRemoveAndDelete != nil },
+                set: { if !$0 { itemPendingRemoveAndDelete = nil } }
+            ),
+            presenting: itemPendingRemoveAndDelete
+        ) { target in
+            Button("Delete Video File", role: .destructive) {
+                let targetID = target.id
+                let folderBookmark = appState.profiles.first(where: { $0.id == target.profileID })?.outputFolderBookmark
+                    ?? appState.activeProfile.outputFolderBookmark
+                itemPendingRemoveAndDelete = nil
+                Task {
+                    do {
+                        try await appState.uploadQueueManager.removeItemAndDeleteVideoFile(
+                            id: targetID,
+                            outputFolderBookmark: folderBookmark
+                        )
+                        if selectedItemID == targetID {
+                            selectedItemID = appState.uploadQueueManager.items.first?.id
+                        }
+                    } catch {
+                        actionError = error.localizedDescription
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                itemPendingRemoveAndDelete = nil
+            }
+        } message: { target in
+            Text("Remove \"\(target.sidebarDisplayTitle)\" from the Upload Queue and move its video file on disk to the Trash?")
+        }
+    }
+
+    private func addVideoFilesToQueue() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie, .video, .mpeg4Movie, .quickTimeMovie]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Add Video to Queue"
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+
+        let urls = panel.urls
+        let profile = appState.activeProfile
+        Task {
+            var lastAddedID: UUID?
+            for url in urls {
+                do {
+                    let imported = try await appState.uploadQueueManager.importVideoFile(
+                        url: url,
+                        profile: profile
+                    )
+                    lastAddedID = imported.id
+                } catch {
+                    actionError = error.localizedDescription
+                }
+            }
+            if let lastAddedID {
+                selectedItemID = lastAddedID
+            }
         }
     }
 
@@ -134,10 +265,164 @@ public struct UploadQueueWindowView: View {
     }
 }
 
+/// Leaf view that isolates the 1-second timer tick so parent split views and cursor tracking areas are never invalidated.
+private struct RecordedAgoCaptionView: View {
+    let fileSizeBytes: Int64
+    let createdAt: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { timeline in
+            Text(
+                UploadQueueManager.recordedAgoDescription(
+                    fileSizeBytes: fileSizeBytes,
+                    createdAt: createdAt,
+                    now: timeline.date
+                )
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+    }
+}
+
+/// AppKit-backed vertical split divider that maintains a steady `NSCursor.resizeLeftRight` cursor while hovering and dragging.
+private struct QueueSplitDividerView: NSViewRepresentable {
+    @Binding var sidebarWidth: CGFloat
+    let minWidth: CGFloat
+    let maxWidth: CGFloat
+
+    func makeNSView(context: Context) -> SteadyResizeDividerNSView {
+        let view = SteadyResizeDividerNSView()
+        configureCallbacks(for: view)
+        return view
+    }
+
+    func updateNSView(_ nsView: SteadyResizeDividerNSView, context: Context) {
+        configureCallbacks(for: nsView)
+    }
+
+    private func configureCallbacks(for view: SteadyResizeDividerNSView) {
+        view.currentWidthProvider = { sidebarWidth }
+        view.onWidthUpdated = { proposed in
+            let clamped = min(max(proposed, minWidth), maxWidth)
+            if abs(sidebarWidth - clamped) > 0.25 {
+                sidebarWidth = clamped
+            }
+        }
+    }
+}
+
+@MainActor
+private final class SteadyResizeDividerNSView: NSView {
+    var currentWidthProvider: (() -> CGFloat)?
+    var onWidthUpdated: ((CGFloat) -> Void)?
+
+    private var trackingAreaRef: NSTrackingArea?
+    private var isPointerInside: Bool = false
+    private var isDraggingDivider: Bool = false
+    private var dragStartScreenX: CGFloat = 0
+    private var dragStartWidth: CGFloat = 300
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: 7, height: NSView.noIntrinsicMetric)
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        NSColor.separatorColor.setFill()
+        let lineX = (bounds.width - 1.0) * 0.5
+        NSRect(x: lineX, y: 0, width: 1.0, height: bounds.height).fill()
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .resizeLeftRight)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        NSCursor.resizeLeftRight.set()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isPointerInside = true
+        NSCursor.resizeLeftRight.set()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        if isPointerInside || isDraggingDivider {
+            NSCursor.resizeLeftRight.set()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isPointerInside = false
+        if !isDraggingDivider {
+            NSCursor.arrow.set()
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isDraggingDivider = true
+        dragStartScreenX = NSEvent.mouseLocation.x
+        dragStartWidth = currentWidthProvider?() ?? 300
+        NSCursor.resizeLeftRight.push()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isDraggingDivider else { return }
+        NSCursor.resizeLeftRight.set()
+        let deltaX = NSEvent.mouseLocation.x - dragStartScreenX
+        onWidthUpdated?(dragStartWidth + deltaX)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isDraggingDivider else { return }
+        isDraggingDivider = false
+        NSCursor.pop()
+        if isPointerInside {
+            NSCursor.resizeLeftRight.set()
+        }
+    }
+}
+
+
 private struct MovieFramePickerTarget: Identifiable {
     let id = UUID()
     let url: URL
     let didStartSecurityScope: Bool
+}
+
+private enum PromptImageImportCandidate {
+    case valid(ThumbnailPromptImageRef)
+    case oversized(url: URL, bookmark: Data?, width: Int, height: Int)
+}
+
+private struct PendingOversizedPromptImport: Identifiable {
+    let id = UUID()
+    let candidates: [PromptImageImportCandidate]
+    let oversizedFilenames: [String]
+    let ignoredOverflowCount: Int
+    let relinkIndex: Int?
 }
 
 private struct UploadQueueItemInspector: View {
@@ -163,6 +448,14 @@ private struct UploadQueueItemInspector: View {
     @State private var thumbnailSavedBanner: String?
     @State private var isSyncingFields: Bool = false
     @State private var moviePickerTarget: MovieFramePickerTarget?
+
+    @State private var pendingOversizedImport: PendingOversizedPromptImport?
+    @State private var isReducingPromptImages: Bool = false
+    @State private var reductionCompletedCount: Int = 0
+    @State private var reductionTotalCount: Int = 0
+    @State private var reductionCurrentFilename: String = ""
+    @State private var reductionTask: Task<Void, Never>?
+    @State private var tenImageLimitWarningMessage: String?
 
     @State private var showSavePresetSheet: Bool = false
     @State private var newPresetName: String = ""
@@ -225,6 +518,11 @@ private struct UploadQueueItemInspector: View {
                                     .resizable()
                                     .aspectRatio(16 / 9, contentMode: .fill)
                                     .help(thumbnailHoverPath)
+                                    .contextMenu {
+                                        Button("Reveal in Finder...") {
+                                            revealMainThumbnailInFinder()
+                                        }
+                                    }
                             } else {
                                 ZStack {
                                     Color.secondary.opacity(0.14)
@@ -521,6 +819,42 @@ private struct UploadQueueItemInspector: View {
                 }
             )
         }
+        .sheet(item: $pendingOversizedImport) { batch in
+            OversizedPromptImagesSheet(
+                oversizedFilenames: batch.oversizedFilenames,
+                onReduce: {
+                    pendingOversizedImport = nil
+                    startReducingPromptImages(batch)
+                },
+                onIgnore: {
+                    pendingOversizedImport = nil
+                    ignoreOversizedAndCommitValid(batch)
+                }
+            )
+        }
+        .sheet(isPresented: $isReducingPromptImages) {
+            ReducePromptImagesProgressSheet(
+                completedCount: reductionCompletedCount,
+                totalCount: reductionTotalCount,
+                currentFilename: reductionCurrentFilename,
+                onCancel: {
+                    cancelPromptImageReduction()
+                }
+            )
+        }
+        .alert(
+            "Maximum 10 Prompt Images",
+            isPresented: Binding(
+                get: { tenImageLimitWarningMessage != nil },
+                set: { if !$0 { tenImageLimitWarningMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {
+                tenImageLimitWarningMessage = nil
+            }
+        } message: {
+            Text(tenImageLimitWarningMessage ?? "")
+        }
     }
 
     // MARK: - Video Content Description Section (Live YouTube Validation + Per-Profile Presets)
@@ -720,7 +1054,7 @@ private struct UploadQueueItemInspector: View {
                     .font(.caption.bold())
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("Max image size: 1280×720")
+                Text("Max image size: 1280×1280")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -769,7 +1103,7 @@ private struct UploadQueueItemInspector: View {
                             .contentShape(RoundedRectangle(cornerRadius: 7))
                         }
                         .buttonStyle(.plain)
-                        .help("Add a prompt reference image (up to 10 images, max 1280×720)")
+                        .help("Add prompt reference images (select multiple files, up to 10 images, max 1280×1280)")
                     }
                 }
                 .padding(.vertical, 2)
@@ -846,6 +1180,11 @@ private struct UploadQueueItemInspector: View {
                                 }
                                 .buttonStyle(.plain)
                                 .help("Click to use variation #\(idx + 1) and save <title>_thumb.jpg (1280×720) into the recording folder")
+                                .contextMenu {
+                                    Button("Reveal in Finder...") {
+                                        revealGeneratedVariationInFinder(entry.filename)
+                                    }
+                                }
                             }
                         }
                         .padding(.vertical, 2)
@@ -919,26 +1258,170 @@ private struct UploadQueueItemInspector: View {
         panel.allowedContentTypes = [.image]
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = remainingSlots > 1
-        panel.prompt = "Add Prompt Image"
-        guard panel.runModal() == .OK else { return }
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Add Prompt Images"
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
 
-        var addedAny = false
-        for url in panel.urls.prefix(remainingSlots) {
-            do {
-                let ref = try AppState.makeValidatedPromptImageRef(from: url)
-                promptImages.append(ref)
-                addedAny = true
-            } catch {
-                actionError = error.localizedDescription
-                break
+        evaluateSelectedPromptImageURLs(
+            panel.urls,
+            maxToAccept: remainingSlots,
+            relinkIndex: nil
+        )
+    }
+
+    private func evaluateSelectedPromptImageURLs(
+        _ selectedURLs: [URL],
+        maxToAccept: Int,
+        relinkIndex: Int?
+    ) {
+        let acceptedURLs = Array(selectedURLs.prefix(maxToAccept))
+        let ignoredOverflowCount = max(0, selectedURLs.count - acceptedURLs.count)
+
+        var candidates: [PromptImageImportCandidate] = []
+        var oversizedFilenames: [String] = []
+        var unreadableNames: [String] = []
+
+        for url in acceptedURLs {
+            let started = url.startAccessingSecurityScopedResource()
+            defer {
+                if started { url.stopAccessingSecurityScopedResource() }
+            }
+            guard let rawData = try? Data(contentsOf: url),
+                  !rawData.isEmpty,
+                  let dims = ThumbnailImageProcessor.pixelDimensions(of: rawData) else {
+                unreadableNames.append(url.lastPathComponent)
+                continue
+            }
+            let bookmark = try? BookmarkHelper.createBookmark(for: url)
+            if dims.width > ThumbnailPromptImageRef.maxPixelWidth || dims.height > ThumbnailPromptImageRef.maxPixelHeight {
+                candidates.append(.oversized(url: url, bookmark: bookmark, width: dims.width, height: dims.height))
+                oversizedFilenames.append("\(url.lastPathComponent) (\(dims.width)×\(dims.height))")
+            } else {
+                candidates.append(.valid(ThumbnailPromptImageRef(filePath: url.path, bookmark: bookmark)))
             }
         }
-        if addedAny {
-            actionError = nil
-            promptImagesRevision &+= 1
-            persistEditsQuietly()
+
+        if !unreadableNames.isEmpty {
+            actionError = "Could not read image file(s): \(unreadableNames.joined(separator: ", "))"
         }
+
+        if !oversizedFilenames.isEmpty {
+            pendingOversizedImport = PendingOversizedPromptImport(
+                candidates: candidates,
+                oversizedFilenames: oversizedFilenames,
+                ignoredOverflowCount: ignoredOverflowCount,
+                relinkIndex: relinkIndex
+            )
+            return
+        }
+
+        // All accepted images already fit within 1280x1280
+        commitImportedPromptRefs(
+            candidates.compactMap { candidate in
+                if case .valid(let ref) = candidate { return ref }
+                return nil
+            },
+            relinkIndex: relinkIndex
+        )
+        presentTenLimitWarningIfNeeded(ignoredCount: ignoredOverflowCount)
+    }
+
+    private func commitImportedPromptRefs(_ refs: [ThumbnailPromptImageRef], relinkIndex: Int?) {
+        guard !refs.isEmpty else { return }
+        if let slot = relinkIndex, promptImages.indices.contains(slot), let first = refs.first {
+            var updated = first
+            updated.id = promptImages[slot].id
+            promptImages[slot] = updated
+        } else {
+            let space = max(0, ThumbnailPromptImageRef.maxAllowedCount - promptImages.count)
+            promptImages.append(contentsOf: refs.prefix(space))
+        }
+        actionError = nil
+        promptImagesRevision &+= 1
+        persistEditsQuietly()
+    }
+
+    private func ignoreOversizedAndCommitValid(_ batch: PendingOversizedPromptImport) {
+        let validRefs = batch.candidates.compactMap { candidate -> ThumbnailPromptImageRef? in
+            if case .valid(let ref) = candidate { return ref }
+            return nil
+        }
+        commitImportedPromptRefs(validRefs, relinkIndex: batch.relinkIndex)
+        presentTenLimitWarningIfNeeded(ignoredCount: batch.ignoredOverflowCount)
+    }
+
+    private func startReducingPromptImages(_ batch: PendingOversizedPromptImport) {
+        let oversizedTotal = batch.candidates.reduce(into: 0) { count, candidate in
+            if case .oversized = candidate { count += 1 }
+        }
+        guard oversizedTotal > 0 else {
+            ignoreOversizedAndCommitValid(batch)
+            return
+        }
+
+        reductionTask?.cancel()
+        reductionCompletedCount = 0
+        reductionTotalCount = oversizedTotal
+        reductionCurrentFilename = ""
+        isReducingPromptImages = true
+
+        let itemSnapshot = buildEditedItem()
+        let folderBookmark = itemProfile.outputFolderBookmark
+
+        reductionTask = Task { @MainActor in
+            var writtenReducedURLs: [URL] = []
+            var resolvedRefs: [ThumbnailPromptImageRef] = []
+
+            do {
+                for candidate in batch.candidates {
+                    try Task.checkCancellation()
+                    switch candidate {
+                    case .valid(let ref):
+                        resolvedRefs.append(ref)
+                    case .oversized(let url, let bookmark, _, _):
+                        reductionCurrentFilename = url.lastPathComponent
+                        let saved = try await appState.uploadQueueManager.saveReducedPromptImage(
+                            sourceURL: url,
+                            sourceBookmark: bookmark,
+                            forItem: itemSnapshot,
+                            outputFolderBookmark: folderBookmark
+                        )
+                        writtenReducedURLs.append(saved.savedURL)
+                        resolvedRefs.append(saved.ref)
+                        reductionCompletedCount += 1
+                    }
+                }
+                try Task.checkCancellation()
+
+                isReducingPromptImages = false
+                reductionTask = nil
+                commitImportedPromptRefs(resolvedRefs, relinkIndex: batch.relinkIndex)
+                presentTenLimitWarningIfNeeded(ignoredCount: batch.ignoredOverflowCount)
+            } catch is CancellationError {
+                // User cancelled: roll back any _reduced files written in this batch and cancel all imports
+                for url in writtenReducedURLs {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                isReducingPromptImages = false
+                reductionTask = nil
+            } catch {
+                for url in writtenReducedURLs {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                isReducingPromptImages = false
+                reductionTask = nil
+                actionError = "Failed to reduce image: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func cancelPromptImageReduction() {
+        reductionTask?.cancel()
+    }
+
+    private func presentTenLimitWarningIfNeeded(ignoredCount: Int) {
+        guard ignoredCount > 0 else { return }
+        tenImageLimitWarningMessage = "The first \(ThumbnailPromptImageRef.maxAllowedCount) prompt images have been imported, and \(ignoredCount) additional file\(ignoredCount == 1 ? " has" : "s have") been ignored."
     }
 
     private func removePromptImage(at index: Int) {
@@ -962,16 +1445,7 @@ private struct UploadQueueItemInspector: View {
         panel.prompt = "Locate Image"
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
-        do {
-            var updatedRef = try AppState.makeValidatedPromptImageRef(from: url)
-            updatedRef.id = promptImages[index].id
-            promptImages[index] = updatedRef
-            promptImagesRevision &+= 1
-            actionError = nil
-            persistEditsQuietly()
-        } catch {
-            actionError = error.localizedDescription
-        }
+        evaluateSelectedPromptImageURLs([url], maxToAccept: 1, relinkIndex: index)
     }
 
     private func persistEditsQuietly() {
@@ -1275,9 +1749,159 @@ private struct UploadQueueItemInspector: View {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }
     }
+
+    private func revealMainThumbnailInFinder() {
+        if let explicitPath = item.localThumbnailFilePath,
+           !explicitPath.isEmpty,
+           FileManager.default.fileExists(atPath: explicitPath) {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: explicitPath)])
+            return
+        }
+        if let resolved = resolvedThumbnailPath,
+           !resolved.isEmpty,
+           FileManager.default.fileExists(atPath: resolved) {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: resolved)])
+            return
+        }
+        guard let filename = item.localThumbnailFilename else { return }
+        Task {
+            if let dir = try? await appState.store.thumbnailsDirectory() {
+                let url = dir.appendingPathComponent(filename)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+            }
+        }
+    }
+
+    private func revealGeneratedVariationInFinder(_ variationFilename: String) {
+        if item.localThumbnailFilename == variationFilename,
+           let explicitPath = item.localThumbnailFilePath,
+           !explicitPath.isEmpty,
+           FileManager.default.fileExists(atPath: explicitPath) {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: explicitPath)])
+            return
+        }
+        Task {
+            if let dir = try? await appState.store.thumbnailsDirectory() {
+                let url = dir.appendingPathComponent(variationFilename)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+            }
+        }
+    }
 }
 
-// MARK: - 6a. Prompt Image Card & Preset Dialogs
+// MARK: - 6a. Prompt Image Card, Oversize Reduce Dialogs & Preset Dialogs
+
+private struct OversizedPromptImagesSheet: View {
+    let oversizedFilenames: [String]
+    let onReduce: () -> Void
+    let onIgnore: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.title2)
+                    .foregroundStyle(.yellow)
+                Text("Images Exceed 1280×1280 Limit")
+                    .font(.headline)
+            }
+
+            Text("The following image\(oversizedFilenames.count == 1 ? " exceeds" : "s exceed") the maximum 1280×1280 dimensions:")
+                .font(.callout)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(oversizedFilenames, id: \.self) { entry in
+                        HStack(spacing: 6) {
+                            Image(systemName: "photo")
+                                .foregroundStyle(.secondary)
+                                .font(.caption)
+                            Text(entry)
+                                .font(.caption.monospaced())
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+            }
+            .frame(maxHeight: 140)
+            .background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
+
+            Text("Choose \"Reduce\" to proportionally scale \(oversizedFilenames.count == 1 ? "this image" : "these images") to fit inside 1280×1280 and save \"_reduced\" copies in the video's folder, or \"Ignore\" to skip \(oversizedFilenames.count == 1 ? "it" : "them").")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack {
+                Button("Ignore") {
+                    onIgnore()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button("Reduce") {
+                    onReduce()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 440)
+    }
+}
+
+private struct ReducePromptImagesProgressSheet: View {
+    let completedCount: Int
+    let totalCount: Int
+    let currentFilename: String
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Reducing Prompt Images...")
+                .font(.headline)
+
+            ProgressView(
+                value: Double(min(completedCount, max(1, totalCount))),
+                total: Double(max(1, totalCount))
+            )
+            .progressViewStyle(.linear)
+
+            HStack {
+                if !currentFilename.isEmpty {
+                    Text("Processing \(min(completedCount + 1, max(1, totalCount))) of \(max(1, totalCount)): \(currentFilename)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else {
+                    Text("Preparing images...")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) {
+                    onCancel()
+                }
+                .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 400)
+        .interactiveDismissDisabled(true)
+    }
+}
 
 private struct PromptImageCardView: View {
     let number: Int
@@ -1355,6 +1979,20 @@ private struct PromptImageCardView: View {
             onHoverChanged(hovering)
         }
         .help(isMissing ? imageRef.oldFilename : imageRef.filePath)
+        .contextMenu {
+            Button("Reveal in Finder...") {
+                if let url = imageRef.resolvedFileURL() {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+            }
+            .disabled(isMissing)
+
+            Divider()
+
+            Button("Remove Image", role: .destructive) {
+                onRemove()
+            }
+        }
     }
 }
 
@@ -1370,7 +2008,7 @@ private struct SaveThumbnailPresetSheet: View {
             Text("Save Thumbnail Preset")
                 .font(.headline)
 
-            Text("Saves the current Thumbnail Description and \(imageCount) prompt image file path\(imageCount == 1 ? "" : "s") (max 1280×720). Preset names must be unique.")
+            Text("Saves the current Thumbnail Description and \(imageCount) prompt image file path\(imageCount == 1 ? "" : "s") (max 1280×1280). Preset names must be unique.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -2487,6 +3125,13 @@ public struct PreferencesWindowView: View {
                         }
                     }
                     .controlSize(.small)
+
+                    Link(destination: AIImageProvider.gemini.getAPIKeyURL) {
+                        Label("Get Key", systemImage: "arrow.up.right.square")
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    .help(AIImageProvider.gemini.getAPIKeyURL.absoluteString)
                 }
 
                 HStack(spacing: 8) {
@@ -2502,6 +3147,13 @@ public struct PreferencesWindowView: View {
                         }
                     }
                     .controlSize(.small)
+
+                    Link(destination: AIImageProvider.openAI.getAPIKeyURL) {
+                        Label("Get Key", systemImage: "arrow.up.right.square")
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    .help(AIImageProvider.openAI.getAPIKeyURL.absoluteString)
                 }
 
                 HStack {

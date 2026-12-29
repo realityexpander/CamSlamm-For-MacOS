@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Observation
 
@@ -80,6 +81,91 @@ public final class UploadQueueManager {
         items.removeAll { $0.id == id }
         progressByItemID.removeValue(forKey: id)
         try await persist()
+    }
+
+    /// Removes an item from the queue AND deletes (moves to Trash or removes) its video file on disk.
+    public func removeItemAndDeleteVideoFile(
+        id: UUID,
+        outputFolderBookmark: Data? = nil,
+        useTrash: Bool = true
+    ) async throws {
+        guard let existing = items.first(where: { $0.id == id }) else {
+            throw UploadQueueError.itemNotFound(id)
+        }
+        cancelUpload(id: id)
+
+        let resolvedFolder = outputFolderBookmark.flatMap { try? Self.resolveVideoURL(from: $0) }
+        defer {
+            if resolvedFolder?.didStartAccessing == true {
+                resolvedFolder?.url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        if let resolvedVideo = try? Self.resolveVideoURL(from: existing.videoFileBookmark) {
+            defer {
+                if resolvedVideo.didStartAccessing {
+                    resolvedVideo.url.stopAccessingSecurityScopedResource()
+                }
+            }
+            if FileManager.default.fileExists(atPath: resolvedVideo.url.path) {
+                if useTrash {
+                    do {
+                        try FileManager.default.trashItem(at: resolvedVideo.url, resultingItemURL: nil)
+                    } catch {
+                        try FileManager.default.removeItem(at: resolvedVideo.url)
+                    }
+                } else {
+                    try FileManager.default.removeItem(at: resolvedVideo.url)
+                }
+            }
+        }
+
+        items.removeAll { $0.id == id }
+        progressByItemID.removeValue(forKey: id)
+        try await persist()
+    }
+
+    /// Imports an existing video file from disk into the Upload Queue using the profile's defaults.
+    @discardableResult
+    public func importVideoFile(url: URL, profile: Profile) async throws -> UploadQueueItem {
+        let started = url.startAccessingSecurityScopedResource()
+        defer {
+            if started {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let bookmark = (try? BookmarkHelper.createBookmark(for: url)) ?? Data(url.absoluteString.utf8)
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let fileSize = (attrs?[.size] as? Int64) ?? 0
+        let createdDate = (attrs?[.creationDate] as? Date) ?? Date()
+
+        let asset = AVURLAsset(url: url)
+        let cmDuration = try? await asset.load(.duration)
+        let durationSeconds: TimeInterval
+        if let seconds = cmDuration?.seconds, seconds.isFinite, seconds > 0 {
+            durationSeconds = seconds
+        } else {
+            durationSeconds = 0
+        }
+
+        let item = UploadQueueItem(
+            profileID: profile.id,
+            createdAt: createdDate,
+            videoFileBookmark: bookmark,
+            sourceFilename: url.lastPathComponent,
+            durationSeconds: durationSeconds,
+            fileSizeBytes: fileSize,
+            title: "",
+            description: profile.effectiveDefaultVideoDescription,
+            tags: profile.youtubeChannel?.defaultTags ?? [],
+            privacyStatus: profile.effectiveDefaultPrivacyStatus,
+            categoryID: profile.effectiveDefaultCategoryID,
+            selectedVideoDescriptionPresetID: profile.defaultVideoDescriptionPresetID,
+            status: .draft
+        )
+        try await enqueue(item)
+        return item
     }
 
     /// Starts a tracked, cancellable upload task for a queue item.
@@ -548,6 +634,92 @@ public final class UploadQueueManager {
         return item
     }
 
+    /// Proportionally reduces an oversized prompt image to fit inside `1280×1280` and saves it in the same folder
+    /// as the queue item's video file with `"_reduced"` postfixed to the base filename (`<name>_reduced.<ext>`).
+    public func saveReducedPromptImage(
+        sourceURL: URL,
+        sourceBookmark: Data? = nil,
+        forItem item: UploadQueueItem,
+        outputFolderBookmark: Data? = nil
+    ) async throws -> (ref: ThumbnailPromptImageRef, savedURL: URL) {
+        try Task.checkCancellation()
+
+        let rawData: Data = try {
+            if let sourceBookmark,
+               let resolved = try? Self.resolveVideoURL(from: sourceBookmark) {
+                defer {
+                    if resolved.didStartAccessing {
+                        resolved.url.stopAccessingSecurityScopedResource()
+                    }
+                }
+                if let bytes = try? Data(contentsOf: resolved.url), !bytes.isEmpty {
+                    return bytes
+                }
+            }
+            let started = sourceURL.startAccessingSecurityScopedResource()
+            defer {
+                if started { sourceURL.stopAccessingSecurityScopedResource() }
+            }
+            return try Data(contentsOf: sourceURL)
+        }()
+
+        try Task.checkCancellation()
+        let preferredExt = sourceURL.pathExtension
+        let reduced = try await Task.detached(priority: .userInitiated) {
+            try ThumbnailImageProcessor.reduceImageToMaxDimensions(
+                rawData: rawData,
+                preferredExtension: preferredExt
+            )
+        }.value
+        try Task.checkCancellation()
+
+        let outputFilename = ThumbnailImageProcessor.reducedOutputFilename(
+            originalURL: sourceURL,
+            outputExtension: reduced.fileExtension
+        )
+
+        let resolvedFolder = outputFolderBookmark.flatMap { try? Self.resolveVideoURL(from: $0) }
+        defer {
+            if resolvedFolder?.didStartAccessing == true {
+                resolvedFolder?.url.stopAccessingSecurityScopedResource()
+            }
+        }
+        let resolvedVideo = try? Self.resolveVideoURL(from: item.videoFileBookmark)
+        defer {
+            if resolvedVideo?.didStartAccessing == true {
+                resolvedVideo?.url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        var writtenURL: URL?
+        if let videoParent = resolvedVideo?.url.deletingLastPathComponent() {
+            let candidate = videoParent.appendingPathComponent(outputFilename, isDirectory: false)
+            if (try? reduced.data.write(to: candidate, options: .atomic)) != nil {
+                writtenURL = candidate
+            }
+        }
+        if writtenURL == nil, let folderURL = resolvedFolder?.url {
+            let candidate = folderURL.appendingPathComponent(outputFilename, isDirectory: false)
+            if (try? reduced.data.write(to: candidate, options: .atomic)) != nil {
+                writtenURL = candidate
+            }
+        }
+
+        let finalURL: URL
+        if let writtenURL {
+            finalURL = writtenURL
+        } else {
+            let thumbDir = try await store.thumbnailsDirectory()
+            let fallback = thumbDir.appendingPathComponent(outputFilename, isDirectory: false)
+            try reduced.data.write(to: fallback, options: .atomic)
+            finalURL = fallback
+        }
+
+        let savedBookmark = try? BookmarkHelper.createBookmark(for: finalURL)
+        let ref = ThumbnailPromptImageRef(filePath: finalURL.path, bookmark: savedBookmark)
+        return (ref, finalURL)
+    }
+
     /// Builds a rich topic summary from available drafted metadata and transcription for AI thumbnail generation.
     public static func buildThumbnailTopicContext(
         for item: UploadQueueItem,
@@ -602,7 +774,9 @@ public final class UploadQueueManager {
         }
         if let fallback = fallbackSlug?.trimmingCharacters(in: .whitespacesAndNewlines),
            !fallback.isEmpty {
-            return fallback
+            let stripped = (fallback as NSString).deletingPathExtension
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return stripped.isEmpty ? fallback : stripped
         }
         return "Untitled Video"
     }

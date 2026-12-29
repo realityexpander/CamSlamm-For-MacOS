@@ -478,6 +478,15 @@ public enum AIImageProvider: String, Codable, CaseIterable, Identifiable, Sendab
         case .openAI: return "OpenAI (ChatGPT)"
         }
     }
+
+    public var getAPIKeyURL: URL {
+        switch self {
+        case .gemini:
+            return URL(string: "https://aistudio.google.com/api-keys")!
+        case .openAI:
+            return URL(string: "https://platform.openai.com/home")!
+        }
+    }
 }
 
 public enum AIProviderResolver {
@@ -555,7 +564,7 @@ public enum UploadItemStatus: String, Codable, Sendable {
 public struct ThumbnailPromptImageRef: Identifiable, Codable, Equatable, Sendable {
     public static let maxAllowedCount: Int = 10
     public static let maxPixelWidth: Int = 1280
-    public static let maxPixelHeight: Int = 720
+    public static let maxPixelHeight: Int = 1280
 
     public var id: UUID
     public var filePath: String
@@ -570,6 +579,30 @@ public struct ThumbnailPromptImageRef: Identifiable, Codable, Equatable, Sendabl
     public var oldFilename: String {
         let name = (filePath as NSString).lastPathComponent
         return name.isEmpty ? filePath : name
+    }
+
+    public func resolvedFileURL() -> URL? {
+        if let bookmark {
+            var isStale = false
+            if let url = try? URL(
+                resolvingBookmarkData: bookmark,
+                options: [.withSecurityScope, .withoutUI],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            ) {
+                let started = url.startAccessingSecurityScopedResource()
+                defer {
+                    if started { url.stopAccessingSecurityScopedResource() }
+                }
+                if !url.path.contains("/.Trash/") && FileManager.default.fileExists(atPath: url.path) {
+                    return url
+                }
+            }
+        }
+        if !filePath.isEmpty && !filePath.contains("/.Trash/") && FileManager.default.fileExists(atPath: filePath) {
+            return URL(fileURLWithPath: filePath)
+        }
+        return nil
     }
 
     /// Resolves and reads raw image bytes from disk (honoring App Sandbox security-scoped bookmarks
@@ -604,24 +637,7 @@ public struct ThumbnailPromptImageRef: Identifiable, Codable, Equatable, Sendabl
     }
 
     public var existsOnDisk: Bool {
-        if let bookmark {
-            var isStale = false
-            if let url = try? URL(
-                resolvingBookmarkData: bookmark,
-                options: [.withSecurityScope, .withoutUI],
-                relativeTo: nil,
-                bookmarkDataIsStale: &isStale
-            ) {
-                let started = url.startAccessingSecurityScopedResource()
-                defer {
-                    if started { url.stopAccessingSecurityScopedResource() }
-                }
-                if !url.path.contains("/.Trash/") && FileManager.default.fileExists(atPath: url.path) {
-                    return true
-                }
-            }
-        }
-        return !filePath.isEmpty && !filePath.contains("/.Trash/") && FileManager.default.fileExists(atPath: filePath)
+        resolvedFileURL() != nil
     }
 }
 
@@ -663,7 +679,7 @@ public enum ThumbnailPresetError: Error, LocalizedError, Equatable, Sendable {
         case .tooManyImages(let maxCount):
             return "You can add at most \(maxCount) prompt images."
         case .imageExceedsMaxDimensions(let filename, let width, let height):
-            return "\"\(filename)\" is \(width)×\(height). Prompt image sizes must not be more than 1280×720."
+            return "\"\(filename)\" is \(width)×\(height). Prompt image sizes must not be more than 1280×1280."
         case .invalidImageFile(let filename):
             return "Could not read image dimensions for \"\(filename)\"."
         }
@@ -839,7 +855,7 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
     public var lastError: String?
     public var nextRetryAfter: Date?
 
-    /// Non-empty label for queue list display when `title` is intentionally left blank.
+    /// Non-empty label for queue list display when `title` is empty: uses the video filename (never "Untitled Recording").
     public var sidebarDisplayTitle: String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
@@ -848,7 +864,41 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         if let slug = sourceFilename?.trimmingCharacters(in: .whitespacesAndNewlines), !slug.isEmpty {
             return slug
         }
-        return "Untitled Recording"
+        if let resolvedFilename = Self.filenameFromBookmark(videoFileBookmark), !resolvedFilename.isEmpty {
+            return resolvedFilename
+        }
+        return "Video.mov"
+    }
+
+    public static func filenameFromBookmark(_ bookmark: Data) -> String? {
+        var isStale = false
+        if let url = try? URL(
+            resolvingBookmarkData: bookmark,
+            options: [.withSecurityScope, .withoutUI],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) {
+            let name = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { return name }
+        }
+        if let url = try? URL(
+            resolvingBookmarkData: bookmark,
+            options: [.withoutUI],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) {
+            let name = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { return name }
+        }
+        if let pathString = String(data: bookmark, encoding: .utf8) {
+            if let url = URL(string: pathString), url.isFileURL {
+                let name = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty { return name }
+            }
+            let rawLast = (pathString as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rawLast.isEmpty { return rawLast }
+        }
+        return nil
     }
 
     public init(

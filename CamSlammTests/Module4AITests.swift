@@ -514,15 +514,15 @@ final class Module4AITests: XCTestCase {
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        // 1. Prompt image dimension validation: <= 1280x720 succeeds; > 1280 or > 720 throws
-        let valid1280x720 = try Self.makeSyntheticPNG(width: 1280, height: 720)
+        // 1. Prompt image dimension validation: <= 1280x1280 succeeds; > 1280 width or > 1280 height throws
+        let valid1280x1280 = try Self.makeSyntheticPNG(width: 1280, height: 1280)
         let valid640x360 = try Self.makeSyntheticPNG(width: 640, height: 360)
         let tooWide1281x720 = try Self.makeSyntheticPNG(width: 1281, height: 720)
-        let tooTall1280x721 = try Self.makeSyntheticPNG(width: 1280, height: 721)
+        let tooTall1280x1281 = try Self.makeSyntheticPNG(width: 1280, height: 1281)
 
-        let dimsMax = try ThumbnailImageProcessor.validatePromptImageDimensions(data: valid1280x720, filename: "exact.png")
+        let dimsMax = try ThumbnailImageProcessor.validatePromptImageDimensions(data: valid1280x1280, filename: "exact.png")
         XCTAssertEqual(dimsMax.width, 1280)
-        XCTAssertEqual(dimsMax.height, 720)
+        XCTAssertEqual(dimsMax.height, 1280)
 
         XCTAssertThrowsError(
             try ThumbnailImageProcessor.validatePromptImageDimensions(data: tooWide1281x720, filename: "wide.png")
@@ -533,18 +533,18 @@ final class Module4AITests: XCTestCase {
             )
         }
         XCTAssertThrowsError(
-            try ThumbnailImageProcessor.validatePromptImageDimensions(data: tooTall1280x721, filename: "tall.png")
+            try ThumbnailImageProcessor.validatePromptImageDimensions(data: tooTall1280x1281, filename: "tall.png")
         ) { error in
             XCTAssertEqual(
                 error as? ThumbnailPresetError,
-                .imageExceedsMaxDimensions(filename: "tall.png", width: 1280, height: 721)
+                .imageExceedsMaxDimensions(filename: "tall.png", width: 1280, height: 1281)
             )
         }
 
         let img1URL = tempDir.appendingPathComponent("host_portrait.png")
         let img2URL = tempDir.appendingPathComponent("brand_badge.png")
         let oversizedURL = tempDir.appendingPathComponent("oversized_4k.png")
-        try valid1280x720.write(to: img1URL)
+        try valid1280x1280.write(to: img1URL)
         try valid640x360.write(to: img2URL)
         try tooWide1281x720.write(to: oversizedURL)
 
@@ -886,7 +886,112 @@ final class Module4AITests: XCTestCase {
         let intactP2 = try XCTUnwrap(state.profiles.first(where: { $0.id == profile2ID }))
         XCTAssertEqual(intactP2.videoDescriptionPresets.count, 1)
     }
+
+    // MARK: - Build 25: 1280x1280 Max Size, Proportional _reduced Save, Queue Import/Delete, Filename Fallback & Get Key URLs
+
+    @MainActor
+    func testBuild25Max1280x1280ReduceImageQueueImportDeleteFilenameFallbackAndGetKeyURLs() async throws {
+        // 1. Get Key URLs for Gemini and OpenAI
+        XCTAssertEqual(AIImageProvider.gemini.getAPIKeyURL.absoluteString, "https://aistudio.google.com/api-keys")
+        XCTAssertEqual(AIImageProvider.openAI.getAPIKeyURL.absoluteString, "https://platform.openai.com/home")
+
+        // 2. Max prompt image dimensions are 1280x1280
+        XCTAssertEqual(ThumbnailPromptImageRef.maxPixelWidth, 1280)
+        XCTAssertEqual(ThumbnailPromptImageRef.maxPixelHeight, 1280)
+
+        // 3. Proportional downscaling inside 1280x1280 (landscape 3840x2160 -> 1280x720, portrait 1600x2000 -> 1024x1280)
+        let wide4K = try Self.makeSyntheticPNG(width: 3840, height: 2160)
+        let reducedLandscape = try ThumbnailImageProcessor.reduceImageToMaxDimensions(rawData: wide4K, preferredExtension: "png")
+        XCTAssertEqual(reducedLandscape.width, 1280)
+        XCTAssertEqual(reducedLandscape.height, 720)
+        XCTAssertEqual(reducedLandscape.fileExtension, "png")
+        let landscapeDims = Self.imageDimensions(of: reducedLandscape.data)
+        XCTAssertEqual(landscapeDims?.width, 1280)
+        XCTAssertEqual(landscapeDims?.height, 720)
+
+        let tallPortrait = try Self.makeSyntheticPNG(width: 1600, height: 2000)
+        let reducedPortrait = try ThumbnailImageProcessor.reduceImageToMaxDimensions(rawData: tallPortrait, preferredExtension: "jpg")
+        XCTAssertEqual(reducedPortrait.width, 1024)
+        XCTAssertEqual(reducedPortrait.height, 1280)
+        XCTAssertEqual(reducedPortrait.fileExtension, "jpg")
+
+        XCTAssertEqual(
+            ThumbnailImageProcessor.reducedOutputFilename(originalURL: URL(fileURLWithPath: "/tmp/Banner_Hero.png"), outputExtension: "png"),
+            "Banner_Hero_reduced.png"
+        )
+
+        // 4. Queue "+" importVideoFile, filename fallback (never "Untitled Recording"), _reduced save beside video, and remove vs delete file
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild25Test-\(UUID().uuidString)", isDirectory: true)
+        let videoFolder = tempDir.appendingPathComponent("Videos", isDirectory: true)
+        let assetsFolder = tempDir.appendingPathComponent("Assets", isDirectory: true)
+        try FileManager.default.createDirectory(at: videoFolder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: assetsFolder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = JSONStore(baseDirectory: tempDir.appendingPathComponent("Store", isDirectory: true))
+        let state = AppState(store: store, startHardware: false)
+
+        let importedVideoURL = videoFolder.appendingPathComponent("Imported_Demo_01.mov")
+        try Data([0x00, 0x01, 0x02, 0x03, 0x04]).write(to: importedVideoURL)
+
+        let importedItem = try await state.uploadQueueManager.importVideoFile(
+            url: importedVideoURL,
+            profile: state.activeProfile
+        )
+        XCTAssertEqual(importedItem.title, "")
+        XCTAssertEqual(importedItem.sidebarDisplayTitle, "Imported_Demo_01.mov")
+        XCTAssertNotEqual(importedItem.sidebarDisplayTitle, "Untitled Recording")
+        XCTAssertEqual(
+            UploadQueueManager.effectiveUploadTitle(userTitle: "", videoURL: nil, fallbackSlug: importedItem.sourceFilename),
+            "Imported_Demo_01"
+        )
+
+        // Legacy item without sourceFilename still resolves actual filename from bookmark (never "Untitled Recording")
+        let legacyURL = videoFolder.appendingPathComponent("Legacy_Clip_2026.mov")
+        try Data([0xAA, 0xBB]).write(to: legacyURL)
+        let legacyItem = UploadQueueItem(
+            profileID: state.activeProfile.id,
+            videoFileBookmark: Data(legacyURL.absoluteString.utf8),
+            sourceFilename: nil,
+            durationSeconds: 10,
+            fileSizeBytes: 2,
+            title: ""
+        )
+        XCTAssertEqual(legacyItem.sidebarDisplayTitle, "Legacy_Clip_2026.mov")
+        XCTAssertNotEqual(legacyItem.sidebarDisplayTitle, "Untitled Recording")
+
+        // Saving reduced prompt image writes <filename>_reduced.png in the same folder as the video file
+        let oversizedSourceURL = assetsFolder.appendingPathComponent("BigGraphic.png")
+        try wide4K.write(to: oversizedSourceURL)
+        let reducedResult = try await state.uploadQueueManager.saveReducedPromptImage(
+            sourceURL: oversizedSourceURL,
+            forItem: importedItem
+        )
+        XCTAssertEqual(reducedResult.savedURL.deletingLastPathComponent().path, videoFolder.path)
+        XCTAssertEqual(reducedResult.savedURL.lastPathComponent, "BigGraphic_reduced.png")
+        XCTAssertTrue(reducedResult.ref.existsOnDisk)
+        let savedReducedDims = Self.imageDimensions(of: try Data(contentsOf: reducedResult.savedURL))
+        XCTAssertEqual(savedReducedDims?.width, 1280)
+        XCTAssertEqual(savedReducedDims?.height, 720)
+
+        // Remove from Queue keeps video file on disk; Remove from Queue and Delete Video File deletes it
+        let secondVideoURL = videoFolder.appendingPathComponent("ToDelete_02.mov")
+        try Data([0x10, 0x20, 0x30]).write(to: secondVideoURL)
+        let secondItem = try await state.uploadQueueManager.importVideoFile(
+            url: secondVideoURL,
+            profile: state.activeProfile
+        )
+
+        try await state.uploadQueueManager.removeItem(id: importedItem.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: importedVideoURL.path))
+
+        try await state.uploadQueueManager.removeItemAndDeleteVideoFile(id: secondItem.id, useTrash: false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: secondVideoURL.path))
+        XCTAssertTrue(state.uploadQueueManager.items.isEmpty)
+    }
 }
+
 
 
 
