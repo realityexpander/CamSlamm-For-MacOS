@@ -19,6 +19,8 @@ public struct Profile: Identifiable, Codable, Sendable {
     public var preferredAIProvider: AIImageProvider?
     public var defaultCategoryID: String?
     public var defaultPrivacyStatus: YouTubePrivacyStatus?
+    public var videoDescriptionPresets: [VideoDescriptionPreset]
+    public var defaultVideoDescriptionPresetID: UUID?
     public var soundEffectFolders: [SoundEffectFolder]
     public var soundEffects: [SoundEffectItem]
 
@@ -39,6 +41,14 @@ public struct Profile: Identifiable, Codable, Sendable {
         return youtubeChannel?.defaultPrivacyStatus ?? .private
     }
 
+    public var effectiveDefaultVideoDescription: String {
+        if let defaultID = defaultVideoDescriptionPresetID,
+           let preset = videoDescriptionPresets.first(where: { $0.id == defaultID }) {
+            return preset.descriptionText
+        }
+        return youtubeChannel?.defaultDescriptionFooter ?? ""
+    }
+
     public init(
         id: UUID = UUID(),
         name: String,
@@ -55,6 +65,8 @@ public struct Profile: Identifiable, Codable, Sendable {
         preferredAIProvider: AIImageProvider? = nil,
         defaultCategoryID: String? = nil,
         defaultPrivacyStatus: YouTubePrivacyStatus? = nil,
+        videoDescriptionPresets: [VideoDescriptionPreset] = [],
+        defaultVideoDescriptionPresetID: UUID? = nil,
         soundEffectFolders: [SoundEffectFolder] = [],
         soundEffects: [SoundEffectItem] = []
     ) {
@@ -73,6 +85,8 @@ public struct Profile: Identifiable, Codable, Sendable {
         self.preferredAIProvider = preferredAIProvider
         self.defaultCategoryID = defaultCategoryID ?? youtubeChannel?.defaultCategoryID ?? "22"
         self.defaultPrivacyStatus = defaultPrivacyStatus ?? youtubeChannel?.defaultPrivacyStatus
+        self.videoDescriptionPresets = videoDescriptionPresets
+        self.defaultVideoDescriptionPresetID = defaultVideoDescriptionPresetID
         self.soundEffectFolders = soundEffectFolders
         self.soundEffects = soundEffects
     }
@@ -93,6 +107,8 @@ public struct Profile: Identifiable, Codable, Sendable {
         case preferredAIProvider
         case defaultCategoryID
         case defaultPrivacyStatus
+        case videoDescriptionPresets
+        case defaultVideoDescriptionPresetID
         case soundEffectFolders
         case soundEffects
     }
@@ -122,6 +138,8 @@ public struct Profile: Identifiable, Codable, Sendable {
         } else {
             defaultPrivacyStatus = youtubeChannel?.defaultPrivacyStatus
         }
+        videoDescriptionPresets = try c.decodeIfPresent([VideoDescriptionPreset].self, forKey: .videoDescriptionPresets) ?? []
+        defaultVideoDescriptionPresetID = try c.decodeIfPresent(UUID.self, forKey: .defaultVideoDescriptionPresetID)
         soundEffectFolders = try c.decodeIfPresent([SoundEffectFolder].self, forKey: .soundEffectFolders) ?? []
         soundEffects = try c.decodeIfPresent([SoundEffectItem].self, forKey: .soundEffects) ?? []
     }
@@ -652,6 +670,141 @@ public enum ThumbnailPresetError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
+public struct VideoDescriptionPreset: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var descriptionText: String
+    public var createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        descriptionText: String,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.descriptionText = descriptionText
+        self.createdAt = createdAt
+    }
+}
+
+public enum VideoDescriptionPresetError: Error, LocalizedError, Equatable, Sendable {
+    case emptyName
+    case duplicateName(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyName:
+            return "Please enter a unique name for the description preset."
+        case .duplicateName(let name):
+            return "A description preset named \"\(name)\" already exists in this profile. Please enter a unique name."
+        }
+    }
+}
+
+public struct YouTubeDescriptionValidationResult: Equatable, Sendable {
+    public let illegalRanges: [NSRange]
+    public let warnings: [String]
+    public let utf8ByteCount: Int
+
+    public var hasIllegalText: Bool {
+        !illegalRanges.isEmpty || !warnings.isEmpty
+    }
+
+    public var summaryMessage: String {
+        warnings.joined(separator: " ")
+    }
+}
+
+/// Validates YouTube Video Content Descriptions against YouTube Data API v3 (`snippet.description`) rules:
+/// - Disallows angle brackets `<` and `>` (including HTML tags like `<b>...</b>` or `<3`).
+/// - Disallows non-printing ASCII control characters (except tab, LF, CR).
+/// - Enforces the 5,000-byte UTF-8 maximum length.
+public enum YouTubeDescriptionValidator {
+    public static let maxUTF8Bytes: Int = 5_000
+
+    public static func validate(_ text: String) -> YouTubeDescriptionValidationResult {
+        let nsText = text as NSString
+        let fullRange = NSRange(location: 0, length: nsText.length)
+        var ranges: [NSRange] = []
+        var warnings: [String] = []
+
+        // 1. HTML tags (<tag...>) and any remaining standalone < or > angle brackets
+        var foundHTMLTags = false
+        var foundAngleBrackets = false
+        var coveredTagRanges: [NSRange] = []
+
+        if let tagRegex = try? NSRegularExpression(pattern: "<[^>\\r\\n]+>", options: []) {
+            for match in tagRegex.matches(in: text, options: [], range: fullRange) {
+                foundHTMLTags = true
+                coveredTagRanges.append(match.range)
+                ranges.append(match.range)
+            }
+        }
+
+        for idx in 0..<nsText.length {
+            let codeUnit = nsText.character(at: idx)
+            if codeUnit == 0x003C || codeUnit == 0x003E { // '<' or '>'
+                let alreadyCovered = coveredTagRanges.contains { NSLocationInRange(idx, $0) }
+                if !alreadyCovered {
+                    foundAngleBrackets = true
+                    ranges.append(NSRange(location: idx, length: 1))
+                }
+            }
+        }
+
+        if foundHTMLTags && foundAngleBrackets {
+            warnings.append("HTML tags and angle brackets (< or >) are not allowed in YouTube descriptions.")
+        } else if foundHTMLTags {
+            warnings.append("HTML tags (<...>) are not allowed in YouTube descriptions.")
+        } else if foundAngleBrackets {
+            warnings.append("Angle brackets (< or >) are not allowed in YouTube descriptions.")
+        }
+
+        // 2. Non-printing ASCII control characters (excluding \t 0x09, \n 0x0A, \r 0x0D)
+        var foundControlChars = false
+        for idx in 0..<nsText.length {
+            let u = nsText.character(at: idx)
+            let isIllegalControl = (u < 0x0020 && u != 0x0009 && u != 0x000A && u != 0x000D) || u == 0x007F
+            if isIllegalControl {
+                foundControlChars = true
+                ranges.append(NSRange(location: idx, length: 1))
+            }
+        }
+        if foundControlChars {
+            warnings.append("Non-printing control characters are not allowed in YouTube descriptions.")
+        }
+
+        // 3. 5,000-byte UTF-8 ceiling (YouTube Data API v3 snippet.description limit)
+        let byteCount = text.utf8.count
+        if byteCount > maxUTF8Bytes {
+            var runningBytes = 0
+            var overflowUTF16Offset: Int?
+            var utf16Cursor = 0
+            for scalar in text.unicodeScalars {
+                let scalarBytes = scalar.utf8.count
+                if runningBytes + scalarBytes > maxUTF8Bytes {
+                    overflowUTF16Offset = utf16Cursor
+                    break
+                }
+                runningBytes += scalarBytes
+                utf16Cursor += scalar.utf16.count
+            }
+            if let start = overflowUTF16Offset, start < nsText.length {
+                ranges.append(NSRange(location: start, length: nsText.length - start))
+            }
+            warnings.append("Description exceeds YouTube's \(maxUTF8Bytes)-byte limit (\(byteCount)/\(maxUTF8Bytes) bytes).")
+        }
+
+        return YouTubeDescriptionValidationResult(
+            illegalRanges: ranges,
+            warnings: warnings,
+            utf8ByteCount: byteCount
+        )
+    }
+}
+
 public struct UploadQueueItem: Identifiable, Codable, Sendable {
     public var id: UUID
     public var profileID: UUID
@@ -672,6 +825,7 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
     public var thumbnailPromptDescription: String?
     public var thumbnailPromptImages: [ThumbnailPromptImageRef]?
     public var selectedThumbnailPresetID: UUID?
+    public var selectedVideoDescriptionPresetID: UUID?
     public var localThumbnailFilename: String?
     public var localThumbnailFilePath: String?
     public var generatedThumbnailFilenames: [String]?
@@ -715,6 +869,7 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         thumbnailPromptDescription: String? = nil,
         thumbnailPromptImages: [ThumbnailPromptImageRef]? = nil,
         selectedThumbnailPresetID: UUID? = nil,
+        selectedVideoDescriptionPresetID: UUID? = nil,
         localThumbnailFilename: String? = nil,
         localThumbnailFilePath: String? = nil,
         generatedThumbnailFilenames: [String]? = nil,
@@ -744,6 +899,7 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         self.thumbnailPromptDescription = thumbnailPromptDescription
         self.thumbnailPromptImages = thumbnailPromptImages
         self.selectedThumbnailPresetID = selectedThumbnailPresetID
+        self.selectedVideoDescriptionPresetID = selectedVideoDescriptionPresetID
         self.localThumbnailFilename = localThumbnailFilename
         self.localThumbnailFilePath = localThumbnailFilePath
         self.generatedThumbnailFilenames = generatedThumbnailFilenames

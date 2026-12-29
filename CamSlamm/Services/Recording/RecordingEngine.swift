@@ -443,11 +443,12 @@ public final class RecordingEngine: Sendable {
             durationSeconds: durationSeconds,
             fileSizeBytes: fileSize,
             title: "",
-            description: channelConfig?.defaultDescriptionFooter ?? "",
+            description: session.profile.effectiveDefaultVideoDescription,
             tags: channelConfig?.defaultTags ?? [],
             // Explicit privacyStatus per Nov 2026 YouTube API rules (never rely on API default).
             privacyStatus: session.profile.effectiveDefaultPrivacyStatus,
             categoryID: session.profile.effectiveDefaultCategoryID,
+            selectedVideoDescriptionPresetID: session.profile.defaultVideoDescriptionPresetID,
             cameraFrameFilename: cameraFrameFilename,
             status: .draft
         )

@@ -791,6 +791,102 @@ final class Module4AITests: XCTestCase {
         XCTAssertEqual(afterCancel.status, .draft)
         XCTAssertEqual(state.uploadQueueManager.progressByItemID[item.id], 0)
     }
+
+    // MARK: - Build 24: YouTube Illegal Description Validator & Per-Profile Video Content Description Presets
+
+    @MainActor
+    func testYouTubeDescriptionValidatorAndPerProfileDescriptionPresets() throws {
+        // 1. Clean description passes
+        let clean = YouTubeDescriptionValidator.validate("00:00 Intro - Welcome to CamSlamm!\nCheck out https://example.com")
+        XCTAssertFalse(clean.hasIllegalText)
+        XCTAssertTrue(clean.illegalRanges.isEmpty)
+
+        // 2. HTML tags (<...>) detected and ranged accurately
+        let htmlText = "Watch <b>now</b>!"
+        let htmlResult = YouTubeDescriptionValidator.validate(htmlText)
+        XCTAssertTrue(htmlResult.hasIllegalText)
+        let htmlSlices = htmlResult.illegalRanges.map { (htmlText as NSString).substring(with: $0) }
+        XCTAssertEqual(htmlSlices, ["<b>", "</b>"])
+
+        // 3. Standalone angle brackets (< and >) detected
+        let bracketText = "I <3 Swift and 5 > 3"
+        let bracketResult = YouTubeDescriptionValidator.validate(bracketText)
+        XCTAssertTrue(bracketResult.hasIllegalText)
+        let bracketSlices = bracketResult.illegalRanges.map { (bracketText as NSString).substring(with: $0) }
+        XCTAssertEqual(bracketSlices, ["<", ">"])
+
+        // 4. Control character detected (while \n and \t remain valid)
+        let controlResult = YouTubeDescriptionValidator.validate("Line 1\n\tBad\u{0007}Bell")
+        XCTAssertTrue(controlResult.hasIllegalText)
+        XCTAssertEqual(controlResult.illegalRanges.count, 1)
+
+        // 5. > 5,000 UTF-8 bytes overflow range detected
+        let longText = String(repeating: "a", count: 5_005)
+        let overflowResult = YouTubeDescriptionValidator.validate(longText)
+        XCTAssertTrue(overflowResult.hasIllegalText)
+        XCTAssertEqual(overflowResult.utf8ByteCount, 5_005)
+        XCTAssertEqual(overflowResult.illegalRanges, [NSRange(location: 5_000, length: 5)])
+
+        // 6. Per-Profile Video Content Description Presets: unique name, profile isolation, Default & delete
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild24Test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        let profile1ID = state.activeProfileID
+        let profile2 = state.createProfile(name: "Second Channel")
+        let profile2ID = profile2.id
+
+        // Empty name throws
+        XCTAssertThrowsError(
+            try state.saveVideoDescriptionPreset(name: "  ", descriptionText: "Hello", forProfileID: profile1ID)
+        ) { error in
+            XCTAssertEqual(error as? VideoDescriptionPresetError, .emptyName)
+        }
+
+        let p1Preset = try state.saveVideoDescriptionPreset(
+            name: "Channel Default Description",
+            descriptionText: "Subscribe to Channel 1!",
+            forProfileID: profile1ID
+        )
+
+        // Case-insensitive duplicate in same profile throws
+        XCTAssertThrowsError(
+            try state.saveVideoDescriptionPreset(
+                name: "channel default description",
+                descriptionText: "Other",
+                forProfileID: profile1ID
+            )
+        ) { error in
+            XCTAssertEqual(error as? VideoDescriptionPresetError, .duplicateName("channel default description"))
+        }
+
+        // Same preset name IS allowed in Profile 2 (presets are strictly per-Profile)
+        let p2Preset = try state.saveVideoDescriptionPreset(
+            name: "Channel Default Description",
+            descriptionText: "Subscribe to Channel 2!",
+            forProfileID: profile2ID
+        )
+        XCTAssertNotEqual(p1Preset.id, p2Preset.id)
+
+        // Set Default description preset for Profile 1 -> effectiveDefaultVideoDescription returns it
+        state.setDefaultVideoDescriptionPresetID(p1Preset.id, forProfileID: profile1ID)
+        let updatedP1 = try XCTUnwrap(state.profiles.first(where: { $0.id == profile1ID }))
+        XCTAssertEqual(updatedP1.effectiveDefaultVideoDescription, "Subscribe to Channel 1!")
+
+        // Deleting default preset clears defaultVideoDescriptionPresetID
+        state.deleteVideoDescriptionPreset(id: p1Preset.id, forProfileID: profile1ID)
+        let afterDeleteP1 = try XCTUnwrap(state.profiles.first(where: { $0.id == profile1ID }))
+        XCTAssertTrue(afterDeleteP1.videoDescriptionPresets.isEmpty)
+        XCTAssertNil(afterDeleteP1.defaultVideoDescriptionPresetID)
+        XCTAssertEqual(afterDeleteP1.effectiveDefaultVideoDescription, "")
+
+        // Profile 2's preset remains intact
+        let intactP2 = try XCTUnwrap(state.profiles.first(where: { $0.id == profile2ID }))
+        XCTAssertEqual(intactP2.videoDescriptionPresets.count, 1)
+    }
 }
+
 
 

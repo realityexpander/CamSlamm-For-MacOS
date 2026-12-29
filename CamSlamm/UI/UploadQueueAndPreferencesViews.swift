@@ -170,6 +170,13 @@ private struct UploadQueueItemInspector: View {
     @State private var showDeletePresetSheet: Bool = false
     @State private var presetIDToDelete: UUID?
 
+    @State private var selectedDescriptionPresetID: UUID?
+    @State private var showSaveDescriptionPresetSheet: Bool = false
+    @State private var newDescriptionPresetName: String = ""
+    @State private var saveDescriptionPresetError: String?
+    @State private var showDeleteDescriptionPresetSheet: Bool = false
+    @State private var descriptionPresetIDToDelete: UUID?
+
     private var itemProfile: Profile {
         appState.profiles.first(where: { $0.id == item.profileID }) ?? appState.activeProfile
     }
@@ -177,6 +184,11 @@ private struct UploadQueueItemInspector: View {
     private var activePresetName: String? {
         guard let id = selectedPresetID else { return nil }
         return appState.thumbnailPromptPresets.first(where: { $0.id == id })?.name
+    }
+
+    private var activeDescriptionPresetName: String? {
+        guard let id = selectedDescriptionPresetID else { return nil }
+        return itemProfile.videoDescriptionPresets.first(where: { $0.id == id })?.name
     }
 
     private var thumbnailHoverPath: String {
@@ -344,13 +356,8 @@ private struct UploadQueueItemInspector: View {
                 TextField("Tags (comma separated)", text: $tagsText)
                     .textFieldStyle(.roundedBorder)
 
-                Text("Video Content Description")
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
-                TextEditor(text: $descriptionText)
-                    .font(.body)
-                    .frame(minHeight: 110)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+                // Video Content Description section with live YouTube illegal-text highlighting & per-Profile Presets
+                videoContentDescriptionSection
 
                 HStack {
                     Button("Save Draft") {
@@ -477,6 +484,164 @@ private struct UploadQueueItemInspector: View {
                 }
             )
         }
+        .sheet(isPresented: $showSaveDescriptionPresetSheet) {
+            let validation = YouTubeDescriptionValidator.validate(descriptionText)
+            SaveVideoDescriptionPresetSheet(
+                presetName: $newDescriptionPresetName,
+                errorMessage: $saveDescriptionPresetError,
+                profileName: itemProfile.name,
+                illegalTextWarning: validation.hasIllegalText ? validation.summaryMessage : nil,
+                onSave: {
+                    do {
+                        let created = try appState.saveVideoDescriptionPreset(
+                            name: newDescriptionPresetName,
+                            descriptionText: descriptionText,
+                            forProfileID: itemProfile.id
+                        )
+                        selectedDescriptionPresetID = created.id
+                        persistEditsQuietly()
+                        showSaveDescriptionPresetSheet = false
+                    } catch {
+                        saveDescriptionPresetError = error.localizedDescription
+                    }
+                }
+            )
+        }
+        .sheet(isPresented: $showDeleteDescriptionPresetSheet) {
+            DeleteVideoDescriptionPresetSheet(
+                presets: itemProfile.videoDescriptionPresets,
+                selectedID: $descriptionPresetIDToDelete,
+                onDelete: { id in
+                    appState.deleteVideoDescriptionPreset(id: id, forProfileID: itemProfile.id)
+                    if selectedDescriptionPresetID == id {
+                        selectedDescriptionPresetID = nil
+                        persistEditsQuietly()
+                    }
+                    showDeleteDescriptionPresetSheet = false
+                }
+            )
+        }
+    }
+
+    // MARK: - Video Content Description Section (Live YouTube Validation + Per-Profile Presets)
+
+    private var videoContentDescriptionSection: some View {
+        let validation = YouTubeDescriptionValidator.validate(descriptionText)
+        let presets = itemProfile.videoDescriptionPresets
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Label("Video Content Description", systemImage: "text.alignleft")
+                    .font(.subheadline.bold())
+
+                Spacer(minLength: 12)
+
+                Toggle("Default", isOn: Binding(
+                    get: {
+                        guard let selectedID = selectedDescriptionPresetID else { return false }
+                        return itemProfile.defaultVideoDescriptionPresetID == selectedID
+                    },
+                    set: { isDefault in
+                        guard let selectedID = selectedDescriptionPresetID else { return }
+                        if isDefault {
+                            appState.setDefaultVideoDescriptionPresetID(selectedID, forProfileID: itemProfile.id)
+                        } else if itemProfile.defaultVideoDescriptionPresetID == selectedID {
+                            appState.setDefaultVideoDescriptionPresetID(nil, forProfileID: itemProfile.id)
+                        }
+                    }
+                ))
+                .toggleStyle(.checkbox)
+                .disabled(selectedDescriptionPresetID == nil)
+                .help("Automatically use this description preset for future recordings in \"\(itemProfile.name)\"")
+
+                Menu {
+                    ForEach(presets) { preset in
+                        Button {
+                            applyDescriptionPreset(preset)
+                        } label: {
+                            HStack {
+                                Text(preset.name + (itemProfile.defaultVideoDescriptionPresetID == preset.id ? " (Default)" : ""))
+                                if selectedDescriptionPresetID == preset.id {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+
+                    if !presets.isEmpty {
+                        Divider()
+                    }
+
+                    Button("Save Preset...") {
+                        newDescriptionPresetName = ""
+                        saveDescriptionPresetError = nil
+                        showSaveDescriptionPresetSheet = true
+                    }
+
+                    Button("Delete Preset...") {
+                        descriptionPresetIDToDelete = selectedDescriptionPresetID ?? presets.first?.id
+                        showDeleteDescriptionPresetSheet = true
+                    }
+                    .disabled(presets.isEmpty)
+                } label: {
+                    if let activeDescriptionPresetName {
+                        Label("Preset: \(activeDescriptionPresetName)", systemImage: "slider.horizontal.3")
+                    } else {
+                        Label("Preset", systemImage: "slider.horizontal.3")
+                    }
+                }
+                .menuStyle(.borderedButton)
+                .fixedSize()
+            }
+
+            YouTubeHighlightedTextEditor(text: $descriptionText)
+                .frame(minHeight: 120)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(
+                            validation.hasIllegalText ? Color.yellow.opacity(0.9) : Color.secondary.opacity(0.35),
+                            lineWidth: validation.hasIllegalText ? 1.5 : 1
+                        )
+                )
+
+            if validation.hasIllegalText {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.yellow)
+                        .font(.callout)
+                    Text(validation.summaryMessage)
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                    Spacer()
+                }
+                .padding(8)
+                .background(Color.yellow.opacity(0.16), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.yellow.opacity(0.6), lineWidth: 1)
+                )
+            }
+
+            HStack {
+                Spacer()
+                Text("\(validation.utf8ByteCount) / \(YouTubeDescriptionValidator.maxUTF8Bytes) bytes")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(validation.utf8ByteCount > YouTubeDescriptionValidator.maxUTF8Bytes ? .red : .secondary)
+            }
+        }
+        .padding(12)
+        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.secondary.opacity(0.22), lineWidth: 1)
+        )
+    }
+
+    private func applyDescriptionPreset(_ preset: VideoDescriptionPreset) {
+        selectedDescriptionPresetID = preset.id
+        descriptionText = preset.descriptionText
+        persistEditsQuietly()
     }
 
     // MARK: - Section 7: AI Thumbnail Prompt UI
@@ -893,6 +1058,7 @@ private struct UploadQueueItemInspector: View {
         thumbnailPromptDescription = item.thumbnailPromptDescription ?? ""
         promptImages = item.thumbnailPromptImages ?? []
         selectedPresetID = item.selectedThumbnailPresetID
+        selectedDescriptionPresetID = item.selectedVideoDescriptionPresetID
         hoveredPromptImageID = nil
         thumbnailSavedBanner = nil
         actionError = nil
@@ -912,6 +1078,7 @@ private struct UploadQueueItemInspector: View {
         copy.thumbnailPromptDescription = trimmedPrompt.isEmpty ? nil : thumbnailPromptDescription
         copy.thumbnailPromptImages = promptImages.isEmpty ? nil : Array(promptImages.prefix(ThumbnailPromptImageRef.maxAllowedCount))
         copy.selectedThumbnailPresetID = selectedPresetID
+        copy.selectedVideoDescriptionPresetID = selectedDescriptionPresetID
         return copy
     }
 
@@ -1276,6 +1443,222 @@ private struct DeleteThumbnailPresetSheet: View {
         }
         .padding(18)
         .frame(width: 380)
+    }
+}
+
+// MARK: - 6a-2. Video Content Description Live YouTube Highlighter & Preset Dialogs
+
+private struct YouTubeHighlightedTextEditor: NSViewRepresentable {
+    @Binding var text: String
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = .textBackgroundColor
+
+        let textView = NSTextView()
+        textView.delegate = context.coordinator
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.importsGraphics = false
+        textView.allowsUndo = true
+        textView.usesFontPanel = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        textView.textColor = .labelColor
+        textView.backgroundColor = .textBackgroundColor
+        textView.drawsBackground = true
+        textView.textContainerInset = NSSize(width: 6, height: 6)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        textView.string = text
+
+        scrollView.documentView = textView
+        Coordinator.applyHighlights(to: textView)
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.text = $text
+        guard let textView = scrollView.documentView as? NSTextView else { return }
+        if textView.string != text {
+            context.coordinator.isProgrammaticUpdate = true
+            textView.string = text
+            Coordinator.applyHighlights(to: textView)
+            context.coordinator.isProgrammaticUpdate = false
+        } else if !textView.hasMarkedText() {
+            Coordinator.applyHighlights(to: textView)
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var text: Binding<String>
+        var isProgrammaticUpdate: Bool = false
+
+        init(text: Binding<String>) {
+            self.text = text
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard !isProgrammaticUpdate,
+                  let textView = notification.object as? NSTextView else { return }
+            text.wrappedValue = textView.string
+            Self.applyHighlights(to: textView)
+        }
+
+        static func applyHighlights(to textView: NSTextView) {
+            guard !textView.hasMarkedText(),
+                  let storage = textView.textStorage else { return }
+
+            let currentString = textView.string
+            let nsLength = (currentString as NSString).length
+            let fullRange = NSRange(location: 0, length: nsLength)
+            let baseFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+            let baseAttributes: [NSAttributedString.Key: Any] = [
+                .font: baseFont,
+                .foregroundColor: NSColor.labelColor,
+                .backgroundColor: NSColor.clear
+            ]
+            let illegalAttributes: [NSAttributedString.Key: Any] = [
+                .font: baseFont,
+                .foregroundColor: NSColor.black,
+                .backgroundColor: NSColor.systemYellow
+            ]
+
+            let savedRanges = textView.selectedRanges
+            storage.beginEditing()
+            if nsLength > 0 {
+                storage.setAttributes(baseAttributes, range: fullRange)
+                let validation = YouTubeDescriptionValidator.validate(currentString)
+                for range in validation.illegalRanges where range.location >= 0 && NSMaxRange(range) <= nsLength {
+                    storage.addAttributes(illegalAttributes, range: range)
+                }
+            }
+            storage.endEditing()
+            textView.typingAttributes = baseAttributes
+            textView.selectedRanges = savedRanges
+        }
+    }
+}
+
+private struct SaveVideoDescriptionPresetSheet: View {
+    @Binding var presetName: String
+    @Binding var errorMessage: String?
+    let profileName: String
+    let illegalTextWarning: String?
+    let onSave: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Save Video Content Description Preset")
+                .font(.headline)
+
+            Text("Saves the current Video Content Description text to profile \"\(profileName)\". Preset names must be unique.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if let illegalTextWarning {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.yellow)
+                        .font(.callout)
+                    Text("Warning: This description contains illegal YouTube text. \(illegalTextWarning)")
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.yellow.opacity(0.18), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.yellow.opacity(0.65), lineWidth: 1)
+                )
+            }
+
+            TextField("Unique Preset Name", text: $presetName)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    onSave()
+                }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            HStack {
+                Button("Cancel") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button(illegalTextWarning == nil ? "Save Preset" : "Save Preset Anyway") {
+                    onSave()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 420)
+    }
+}
+
+private struct DeleteVideoDescriptionPresetSheet: View {
+    let presets: [VideoDescriptionPreset]
+    @Binding var selectedID: UUID?
+    let onDelete: (UUID) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Delete Video Content Description Preset")
+                .font(.headline)
+
+            Picker("Preset", selection: $selectedID) {
+                ForEach(presets) { preset in
+                    Text(preset.name).tag(Optional(preset.id))
+                }
+            }
+
+            HStack {
+                Button("Cancel") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button("Delete Preset", role: .destructive) {
+                    if let id = selectedID {
+                        onDelete(id)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .disabled(selectedID == nil)
+            }
+        }
+        .padding(18)
+        .frame(width: 400)
     }
 }
 

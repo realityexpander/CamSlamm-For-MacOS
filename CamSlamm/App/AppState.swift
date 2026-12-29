@@ -2013,6 +2013,51 @@ public final class AppState {
         }
     }
 
+    // MARK: - Per-Profile Video Content Description Presets
+
+    @discardableResult
+    public func saveVideoDescriptionPreset(
+        name: String,
+        descriptionText: String,
+        forProfileID profileID: UUID? = nil
+    ) throws -> VideoDescriptionPreset {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw VideoDescriptionPresetError.emptyName
+        }
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }) else {
+            throw VideoDescriptionPresetError.emptyName
+        }
+        if target.videoDescriptionPresets.contains(where: { $0.name.caseInsensitiveCompare(trimmedName) == .orderedSame }) {
+            throw VideoDescriptionPresetError.duplicateName(trimmedName)
+        }
+        let created = VideoDescriptionPreset(
+            name: trimmedName,
+            descriptionText: descriptionText
+        )
+        target.videoDescriptionPresets.append(created)
+        updateProfile(target)
+        return created
+    }
+
+    public func deleteVideoDescriptionPreset(id: UUID, forProfileID profileID: UUID? = nil) {
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }) else { return }
+        target.videoDescriptionPresets.removeAll { $0.id == id }
+        if target.defaultVideoDescriptionPresetID == id {
+            target.defaultVideoDescriptionPresetID = nil
+        }
+        updateProfile(target)
+    }
+
+    public func setDefaultVideoDescriptionPresetID(_ presetID: UUID?, forProfileID profileID: UUID? = nil) {
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }) else { return }
+        target.defaultVideoDescriptionPresetID = presetID
+        updateProfile(target)
+    }
+
     public func saveStillPhotoFrame() {
         guard requireProAccess() else {
             return
