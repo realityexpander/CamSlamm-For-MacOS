@@ -28,35 +28,60 @@ public struct UploadQueueWindowView: View {
     public var body: some View {
         HSplitView {
             // Left: Recordings Queue List
-            List(selection: $selectedItemID) {
-                ForEach(appState.uploadQueueManager.items) { item in
-                    let hasCustomTitle = !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(item.sidebarDisplayTitle)
-                                .font(.headline)
-                                .foregroundStyle(hasCustomTitle ? .primary : .secondary)
-                                .lineLimit(1)
-                            Spacer()
-                            statusBadge(for: item.status)
-                        }
-                        HStack {
-                            Text(ByteCountFormatter.string(fromByteCount: item.fileSizeBytes, countStyle: .file))
-                            Text("•")
-                            Text(item.createdAt, style: .relative)
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                List(selection: $selectedItemID) {
+                    ForEach(appState.uploadQueueManager.items) { item in
+                        let hasCustomTitle = !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        let videoPath = UploadQueueManager.resolvedVideoPath(for: item)
+                            ?? item.sourceFilename
+                            ?? item.sidebarDisplayTitle
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(item.sidebarDisplayTitle)
+                                    .font(.headline)
+                                    .foregroundStyle(hasCustomTitle ? .primary : .secondary)
+                                    .lineLimit(1)
+                                    .help(videoPath)
+                                Spacer()
+                                statusBadge(for: item.status)
+                            }
+                            Text(
+                                UploadQueueManager.recordedAgoDescription(
+                                    fileSizeBytes: item.fileSizeBytes,
+                                    createdAt: item.createdAt,
+                                    now: timeline.date
+                                )
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
 
-                        if item.status == .uploading {
-                            ProgressView(value: appState.uploadQueueManager.progressByItemID[item.id] ?? 0)
+                            if item.status == .uploading {
+                                let progress = appState.uploadQueueManager.progressByItemID[item.id] ?? 0
+                                HStack(spacing: 6) {
+                                    ProgressView(value: progress)
+                                        .progressViewStyle(.linear)
+                                    Text("\(Int((progress * 100).rounded()))%")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 32, alignment: .trailing)
+                                    Button {
+                                        appState.uploadQueueManager.cancelUpload(id: item.id)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Cancel Upload")
+                                }
+                            }
                         }
+                        .padding(.vertical, 4)
+                        .tag(item.id)
                     }
-                    .padding(.vertical, 4)
-                    .tag(item.id)
                 }
             }
-            .frame(minWidth: 240, maxWidth: 320)
+            .frame(minWidth: 260, maxWidth: 340)
 
             // Right: Metadata, Transcription, AI Thumbnail & Upload Actions
             if let item = selectedItem {
@@ -132,6 +157,11 @@ private struct UploadQueueItemInspector: View {
     @State private var hoveredPromptImageID: UUID?
     @State private var promptImagesRevision: Int = 0
     @State private var thumbnailNSImage: NSImage?
+    @State private var resolvedThumbnailPath: String?
+    @State private var thumbnailVariationCount: Int = 1
+    @State private var generatedVariationImages: [(filename: String, image: NSImage)] = []
+    @State private var thumbnailSavedBanner: String?
+    @State private var isSyncingFields: Bool = false
     @State private var moviePickerTarget: MovieFramePickerTarget?
 
     @State private var showSavePresetSheet: Bool = false
@@ -149,6 +179,16 @@ private struct UploadQueueItemInspector: View {
         return appState.thumbnailPromptPresets.first(where: { $0.id == id })?.name
     }
 
+    private var thumbnailHoverPath: String {
+        if let explicit = item.localThumbnailFilePath, !explicit.isEmpty {
+            return explicit
+        }
+        if let resolved = resolvedThumbnailPath, !resolved.isEmpty {
+            return resolved
+        }
+        return item.localThumbnailFilename ?? ""
+    }
+
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -158,6 +198,7 @@ private struct UploadQueueItemInspector: View {
                     Text(err)
                         .font(.caption)
                         .foregroundStyle(.red)
+                        .textSelection(.enabled)
                         .padding(8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
@@ -171,10 +212,11 @@ private struct UploadQueueItemInspector: View {
                                 Image(nsImage: nsImage)
                                     .resizable()
                                     .aspectRatio(16 / 9, contentMode: .fill)
+                                    .help(thumbnailHoverPath)
                             } else {
                                 ZStack {
                                     Color.secondary.opacity(0.14)
-                                    Button("Set Thumbnail File...") {
+                                    Button("Set Thumbnail Image...") {
                                         chooseThumbnailFile()
                                     }
                                     .buttonStyle(.bordered)
@@ -189,7 +231,7 @@ private struct UploadQueueItemInspector: View {
                         )
 
                         if thumbnailNSImage != nil {
-                            Button("Set Thumbnail File...") {
+                            Button("Set Thumbnail Image...") {
                                 chooseThumbnailFile()
                             }
                             .controlSize(.small)
@@ -253,24 +295,37 @@ private struct UploadQueueItemInspector: View {
                 TextField("Video Title (leave empty to use filename on upload)", text: $title)
                     .textFieldStyle(.roundedBorder)
 
-                // Section 7: AI Thumbnail Prompt (Thumbnail Description, 1..10 Prompt Images, Presets, Generate button)
+                // Section 7: AI Thumbnail Prompt (Thumbnail Description, 1..10 Prompt Images, Presets, Variations & Generate button)
                 aiThumbnailPromptSection
 
-                // Section 8: After AI Thumbnail Generation section — Privacy + Category popup + Default checkbox
-                HStack(spacing: 16) {
+                // Section 8: After AI Thumbnail Generation section — Privacy + Default + Category popup + Default checkbox
+                HStack(spacing: 14) {
                     Picker("Privacy", selection: $privacyStatus) {
                         Text("Private").tag(YouTubePrivacyStatus.private)
                         Text("Unlisted").tag(YouTubePrivacyStatus.unlisted)
                         Text("Public").tag(YouTubePrivacyStatus.public)
                     }
-                    .frame(maxWidth: 185)
+                    .frame(maxWidth: 170)
+
+                    Toggle("Default", isOn: Binding(
+                        get: { itemProfile.defaultPrivacyStatus == privacyStatus },
+                        set: { isDefault in
+                            if isDefault {
+                                appState.setDefaultPrivacyStatus(privacyStatus, forProfileID: itemProfile.id)
+                            } else if itemProfile.defaultPrivacyStatus == privacyStatus {
+                                appState.setDefaultPrivacyStatus(nil, forProfileID: itemProfile.id)
+                            }
+                        }
+                    ))
+                    .toggleStyle(.checkbox)
+                    .help("Automatically use this privacy setting for future recordings")
 
                     Picker("Category", selection: $categoryID) {
                         ForEach(YouTubeVideoCategory.options(includingCustomID: categoryID)) { cat in
                             Text(cat.name).tag(cat.id)
                         }
                     }
-                    .frame(maxWidth: 260)
+                    .frame(maxWidth: 245)
 
                     Toggle("Default", isOn: Binding(
                         get: { itemProfile.defaultCategoryID == categoryID },
@@ -289,7 +344,7 @@ private struct UploadQueueItemInspector: View {
                 TextField("Tags (comma separated)", text: $tagsText)
                     .textFieldStyle(.roundedBorder)
 
-                Text("Description")
+                Text("Video Content Description")
                     .font(.caption.bold())
                     .foregroundStyle(.secondary)
                 TextEditor(text: $descriptionText)
@@ -304,6 +359,15 @@ private struct UploadQueueItemInspector: View {
 
                     Spacer()
 
+                    if item.status == .uploading {
+                        Button(role: .destructive) {
+                            appState.uploadQueueManager.cancelUpload(id: item.id)
+                        } label: {
+                            Label("Cancel Upload", systemImage: "xmark.circle")
+                        }
+                        .buttonStyle(.bordered)
+                    }
+
                     Button(role: .destructive) {
                         Task { try? await appState.uploadQueueManager.removeItem(id: item.id) }
                     } label: {
@@ -313,12 +377,20 @@ private struct UploadQueueItemInspector: View {
                     Button {
                         triggerUpload()
                     } label: {
-                        Label(
-                            item.status == .uploaded ? "Uploaded" : "Upload to YouTube",
-                            systemImage: "arrow.up.circle.fill"
-                        )
+                        HStack(spacing: 6) {
+                            Label(
+                                item.status == .uploaded ? "Uploaded" : "Upload to YouTube",
+                                systemImage: "arrow.up.circle.fill"
+                            )
+                            if item.status != .uploaded {
+                                Text("⌘⏎")
+                                    .font(.caption.weight(.semibold))
+                                    .opacity(0.85)
+                            }
+                        }
                     }
                     .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.return, modifiers: [.command])
                     .disabled(item.status == .uploading || item.status == .uploaded)
                 }
             }
@@ -330,7 +402,15 @@ private struct UploadQueueItemInspector: View {
         }
         .onChange(of: item.id) { _, _ in syncFieldsFromItem() }
         .onChange(of: item.title) { _, newValue in
-            if title != newValue { title = newValue }
+            if title != newValue {
+                isSyncingFields = true
+                title = newValue
+                isSyncingFields = false
+            }
+        }
+        .onChange(of: title) { _, newValue in
+            guard !isSyncingFields, newValue != item.title else { return }
+            persistEditsQuietly()
         }
         .onChange(of: item.description) { _, newValue in
             if descriptionText != newValue { descriptionText = newValue }
@@ -340,6 +420,7 @@ private struct UploadQueueItemInspector: View {
             if tagsText != joined { tagsText = joined }
         }
         .onChange(of: item.localThumbnailFilename) { _, _ in loadThumbnailPreview() }
+        .onChange(of: item.generatedThumbnailFilenames) { _, _ in loadGeneratedVariationPreviews() }
         .sheet(item: $moviePickerTarget) { target in
             MovieThumbnailFramePickerSheet(
                 movieURL: target.url,
@@ -347,7 +428,11 @@ private struct UploadQueueItemInspector: View {
                 onPickImageData: { rawData in
                     Task {
                         do {
-                            _ = try await appState.uploadQueueManager.setThumbnailImageData(rawData, forItemID: item.id)
+                            _ = try await appState.uploadQueueManager.setThumbnailImageData(
+                                rawData,
+                                sourceFilePath: target.url.path,
+                                forItemID: item.id
+                            )
                             loadThumbnailPreview()
                             actionError = nil
                         } catch {
@@ -403,7 +488,7 @@ private struct UploadQueueItemInspector: View {
                 Label("AI Thumbnail Prompt", systemImage: "wand.and.stars")
                     .font(.subheadline.bold())
 
-                Spacer()
+                Spacer(minLength: 12)
 
                 Menu {
                     ForEach(appState.thumbnailPromptPresets) { preset in
@@ -442,7 +527,7 @@ private struct UploadQueueItemInspector: View {
                     }
                 }
                 .menuStyle(.borderedButton)
-                .frame(maxWidth: 240)
+                .fixedSize()
             }
 
             // 7a & 7b: Expandable multi-line Thumbnail Description text block
@@ -528,8 +613,8 @@ private struct UploadQueueItemInspector: View {
             // Full file path (or old filename when missing) shown below the image on hover
             hoveredImageCaptionView
 
-            // 7g: Generate AI Thumbnail button near the bottom of the AI Thumbnail Prompt section, above Description
-            HStack {
+            // 7g: Generate AI Thumbnail button + Variations to generate (1..5) popup
+            HStack(spacing: 12) {
                 Button {
                     runGenerateThumbnail()
                 } label: {
@@ -539,10 +624,17 @@ private struct UploadQueueItemInspector: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(item.status == .generatingThumbnail || item.status == .uploading)
 
+                Picker("Variations to generate:", selection: $thumbnailVariationCount) {
+                    ForEach(1...5, id: \.self) { count in
+                        Text("\(count)").tag(count)
+                    }
+                }
+                .frame(width: 210)
+
                 if item.status == .generatingThumbnail {
                     ProgressView()
                         .controlSize(.small)
-                    Text("Generating thumbnail...")
+                    Text("Generating \(thumbnailVariationCount) thumbnail\(thumbnailVariationCount == 1 ? "" : "s")...")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -550,6 +642,59 @@ private struct UploadQueueItemInspector: View {
                 Spacer()
             }
             .padding(.top, 2)
+
+            // Horizontally scrollable AI Generated Thumbnails strip (click to select & download into recording folder)
+            if !generatedVariationImages.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("AI Generated Thumbnails (click to select & save to recording folder)")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        HStack(spacing: 10) {
+                            ForEach(Array(generatedVariationImages.enumerated()), id: \.element.filename) { idx, entry in
+                                let isSelected = (item.localThumbnailFilename == entry.filename)
+                                Button {
+                                    selectGeneratedVariation(entry.filename)
+                                } label: {
+                                    ZStack(alignment: .bottomTrailing) {
+                                        Image(nsImage: entry.image)
+                                            .resizable()
+                                            .aspectRatio(16 / 9, contentMode: .fill)
+                                            .frame(width: 160, height: 90)
+                                            .clipped()
+
+                                        Text("#\(idx + 1)")
+                                            .font(.caption2.bold().monospacedDigit())
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 4))
+                                            .padding(4)
+                                    }
+                                    .frame(width: 160, height: 90)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7)
+                                            .stroke(isSelected ? Color.accentColor : Color.secondary.opacity(0.35), lineWidth: isSelected ? 2.5 : 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .help("Click to use variation #\(idx + 1) and save <title>_thumb.jpg (1280×720) into the recording folder")
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    if let thumbnailSavedBanner {
+                        Text(thumbnailSavedBanner)
+                            .font(.caption2)
+                            .foregroundStyle(.green)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(.top, 4)
+            }
         }
         .padding(12)
         .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
@@ -697,6 +842,15 @@ private struct UploadQueueItemInspector: View {
                 Text("Using AI Key: \(single.displayName)")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
+                Button {
+                    appState.openPreferences(tab: .aiThumbnails)
+                    openWindow(id: CamSlammWindowID.preferences)
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .help("Open AI & Thumbnails Preferences")
                 Spacer()
             }
         } else {
@@ -715,12 +869,22 @@ private struct UploadQueueItemInspector: View {
                     }
                 }
                 .frame(maxWidth: 260)
+                Button {
+                    appState.openPreferences(tab: .aiThumbnails)
+                    openWindow(id: CamSlammWindowID.preferences)
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .help("Open AI & Thumbnails Preferences")
                 Spacer()
             }
         }
     }
 
     private func syncFieldsFromItem() {
+        isSyncingFields = true
         title = item.title
         descriptionText = item.description
         tagsText = item.tags.joined(separator: ", ")
@@ -730,8 +894,11 @@ private struct UploadQueueItemInspector: View {
         promptImages = item.thumbnailPromptImages ?? []
         selectedPresetID = item.selectedThumbnailPresetID
         hoveredPromptImageID = nil
+        thumbnailSavedBanner = nil
         actionError = nil
+        isSyncingFields = false
         loadThumbnailPreview()
+        loadGeneratedVariationPreviews()
     }
 
     private func buildEditedItem() -> UploadQueueItem {
@@ -764,7 +931,11 @@ private struct UploadQueueItemInspector: View {
         Task {
             do {
                 try await appState.uploadQueueManager.updateItem(updated)
-                _ = try await appState.uploadQueueManager.uploadItem(id: updated.id)
+                appState.uploadQueueManager.startUpload(id: updated.id) { result in
+                    if case .failure(let error) = result {
+                        actionError = error.localizedDescription
+                    }
+                }
             } catch {
                 actionError = error.localizedDescription
             }
@@ -785,10 +956,13 @@ private struct UploadQueueItemInspector: View {
                     itemID: item.id,
                     profile: profile
                 )
+                isSyncingFields = true
                 title = updated.title
                 descriptionText = updated.description
                 tagsText = updated.tags.joined(separator: ", ")
+                isSyncingFields = false
                 loadThumbnailPreview()
+                loadGeneratedVariationPreviews()
             } catch {
                 actionError = error.localizedDescription
             }
@@ -800,15 +974,40 @@ private struct UploadQueueItemInspector: View {
             return
         }
         actionError = nil
+        thumbnailSavedBanner = nil
         let edited = buildEditedItem()
         let profile = itemProfile
+        let count = thumbnailVariationCount
         Task {
             do {
                 try await appState.uploadQueueManager.updateItem(edited)
                 _ = try await appState.runGenerateAIThumbnail(
                     itemID: edited.id,
-                    profile: profile
+                    profile: profile,
+                    variationCount: count
                 )
+                loadThumbnailPreview()
+                loadGeneratedVariationPreviews()
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func selectGeneratedVariation(_ filename: String) {
+        let currentTitle = title
+        let folderBookmark = itemProfile.outputFolderBookmark
+        Task {
+            do {
+                let result = try await appState.uploadQueueManager.selectAndDownloadGeneratedThumbnail(
+                    variationFilename: filename,
+                    forItemID: item.id,
+                    userTitleOverride: currentTitle,
+                    outputFolderBookmark: folderBookmark
+                )
+                resolvedThumbnailPath = result.savedURL.path
+                thumbnailSavedBanner = "Saved to \(result.savedURL.path)"
+                actionError = nil
                 loadThumbnailPreview()
             } catch {
                 actionError = error.localizedDescription
@@ -842,9 +1041,15 @@ private struct UploadQueueItemInspector: View {
             }
             do {
                 let rawData = try Data(contentsOf: url)
+                let chosenPath = url.path
                 Task {
                     do {
-                        _ = try await appState.uploadQueueManager.setThumbnailImageData(rawData, forItemID: item.id)
+                        _ = try await appState.uploadQueueManager.setThumbnailImageData(
+                            rawData,
+                            sourceFilePath: chosenPath,
+                            forItemID: item.id
+                        )
+                        resolvedThumbnailPath = chosenPath
                         loadThumbnailPreview()
                         actionError = nil
                     } catch {
@@ -860,13 +1065,38 @@ private struct UploadQueueItemInspector: View {
     private func loadThumbnailPreview() {
         guard let filename = item.localThumbnailFilename else {
             thumbnailNSImage = nil
+            resolvedThumbnailPath = nil
             return
         }
+        let explicitPath = item.localThumbnailFilePath
         Task {
             if let dir = try? await appState.store.thumbnailsDirectory() {
                 let url = dir.appendingPathComponent(filename)
                 thumbnailNSImage = NSImage(contentsOf: url)
+                resolvedThumbnailPath = explicitPath ?? url.path
             }
+        }
+    }
+
+    private func loadGeneratedVariationPreviews() {
+        let filenames = item.generatedThumbnailFilenames ?? []
+        guard !filenames.isEmpty else {
+            generatedVariationImages = []
+            return
+        }
+        Task {
+            guard let dir = try? await appState.store.thumbnailsDirectory() else {
+                generatedVariationImages = []
+                return
+            }
+            var loaded: [(filename: String, image: NSImage)] = []
+            for name in filenames {
+                let url = dir.appendingPathComponent(name)
+                if let img = NSImage(contentsOf: url) {
+                    loaded.append((filename: name, image: img))
+                }
+            }
+            generatedVariationImages = loaded
         }
     }
 
@@ -1861,8 +2091,36 @@ public struct PreferencesWindowView: View {
     private var aiThumbnailTab: some View {
         Form {
             Section("Bring Your Own API Key (Stored in macOS Keychain)") {
-                SecureField("Gemini API Key", text: $geminiKey)
-                SecureField("OpenAI (ChatGPT) API Key", text: $openAIKey)
+                HStack(spacing: 8) {
+                    SecureField("Gemini API Key", text: $geminiKey, prompt: Text("Enter API Key Here"))
+                    Button("Remove Key", role: .destructive) {
+                        geminiKey = ""
+                        do {
+                            try appState.apiKeyStorage.deleteAPIKey(for: .gemini)
+                            appState.refreshConfiguredAIProviders()
+                            keyStatus = "Removed Gemini API key from Keychain."
+                        } catch {
+                            keyStatus = "Keychain error: \(error.localizedDescription)"
+                        }
+                    }
+                    .controlSize(.small)
+                }
+
+                HStack(spacing: 8) {
+                    SecureField("OpenAI (ChatGPT) API Key", text: $openAIKey, prompt: Text("Enter API Key Here"))
+                    Button("Remove Key", role: .destructive) {
+                        openAIKey = ""
+                        do {
+                            try appState.apiKeyStorage.deleteAPIKey(for: .openAI)
+                            appState.refreshConfiguredAIProviders()
+                            keyStatus = "Removed OpenAI (ChatGPT) API key from Keychain."
+                        } catch {
+                            keyStatus = "Keychain error: \(error.localizedDescription)"
+                        }
+                    }
+                    .controlSize(.small)
+                }
+
                 HStack {
                     Button("Save API Keys to Keychain") {
                         do {

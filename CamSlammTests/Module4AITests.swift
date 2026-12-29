@@ -675,5 +675,122 @@ final class Module4AITests: XCTestCase {
         state.deleteThumbnailPreset(id: savedPreset.id)
         XCTAssertTrue(state.thumbnailPromptPresets.isEmpty)
     }
+
+    // MARK: - Build 23: Variations (1..5), Click-to-Save Thumbnail, Default Privacy, Recorded-Ago & Cancel Upload
+
+    @MainActor
+    func testThumbnailVariationsDownloadDefaultPrivacyRecordedAgoAndUploadCancel() async throws {
+        // 1. Recorded-ago formatting
+        let now = Date(timeIntervalSince1970: 1_700_005_000)
+        let recordedAt = now.addingTimeInterval(-(3600 + 60 + 5)) // 1 hr, 1 min, 5 sec ago
+        XCTAssertEqual(
+            UploadQueueManager.recordedAgoDescription(fileSizeBytes: 12_500_000, createdAt: recordedAt, now: now),
+            "12.5 MB • Recorded 01 hr, 01 min, 05 seconds ago"
+        )
+
+        // 2. Sanitized <title_or_slug>_thumb.jpg naming
+        let sampleVideoURL = URL(fileURLWithPath: "/tmp/Rec_2026_Demo.mov")
+        XCTAssertEqual(
+            UploadQueueManager.sanitizedThumbnailFilename(userTitle: "My: Best/Episode", videoURL: sampleVideoURL, fallbackSlug: nil),
+            "My_ Best_Episode_thumb.jpg"
+        )
+        XCTAssertEqual(
+            UploadQueueManager.sanitizedThumbnailFilename(userTitle: "   ", videoURL: sampleVideoURL, fallbackSlug: nil),
+            "Rec_2026_Demo_thumb.jpg"
+        )
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild23Test-\(UUID().uuidString)", isDirectory: true)
+        let recordingsDir = tempDir.appendingPathComponent("Recordings", isDirectory: true)
+        try FileManager.default.createDirectory(at: recordingsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let videoURL = recordingsDir.appendingPathComponent("Studio_Session_09.mov")
+        try Data([0x00, 0x01, 0x02, 0x03]).write(to: videoURL)
+
+        let store = JSONStore(baseDirectory: tempDir.appendingPathComponent("Store", isDirectory: true))
+        let keyStore = InMemoryAPIKeyStorage()
+        try keyStore.saveAPIKey("gem-var-key", for: .gemini)
+
+        let state = AppState(store: store, startHardware: false, apiKeyStorage: keyStore)
+        state.refreshConfiguredAIProviders()
+
+        // 3. Default Privacy setting per profile
+        state.setDefaultPrivacyStatus(.unlisted)
+        XCTAssertEqual(state.activeProfile.effectiveDefaultPrivacyStatus, .unlisted)
+
+        // 4. Generate 3 thumbnail variations & click one to save <Title>_thumb.jpg (1280x720) in recordingsDir
+        let syntheticPNG = try Self.makeSyntheticPNG(width: 1920, height: 1080)
+        let syntheticB64 = syntheticPNG.base64EncodedString()
+        let callCount = OSAllocatedUnfairLock<Int>(initialState: 0)
+
+        Module4MockURLProtocol.setHandler { request in
+            let url = request.url!
+            if url.path.contains("gemini-2.5-flash-image:generateContent") {
+                callCount.withLock { $0 += 1 }
+                let resp = #"{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"\#(syntheticB64)"}}]}}]}"#
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(resp.utf8))
+            }
+            return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+        }
+        defer { Module4MockURLProtocol.setHandler(nil) }
+
+        let item = UploadQueueItem(
+            profileID: state.activeProfile.id,
+            videoFileBookmark: Data(videoURL.absoluteString.utf8),
+            sourceFilename: "Studio_Session_09",
+            durationSeconds: 120,
+            fileSizeBytes: 8_400_000,
+            title: "",
+            privacyStatus: state.activeProfile.effectiveDefaultPrivacyStatus
+        )
+        try await state.uploadQueueManager.enqueue(item)
+
+        let generator = AIThumbnailGenerator(apiKeyStorage: keyStore, urlSession: makeMockSession())
+        let generated = try await state.uploadQueueManager.generateThumbnail(
+            itemID: item.id,
+            profile: state.activeProfile,
+            variationCount: 3,
+            providerOverride: .gemini,
+            thumbnailGenerator: generator
+        )
+        XCTAssertEqual(callCount.withLock { $0 }, 3)
+        XCTAssertEqual(generated.generatedThumbnailFilenames?.count, 3)
+
+        // Click variation #2 with blank title -> saves Studio_Session_09_thumb.jpg into recordingsDir at 1280x720
+        let var2 = try XCTUnwrap(generated.generatedThumbnailFilenames?[1])
+        let downloadBlank = try await state.uploadQueueManager.selectAndDownloadGeneratedThumbnail(
+            variationFilename: var2,
+            forItemID: item.id,
+            userTitleOverride: ""
+        )
+        XCTAssertEqual(downloadBlank.savedURL.deletingLastPathComponent().path, recordingsDir.path)
+        XCTAssertEqual(downloadBlank.savedURL.lastPathComponent, "Studio_Session_09_thumb.jpg")
+        XCTAssertEqual(downloadBlank.item.localThumbnailFilePath, downloadBlank.savedURL.path)
+        let savedBytes = try Data(contentsOf: downloadBlank.savedURL)
+        let dims = Self.imageDimensions(of: savedBytes)
+        XCTAssertEqual(dims?.width, 1280)
+        XCTAssertEqual(dims?.height, 720)
+
+        // Click variation #3 with custom title -> saves Custom Title_thumb.jpg into recordingsDir
+        let var3 = try XCTUnwrap(generated.generatedThumbnailFilenames?[2])
+        let downloadTitled = try await state.uploadQueueManager.selectAndDownloadGeneratedThumbnail(
+            variationFilename: var3,
+            forItemID: item.id,
+            userTitleOverride: "Custom Title"
+        )
+        XCTAssertEqual(downloadTitled.savedURL.lastPathComponent, "Custom Title_thumb.jpg")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: downloadTitled.savedURL.path))
+
+        // 5. Cancel upload resets .uploading status back to .draft and clears progress
+        var uploadingCopy = downloadTitled.item
+        uploadingCopy.status = .uploading
+        try await state.uploadQueueManager.updateItem(uploadingCopy)
+        state.uploadQueueManager.cancelUpload(id: item.id)
+        let afterCancel = try XCTUnwrap(state.uploadQueueManager.items.first(where: { $0.id == item.id }))
+        XCTAssertEqual(afterCancel.status, .draft)
+        XCTAssertEqual(state.uploadQueueManager.progressByItemID[item.id], 0)
+    }
 }
+
 

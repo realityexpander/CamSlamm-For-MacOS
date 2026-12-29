@@ -1879,6 +1879,17 @@ public final class AppState {
         updateProfile(target)
     }
 
+    public func setDefaultPrivacyStatus(_ privacy: YouTubePrivacyStatus?, forProfileID profileID: UUID? = nil) {
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }) else { return }
+        target.defaultPrivacyStatus = privacy
+        if let privacy, var channel = target.youtubeChannel {
+            channel.defaultPrivacyStatus = privacy
+            target.youtubeChannel = channel
+        }
+        updateProfile(target)
+    }
+
     /// Runs transcription + BYOK metadata drafting using the resolved AI provider, and if
     /// `profile.autoGenerateThumbnailAfterTranscription` is enabled, automatically generates the AI thumbnail next.
     @discardableResult
@@ -1907,6 +1918,7 @@ public final class AppState {
             updated = try await uploadQueueManager.generateThumbnail(
                 itemID: itemID,
                 profile: latestProfile,
+                variationCount: 1,
                 providerOverride: latestProvider,
                 thumbnailGenerator: generator
             )
@@ -1917,7 +1929,8 @@ public final class AppState {
     @discardableResult
     public func runGenerateAIThumbnail(
         itemID: UUID,
-        profile: Profile
+        profile: Profile,
+        variationCount: Int = 1
     ) async throws -> UploadQueueItem {
         refreshConfiguredAIProviders()
         let activeProvider = effectiveAIProvider(for: profile)
@@ -1925,6 +1938,7 @@ public final class AppState {
         return try await uploadQueueManager.generateThumbnail(
             itemID: itemID,
             profile: profile,
+            variationCount: variationCount,
             providerOverride: activeProvider,
             thumbnailGenerator: generator
         )

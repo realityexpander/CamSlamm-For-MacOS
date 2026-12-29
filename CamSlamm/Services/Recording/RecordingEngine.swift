@@ -446,7 +446,7 @@ public final class RecordingEngine: Sendable {
             description: channelConfig?.defaultDescriptionFooter ?? "",
             tags: channelConfig?.defaultTags ?? [],
             // Explicit privacyStatus per Nov 2026 YouTube API rules (never rely on API default).
-            privacyStatus: channelConfig?.defaultPrivacyStatus ?? .private,
+            privacyStatus: session.profile.effectiveDefaultPrivacyStatus,
             categoryID: session.profile.effectiveDefaultCategoryID,
             cameraFrameFilename: cameraFrameFilename,
             status: .draft

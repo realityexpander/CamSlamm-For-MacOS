@@ -18,6 +18,7 @@ public struct Profile: Identifiable, Codable, Sendable {
     public var autoGenerateThumbnailAfterTranscription: Bool
     public var preferredAIProvider: AIImageProvider?
     public var defaultCategoryID: String?
+    public var defaultPrivacyStatus: YouTubePrivacyStatus?
     public var soundEffectFolders: [SoundEffectFolder]
     public var soundEffects: [SoundEffectItem]
 
@@ -29,6 +30,13 @@ public struct Profile: Identifiable, Codable, Sendable {
             return channelCat
         }
         return "22"
+    }
+
+    public var effectiveDefaultPrivacyStatus: YouTubePrivacyStatus {
+        if let explicit = defaultPrivacyStatus {
+            return explicit
+        }
+        return youtubeChannel?.defaultPrivacyStatus ?? .private
     }
 
     public init(
@@ -46,6 +54,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         autoGenerateThumbnailAfterTranscription: Bool = false,
         preferredAIProvider: AIImageProvider? = nil,
         defaultCategoryID: String? = nil,
+        defaultPrivacyStatus: YouTubePrivacyStatus? = nil,
         soundEffectFolders: [SoundEffectFolder] = [],
         soundEffects: [SoundEffectItem] = []
     ) {
@@ -63,6 +72,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         self.autoGenerateThumbnailAfterTranscription = autoGenerateThumbnailAfterTranscription
         self.preferredAIProvider = preferredAIProvider
         self.defaultCategoryID = defaultCategoryID ?? youtubeChannel?.defaultCategoryID ?? "22"
+        self.defaultPrivacyStatus = defaultPrivacyStatus ?? youtubeChannel?.defaultPrivacyStatus
         self.soundEffectFolders = soundEffectFolders
         self.soundEffects = soundEffects
     }
@@ -82,6 +92,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         case autoGenerateThumbnailAfterTranscription
         case preferredAIProvider
         case defaultCategoryID
+        case defaultPrivacyStatus
         case soundEffectFolders
         case soundEffects
     }
@@ -105,6 +116,11 @@ public struct Profile: Identifiable, Codable, Sendable {
             defaultCategoryID = try c.decodeIfPresent(String.self, forKey: .defaultCategoryID)
         } else {
             defaultCategoryID = youtubeChannel?.defaultCategoryID ?? "22"
+        }
+        if c.contains(.defaultPrivacyStatus) {
+            defaultPrivacyStatus = try c.decodeIfPresent(YouTubePrivacyStatus.self, forKey: .defaultPrivacyStatus)
+        } else {
+            defaultPrivacyStatus = youtubeChannel?.defaultPrivacyStatus
         }
         soundEffectFolders = try c.decodeIfPresent([SoundEffectFolder].self, forKey: .soundEffectFolders) ?? []
         soundEffects = try c.decodeIfPresent([SoundEffectItem].self, forKey: .soundEffects) ?? []
@@ -657,6 +673,8 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
     public var thumbnailPromptImages: [ThumbnailPromptImageRef]?
     public var selectedThumbnailPresetID: UUID?
     public var localThumbnailFilename: String?
+    public var localThumbnailFilePath: String?
+    public var generatedThumbnailFilenames: [String]?
     public var cameraFrameFilename: String?
 
     public var status: UploadItemStatus
@@ -698,6 +716,8 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         thumbnailPromptImages: [ThumbnailPromptImageRef]? = nil,
         selectedThumbnailPresetID: UUID? = nil,
         localThumbnailFilename: String? = nil,
+        localThumbnailFilePath: String? = nil,
+        generatedThumbnailFilenames: [String]? = nil,
         cameraFrameFilename: String? = nil,
         status: UploadItemStatus = .draft,
         resumableSessionURI: String? = nil,
@@ -725,6 +745,8 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         self.thumbnailPromptImages = thumbnailPromptImages
         self.selectedThumbnailPresetID = selectedThumbnailPresetID
         self.localThumbnailFilename = localThumbnailFilename
+        self.localThumbnailFilePath = localThumbnailFilePath
+        self.generatedThumbnailFilenames = generatedThumbnailFilenames
         self.cameraFrameFilename = cameraFrameFilename
         self.status = status
         self.resumableSessionURI = resumableSessionURI

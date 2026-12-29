@@ -82,10 +82,43 @@ public final class UploadQueueManager {
         try await persist()
     }
 
+    /// Starts a tracked, cancellable upload task for a queue item.
+    public func startUpload(
+        id: UUID,
+        onComplete: (@MainActor (Result<UploadQueueItem, Error>) -> Void)? = nil
+    ) {
+        guard !activeUploadIDs.contains(id) else { return }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.activeTasks.removeValue(forKey: id) }
+            do {
+                let uploaded = try await self.uploadItem(id: id)
+                onComplete?(.success(uploaded))
+            } catch is CancellationError {
+                // Clean user cancellation; status already reset to .draft
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                // Clean URLSession cancellation
+            } catch {
+                onComplete?(.failure(error))
+            }
+        }
+        activeTasks[id] = task
+    }
+
     public func cancelUpload(id: UUID) {
         activeTasks[id]?.cancel()
         activeTasks.removeValue(forKey: id)
         activeUploadIDs.remove(id)
+        if let idx = items.firstIndex(where: { $0.id == id }),
+           items[idx].status == .uploading || items[idx].status == .queued {
+            items[idx].status = .draft
+            items[idx].lastError = nil
+            progressByItemID[id] = 0
+            let snapshot = items
+            Task {
+                try? await store.saveUploadQueue(snapshot)
+            }
+        }
     }
 
     /// Manually triggers upload (or resume) for a single queue item.
@@ -128,7 +161,9 @@ public final class UploadQueueManager {
         let mimeType = YouTubeResumableUploader.mimeType(for: resolved.url)
 
         do {
+            try Task.checkCancellation()
             var accessToken = try await oauthManager.validAccessToken(forProfileID: item.profileID)
+            try Task.checkCancellation()
 
             // 1. Upload video (if not already uploaded — e.g. retry after thumbnail-only quota failure)
             if item.uploadedVideoID == nil {
@@ -138,6 +173,7 @@ public final class UploadQueueManager {
                     mimeType: mimeType,
                     accessToken: &accessToken
                 )
+                try Task.checkCancellation()
                 item.uploadedVideoID = videoID
                 item.bytesUploaded = item.fileSizeBytes
                 item.resumableSessionURI = nil
@@ -149,6 +185,7 @@ public final class UploadQueueManager {
             if let videoID = item.uploadedVideoID,
                let thumbFilename = item.localThumbnailFilename,
                !item.thumbnailAttached {
+                try Task.checkCancellation()
                 let thumbDir = try await store.thumbnailsDirectory()
                 let thumbURL = thumbDir.appendingPathComponent(thumbFilename, isDirectory: false)
                 if FileManager.default.fileExists(atPath: thumbURL.path) {
@@ -168,6 +205,20 @@ public final class UploadQueueManager {
             item.nextRetryAfter = nil
             try await saveMutatedItem(item)
             return item
+
+        } catch is CancellationError {
+            item.status = .draft
+            item.lastError = nil
+            progressByItemID[item.id] = 0
+            try? await saveMutatedItem(item)
+            throw CancellationError()
+
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            item.status = .draft
+            item.lastError = nil
+            progressByItemID[item.id] = 0
+            try? await saveMutatedItem(item)
+            throw CancellationError()
 
         } catch let uploadError as YouTubeUploadError {
             switch uploadError {
@@ -280,18 +331,22 @@ public final class UploadQueueManager {
         }
     }
 
-    /// Generates a `1280x720` JPEG (`< 2 MB`) AI thumbnail using the summary of transcription + drafted metadata
-    /// (when available) and the profile's `ThumbnailTemplate`, saving it under `Application Support/CamSlamm/thumbnails/`.
+    /// Generates 1...5 `1280x720` JPEG (`< 2 MB`) AI thumbnail variations using the summary of transcription +
+    /// drafted metadata (when available) and the profile's `ThumbnailTemplate`, saving them under
+    /// `Application Support/CamSlamm/thumbnails/`.
     @discardableResult
     public func generateThumbnail(
         itemID: UUID,
         profile: Profile,
+        variationCount: Int = 1,
         providerOverride: AIImageProvider? = nil,
         thumbnailGenerator: AIThumbnailGenerator = AIThumbnailGenerator()
     ) async throws -> UploadQueueItem {
         guard let idx = items.firstIndex(where: { $0.id == itemID }) else {
             throw UploadQueueError.itemNotFound(itemID)
         }
+
+        let clampedVariations = min(max(1, variationCount), 5)
 
         var item = items[idx]
         let previousStatus = item.status
@@ -347,20 +402,38 @@ public final class UploadQueueManager {
                 }
             }
 
-            let jpegData = try await thumbnailGenerator.generateThumbnailJPEG(
-                topic: topic,
-                template: template,
-                customPromptDescription: item.thumbnailPromptDescription,
-                numberedPromptImages: numberedPayloads,
-                referenceImageData: referenceData,
-                cameraFrameJPEGData: cameraFrameData
-            )
+            var generatedFilenames: [String] = []
+            var firstDestURL: URL?
+            for variationIdx in 1...clampedVariations {
+                let variationTopic: String
+                if clampedVariations > 1 {
+                    variationTopic = "\(topic) (Creative variation \(variationIdx) of \(clampedVariations) — use a distinct layout/composition)"
+                } else {
+                    variationTopic = topic
+                }
+                let jpegData = try await thumbnailGenerator.generateThumbnailJPEG(
+                    topic: variationTopic,
+                    template: template,
+                    customPromptDescription: item.thumbnailPromptDescription,
+                    numberedPromptImages: numberedPayloads,
+                    referenceImageData: referenceData,
+                    cameraFrameJPEGData: cameraFrameData
+                )
 
-            let filename = "thumb_\(item.id.uuidString).jpg"
-            let destURL = thumbDir.appendingPathComponent(filename, isDirectory: false)
-            try jpegData.write(to: destURL, options: .atomic)
+                let filename = "thumb_\(item.id.uuidString)_var_\(variationIdx)_\(UUID().uuidString.prefix(8)).jpg"
+                let destURL = thumbDir.appendingPathComponent(filename, isDirectory: false)
+                try jpegData.write(to: destURL, options: .atomic)
+                generatedFilenames.append(filename)
+                if firstDestURL == nil {
+                    firstDestURL = destURL
+                }
+            }
 
-            item.localThumbnailFilename = filename
+            if let first = generatedFilenames.first {
+                item.localThumbnailFilename = first
+                item.localThumbnailFilePath = firstDestURL?.path
+            }
+            item.generatedThumbnailFilenames = generatedFilenames
             item.thumbnailAttached = false
             item.status = (previousStatus == .uploaded) ? .uploaded : .draft
             item.lastError = nil
@@ -374,10 +447,90 @@ public final class UploadQueueManager {
         }
     }
 
+    /// Selects a generated AI thumbnail variation as the item's active thumbnail and saves a `1280×720` JPEG copy
+    /// into the same folder as the recording, named `<Video Title or slug>_thumb.jpg`.
+    @discardableResult
+    public func selectAndDownloadGeneratedThumbnail(
+        variationFilename: String,
+        forItemID itemID: UUID,
+        userTitleOverride: String? = nil,
+        outputFolderBookmark: Data? = nil
+    ) async throws -> (item: UploadQueueItem, savedURL: URL) {
+        guard let idx = items.firstIndex(where: { $0.id == itemID }) else {
+            throw UploadQueueError.itemNotFound(itemID)
+        }
+        let thumbDir = try await store.thumbnailsDirectory()
+        let sourceURL = thumbDir.appendingPathComponent(variationFilename, isDirectory: false)
+        let rawData = try Data(contentsOf: sourceURL)
+        // Enforce <= 1280x720 YouTube JPEG
+        let jpegData = try ThumbnailImageProcessor.processToYouTubeJPEG(rawImageData: rawData)
+
+        var item = items[idx]
+        if let overrideTitle = userTitleOverride {
+            item.title = overrideTitle
+        }
+
+        // Resolve video URL (for naming slug & parent directory)
+        let resolvedVideo = try? Self.resolveVideoURL(from: item.videoFileBookmark)
+        defer {
+            if resolvedVideo?.didStartAccessing == true {
+                resolvedVideo?.url.stopAccessingSecurityScopedResource()
+            }
+        }
+        let outputFilename = Self.sanitizedThumbnailFilename(
+            userTitle: item.title,
+            videoURL: resolvedVideo?.url,
+            fallbackSlug: item.sourceFilename
+        )
+
+        // Write into the recording's folder. Prefer security-scoped outputFolderBookmark if it matches
+        // the recording folder (for App Sandbox write permission), then video's parent folder, then thumbnails dir.
+        var savedURL: URL?
+        if let folderBookmark = outputFolderBookmark,
+           let resolvedFolder = try? Self.resolveVideoURL(from: folderBookmark) {
+            defer {
+                if resolvedFolder.didStartAccessing {
+                    resolvedFolder.url.stopAccessingSecurityScopedResource()
+                }
+            }
+            let targetDir = resolvedFolder.url
+            let candidate = targetDir.appendingPathComponent(outputFilename, isDirectory: false)
+            if (try? jpegData.write(to: candidate, options: .atomic)) != nil {
+                savedURL = candidate
+            }
+        }
+
+        if savedURL == nil, let videoParent = resolvedVideo?.url.deletingLastPathComponent() {
+            let candidate = videoParent.appendingPathComponent(outputFilename, isDirectory: false)
+            if (try? jpegData.write(to: candidate, options: .atomic)) != nil {
+                savedURL = candidate
+            }
+        }
+
+        let finalURL: URL
+        if let savedURL {
+            finalURL = savedURL
+        } else {
+            let fallback = thumbDir.appendingPathComponent(outputFilename, isDirectory: false)
+            try jpegData.write(to: fallback, options: .atomic)
+            finalURL = fallback
+        }
+
+        item.localThumbnailFilename = variationFilename
+        item.localThumbnailFilePath = finalURL.path
+        item.thumbnailAttached = false
+        try await saveMutatedItem(item)
+        return (item, finalURL)
+    }
+
     /// Processes a user-chosen image or extracted movie frame into a `1280×720` YouTube JPEG (`< 2 MB`)
     /// and attaches it as the queue item's local thumbnail.
     @discardableResult
-    public func setThumbnailImageData(_ rawImageData: Data, forItemID itemID: UUID) async throws -> UploadQueueItem {
+    public func setThumbnailImageData(
+        _ rawImageData: Data,
+        sourceFilePath: String? = nil,
+        forItemID itemID: UUID
+    ) async throws -> UploadQueueItem {
         guard let idx = items.firstIndex(where: { $0.id == itemID }) else {
             throw UploadQueueError.itemNotFound(itemID)
         }
@@ -389,6 +542,7 @@ public final class UploadQueueManager {
 
         var item = items[idx]
         item.localThumbnailFilename = filename
+        item.localThumbnailFilePath = sourceFilePath ?? destURL.path
         item.thumbnailAttached = false
         try await saveMutatedItem(item)
         return item
@@ -451,6 +605,57 @@ public final class UploadQueueManager {
             return fallback
         }
         return "Untitled Video"
+    }
+
+    /// Produces a filesystem-safe `<Title or slug>_thumb.jpg` filename for saving a chosen AI thumbnail.
+    public static func sanitizedThumbnailFilename(
+        userTitle: String,
+        videoURL: URL?,
+        fallbackSlug: String? = nil
+    ) -> String {
+        let rawBase = effectiveUploadTitle(
+            userTitle: userTitle,
+            videoURL: videoURL,
+            fallbackSlug: fallbackSlug
+        )
+        let forbidden = CharacterSet(charactersIn: "/:\\\n\r\t\0\"?*<>|")
+        let parts = rawBase.components(separatedBy: forbidden)
+        let cleaned = parts.joined(separator: "_")
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        let base = cleaned.isEmpty ? "thumbnail" : cleaned
+        return "\(base)_thumb.jpg"
+    }
+
+    /// Resolves the recorded video's filesystem path for Queue hover tooltips without holding a security scope.
+    public static func resolvedVideoPath(for item: UploadQueueItem) -> String? {
+        guard let resolved = try? Self.resolveVideoURL(from: item.videoFileBookmark) else {
+            return nil
+        }
+        if resolved.didStartAccessing {
+            resolved.url.stopAccessingSecurityScopedResource()
+        }
+        return resolved.url.path
+    }
+
+    /// Formats Queue sidebar metadata as `"<File_size> MB • Recorded HH hr, MM min, SS seconds ago"`.
+    public static func recordedAgoDescription(
+        fileSizeBytes: Int64,
+        createdAt: Date,
+        now: Date = Date()
+    ) -> String {
+        let mb = Double(max(0, fileSizeBytes)) / 1_000_000.0
+        let sizeText = String(format: "%.1f MB", mb)
+        let elapsed = max(0, Int(now.timeIntervalSince(createdAt)))
+        let hours = elapsed / 3600
+        let minutes = (elapsed % 3600) / 60
+        let seconds = elapsed % 60
+        return String(
+            format: "%@ • Recorded %02d hr, %02d min, %02d seconds ago",
+            sizeText,
+            hours,
+            minutes,
+            seconds
+        )
     }
 
     // MARK: - Private
