@@ -482,4 +482,198 @@ final class Module4AITests: XCTestCase {
         )
         XCTAssertNotNil(updatedCustomThumb.localThumbnailFilename)
     }
+
+    // MARK: - Build 22: AI Thumbnail Prompt Images (1..10, <= 1280x720), Presets, Missing Files & Multimodal APIs
+
+    private static func drainRequestBody(_ request: URLRequest) -> Data {
+        if let body = request.httpBody {
+            return body
+        }
+        guard let stream = request.httpBodyStream else {
+            return Data()
+        }
+        stream.open()
+        defer { stream.close() }
+        var out = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let n = stream.read(&buf, maxLength: buf.count)
+            if n > 0 {
+                out.append(buf, count: n)
+            } else {
+                break
+            }
+        }
+        return out
+    }
+
+    @MainActor
+    func testThumbnailPromptPresetsDimensionValidationMissingImagesAndMultiImageAPIs() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild22Test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // 1. Prompt image dimension validation: <= 1280x720 succeeds; > 1280 or > 720 throws
+        let valid1280x720 = try Self.makeSyntheticPNG(width: 1280, height: 720)
+        let valid640x360 = try Self.makeSyntheticPNG(width: 640, height: 360)
+        let tooWide1281x720 = try Self.makeSyntheticPNG(width: 1281, height: 720)
+        let tooTall1280x721 = try Self.makeSyntheticPNG(width: 1280, height: 721)
+
+        let dimsMax = try ThumbnailImageProcessor.validatePromptImageDimensions(data: valid1280x720, filename: "exact.png")
+        XCTAssertEqual(dimsMax.width, 1280)
+        XCTAssertEqual(dimsMax.height, 720)
+
+        XCTAssertThrowsError(
+            try ThumbnailImageProcessor.validatePromptImageDimensions(data: tooWide1281x720, filename: "wide.png")
+        ) { error in
+            XCTAssertEqual(
+                error as? ThumbnailPresetError,
+                .imageExceedsMaxDimensions(filename: "wide.png", width: 1281, height: 720)
+            )
+        }
+        XCTAssertThrowsError(
+            try ThumbnailImageProcessor.validatePromptImageDimensions(data: tooTall1280x721, filename: "tall.png")
+        ) { error in
+            XCTAssertEqual(
+                error as? ThumbnailPresetError,
+                .imageExceedsMaxDimensions(filename: "tall.png", width: 1280, height: 721)
+            )
+        }
+
+        let img1URL = tempDir.appendingPathComponent("host_portrait.png")
+        let img2URL = tempDir.appendingPathComponent("brand_badge.png")
+        let oversizedURL = tempDir.appendingPathComponent("oversized_4k.png")
+        try valid1280x720.write(to: img1URL)
+        try valid640x360.write(to: img2URL)
+        try tooWide1281x720.write(to: oversizedURL)
+
+        let ref1 = try AppState.makeValidatedPromptImageRef(from: img1URL)
+        let ref2 = try AppState.makeValidatedPromptImageRef(from: img2URL)
+        XCTAssertTrue(ref1.existsOnDisk)
+        XCTAssertTrue(ref2.existsOnDisk)
+        XCTAssertThrowsError(try AppState.makeValidatedPromptImageRef(from: oversizedURL))
+
+        // 2. Unique preset save, duplicate/empty validation, JSONStore persistence & delete
+        let store = JSONStore(baseDirectory: tempDir.appendingPathComponent("Store", isDirectory: true))
+        let keyStore = InMemoryAPIKeyStorage()
+        try keyStore.saveAPIKey("gem-multi-key", for: .gemini)
+        try keyStore.saveAPIKey("sk-oai-multi-key", for: .openAI)
+
+        let state = AppState(store: store, startHardware: false, apiKeyStorage: keyStore)
+        state.refreshConfiguredAIProviders()
+
+        XCTAssertThrowsError(
+            try state.saveThumbnailPreset(name: "   ", promptDescription: "Desc", images: [ref1])
+        ) { error in
+            XCTAssertEqual(error as? ThumbnailPresetError, .emptyName)
+        }
+
+        let savedPreset = try state.saveThumbnailPreset(
+            name: "My Favorite Preset",
+            promptDescription: "Feature presenter from Image 1 on the left and badge from Image 2 in top-right.",
+            images: [ref1, ref2]
+        )
+        XCTAssertEqual(state.thumbnailPromptPresets.count, 1)
+        XCTAssertEqual(savedPreset.images.count, 2)
+
+        // Case-insensitive duplicate name must throw
+        XCTAssertThrowsError(
+            try state.saveThumbnailPreset(name: "  my favorite preset ", promptDescription: "Other", images: [])
+        ) { error in
+            XCTAssertEqual(error as? ThumbnailPresetError, .duplicateName("my favorite preset"))
+        }
+
+        // Persist & reload into a fresh AppState
+        try await store.saveThumbnailPresets(state.thumbnailPromptPresets)
+        let reloadedState = AppState(store: store, startHardware: false, apiKeyStorage: keyStore)
+        await reloadedState.loadThumbnailPresets()
+        XCTAssertEqual(reloadedState.thumbnailPromptPresets.map(\.name), ["My Favorite Preset"])
+        XCTAssertEqual(reloadedState.thumbnailPromptPresets.first?.images.count, 2)
+
+        // 3. End-to-end multi-image thumbnail generation against BOTH Gemini and OpenAI
+        let videoURL = tempDir.appendingPathComponent("multi_image_demo.mov")
+        try Data([0x00, 0x01, 0x02]).write(to: videoURL)
+        let outputPNG = try Self.makeSyntheticPNG(width: 1536, height: 1024)
+        let outputB64 = outputPNG.base64EncodedString()
+
+        let geminiSawLabels = OSAllocatedUnfairLock<Bool>(initialState: false)
+        let openAISawMultipartImages = OSAllocatedUnfairLock<Bool>(initialState: false)
+
+        Module4MockURLProtocol.setHandler { request in
+            let url = request.url!
+            let rawBody = Self.drainRequestBody(request)
+            let bodyString = String(data: rawBody, encoding: .utf8) ?? String(decoding: rawBody, as: UTF8.self)
+
+            if url.path.contains("gemini-2.5-flash-image:generateContent") {
+                if bodyString.contains("Image 1:") &&
+                   bodyString.contains("Image 2:") &&
+                   bodyString.contains("Feature presenter from Image 1") {
+                    geminiSawLabels.withLock { $0 = true }
+                }
+                let resp = #"{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"\#(outputB64)"}}]}}]}"#
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(resp.utf8))
+            }
+
+            if url.path.contains("/v1/images/edits") {
+                let contentType = request.value(forHTTPHeaderField: "Content-Type") ?? ""
+                if contentType.hasPrefix("multipart/form-data; boundary=") &&
+                   bodyString.contains("name=\"image[]\"; filename=\"image_1.png\"") &&
+                   bodyString.contains("name=\"image[]\"; filename=\"image_2.png\"") &&
+                   bodyString.contains("Feature presenter from Image 1") {
+                    openAISawMultipartImages.withLock { $0 = true }
+                }
+                let resp = #"{"data":[{"b64_json":"\#(outputB64)"}]}"#
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(resp.utf8))
+            }
+
+            return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+        }
+        defer { Module4MockURLProtocol.setHandler(nil) }
+
+        let queueItem = UploadQueueItem(
+            profileID: state.activeProfile.id,
+            videoFileBookmark: Data(videoURL.absoluteString.utf8),
+            sourceFilename: "multi_image_demo",
+            durationSeconds: 30,
+            fileSizeBytes: 250_000,
+            title: "Studio Setup Tour",
+            thumbnailPromptDescription: savedPreset.promptDescription,
+            thumbnailPromptImages: savedPreset.images,
+            selectedThumbnailPresetID: savedPreset.id
+        )
+        try await state.uploadQueueManager.enqueue(queueItem)
+
+        let mockSession = makeMockSession()
+        let generator = AIThumbnailGenerator(apiKeyStorage: keyStore, urlSession: mockSession)
+
+        // Run with Gemini
+        _ = try await state.uploadQueueManager.generateThumbnail(
+            itemID: queueItem.id,
+            profile: state.activeProfile,
+            providerOverride: .gemini,
+            thumbnailGenerator: generator
+        )
+        XCTAssertTrue(geminiSawLabels.withLock { $0 })
+
+        // Run with OpenAI (/v1/images/edits multipart)
+        let afterOpenAI = try await state.uploadQueueManager.generateThumbnail(
+            itemID: queueItem.id,
+            profile: state.activeProfile,
+            providerOverride: .openAI,
+            thumbnailGenerator: generator
+        )
+        XCTAssertTrue(openAISawMultipartImages.withLock { $0 })
+        XCTAssertNotNil(afterOpenAI.localThumbnailFilename)
+
+        // 4. Deleting a referenced image file marks it missing while preserving oldFilename, and deleteThumbnailPreset removes preset
+        try FileManager.default.removeItem(at: img2URL)
+        XCTAssertFalse(ref2.existsOnDisk)
+        XCTAssertNil(ref2.loadImageData())
+        XCTAssertEqual(ref2.oldFilename, "brand_badge.png")
+
+        state.deleteThumbnailPreset(id: savedPreset.id)
+        XCTAssertTrue(state.thumbnailPromptPresets.isEmpty)
+    }
 }
+

@@ -46,7 +46,17 @@ final class Module5WorkspaceTests: XCTestCase {
             .nudgeOverlay(dx: 0, dy: -0.01)
         )
 
-        // Command-modified keys must NOT be swallowed by unmodified monitor (handled by SwiftUI .commands)
+        // Command-Escape (⌘-esc, keyCode 53) -> cancelPreviewMode
+        XCTAssertEqual(
+            KeyboardShortcutMonitor.resolveAction(charactersIgnoringModifiers: "\u{1B}", keyCode: 53, modifierFlags: .command),
+            .cancelPreviewMode
+        )
+        // Unmodified Escape is handled via SwiftUI menu / responder chain, not canvas hotkey resolver
+        XCTAssertNil(
+            KeyboardShortcutMonitor.resolveAction(charactersIgnoringModifiers: "\u{1B}", keyCode: 53, modifierFlags: [])
+        )
+
+        // Other Command-modified keys must NOT be swallowed by unmodified monitor (handled by SwiftUI .commands)
         XCTAssertNil(
             KeyboardShortcutMonitor.resolveAction(charactersIgnoringModifiers: "s", keyCode: 1, modifierFlags: .command)
         )
@@ -961,5 +971,19 @@ final class Module5WorkspaceTests: XCTestCase {
         state.undo()
         XCTAssertEqual(state.presentation.liveScene.layers.count, 1)
         XCTAssertEqual(state.activeProfile.globalLayers.count, 1)
+
+        // 5. Command-Escape (⌘-esc -> .cancelPreviewMode) cancels Preview Mode and reverts staged edits
+        state.enterPreviewMode()
+        state.addTextOverlay(scope: .scene)
+        XCTAssertEqual(state.editableScene.layers.count, 2)
+        if let action = KeyboardShortcutMonitor.resolveAction(
+            charactersIgnoringModifiers: "\u{1B}",
+            keyCode: 53,
+            modifierFlags: .command
+        ) {
+            state.handleCanvasHotkey(action)
+        }
+        XCTAssertFalse(state.presentation.isPreviewMode)
+        XCTAssertEqual(state.editableScene.layers.count, 1)
     }
 }

@@ -74,9 +74,12 @@ public struct UploadQueueWindowView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 780, minHeight: 500)
+        .frame(minWidth: 780, minHeight: 540)
         .onAppear {
             appState.refreshConfiguredAIProviders()
+            Task {
+                await appState.loadThumbnailPresets()
+            }
             appState.openWindowHandler = { [openWindow] windowID in
                 openWindow(id: windowID)
             }
@@ -123,11 +126,27 @@ private struct UploadQueueItemInspector: View {
     @State private var tagsText: String = ""
     @State private var privacyStatus: YouTubePrivacyStatus = .private
     @State private var categoryID: String = "22"
+    @State private var thumbnailPromptDescription: String = ""
+    @State private var promptImages: [ThumbnailPromptImageRef] = []
+    @State private var selectedPresetID: UUID?
+    @State private var hoveredPromptImageID: UUID?
+    @State private var promptImagesRevision: Int = 0
     @State private var thumbnailNSImage: NSImage?
     @State private var moviePickerTarget: MovieFramePickerTarget?
 
+    @State private var showSavePresetSheet: Bool = false
+    @State private var newPresetName: String = ""
+    @State private var savePresetError: String?
+    @State private var showDeletePresetSheet: Bool = false
+    @State private var presetIDToDelete: UUID?
+
     private var itemProfile: Profile {
         appState.profiles.first(where: { $0.id == item.profileID }) ?? appState.activeProfile
+    }
+
+    private var activePresetName: String? {
+        guard let id = selectedPresetID else { return nil }
+        return appState.thumbnailPromptPresets.first(where: { $0.id == id })?.name
     }
 
     public var body: some View {
@@ -234,6 +253,10 @@ private struct UploadQueueItemInspector: View {
                 TextField("Video Title (leave empty to use filename on upload)", text: $title)
                     .textFieldStyle(.roundedBorder)
 
+                // Section 7: AI Thumbnail Prompt (Thumbnail Description, 1..10 Prompt Images, Presets, Generate button)
+                aiThumbnailPromptSection
+
+                // Section 8: After AI Thumbnail Generation section — Privacy + Category popup + Default checkbox
                 HStack(spacing: 16) {
                     Picker("Privacy", selection: $privacyStatus) {
                         Text("Private").tag(YouTubePrivacyStatus.private)
@@ -317,9 +340,7 @@ private struct UploadQueueItemInspector: View {
             if tagsText != joined { tagsText = joined }
         }
         .onChange(of: item.localThumbnailFilename) { _, _ in loadThumbnailPreview() }
-        .sheet(item: $moviePickerTarget, onDismiss: {
-            // Security-scoped access is cleaned up inside MovieThumbnailFramePickerSheet on disappear
-        }) { target in
+        .sheet(item: $moviePickerTarget) { target in
             MovieThumbnailFramePickerSheet(
                 movieURL: target.url,
                 didStartSecurityScope: target.didStartSecurityScope,
@@ -335,6 +356,318 @@ private struct UploadQueueItemInspector: View {
                     }
                 }
             )
+        }
+        .sheet(isPresented: $showSavePresetSheet) {
+            SaveThumbnailPresetSheet(
+                presetName: $newPresetName,
+                errorMessage: $savePresetError,
+                imageCount: promptImages.count,
+                onSave: {
+                    do {
+                        let created = try appState.saveThumbnailPreset(
+                            name: newPresetName,
+                            promptDescription: thumbnailPromptDescription,
+                            images: promptImages
+                        )
+                        selectedPresetID = created.id
+                        persistEditsQuietly()
+                        showSavePresetSheet = false
+                    } catch {
+                        savePresetError = error.localizedDescription
+                    }
+                }
+            )
+        }
+        .sheet(isPresented: $showDeletePresetSheet) {
+            DeleteThumbnailPresetSheet(
+                presets: appState.thumbnailPromptPresets,
+                selectedID: $presetIDToDelete,
+                onDelete: { id in
+                    appState.deleteThumbnailPreset(id: id)
+                    if selectedPresetID == id {
+                        selectedPresetID = nil
+                        persistEditsQuietly()
+                    }
+                    showDeletePresetSheet = false
+                }
+            )
+        }
+    }
+
+    // MARK: - Section 7: AI Thumbnail Prompt UI
+
+    private var aiThumbnailPromptSection: some View {
+        let _ = promptImagesRevision
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("AI Thumbnail Prompt", systemImage: "wand.and.stars")
+                    .font(.subheadline.bold())
+
+                Spacer()
+
+                Menu {
+                    ForEach(appState.thumbnailPromptPresets) { preset in
+                        Button {
+                            applyPreset(preset)
+                        } label: {
+                            HStack {
+                                Text(preset.name)
+                                if selectedPresetID == preset.id {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+
+                    if !appState.thumbnailPromptPresets.isEmpty {
+                        Divider()
+                    }
+
+                    Button("Save Preset...") {
+                        newPresetName = ""
+                        savePresetError = nil
+                        showSavePresetSheet = true
+                    }
+
+                    Button("Delete Preset...") {
+                        presetIDToDelete = selectedPresetID ?? appState.thumbnailPromptPresets.first?.id
+                        showDeletePresetSheet = true
+                    }
+                    .disabled(appState.thumbnailPromptPresets.isEmpty)
+                } label: {
+                    if let activePresetName {
+                        Label("Preset: \(activePresetName)", systemImage: "slider.horizontal.3")
+                    } else {
+                        Label("Preset", systemImage: "slider.horizontal.3")
+                    }
+                }
+                .menuStyle(.borderedButton)
+                .frame(maxWidth: 240)
+            }
+
+            // 7a & 7b: Expandable multi-line Thumbnail Description text block
+            Text("Thumbnail Description")
+                .font(.caption.bold())
+                .foregroundStyle(.secondary)
+
+            TextField(
+                "Describe your thumbnail layout, text, and colors (refer to images below as Image 1, Image 2, etc.)...",
+                text: $thumbnailPromptDescription,
+                axis: .vertical
+            )
+            .lineLimit(3...12)
+            .textFieldStyle(.plain)
+            .padding(8)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color.secondary.opacity(0.35), lineWidth: 1)
+            )
+
+            // 7c: Horizontally scrollable Prompt Images (1..10) + Add Image placeholder
+            HStack {
+                Text("Prompt Images (\(promptImages.count)/\(ThumbnailPromptImageRef.maxAllowedCount))")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("Max image size: 1280×720")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            ScrollView(.horizontal, showsIndicators: true) {
+                HStack(alignment: .top, spacing: 10) {
+                    ForEach(Array(promptImages.enumerated()), id: \.element.id) { index, imgRef in
+                        PromptImageCardView(
+                            number: index + 1,
+                            imageRef: imgRef,
+                            isHovered: hoveredPromptImageID == imgRef.id,
+                            onHoverChanged: { hovering in
+                                if hovering {
+                                    hoveredPromptImageID = imgRef.id
+                                } else if hoveredPromptImageID == imgRef.id {
+                                    hoveredPromptImageID = nil
+                                }
+                            },
+                            onRemove: {
+                                removePromptImage(at: index)
+                            },
+                            onRelinkMissing: {
+                                relinkMissingPromptImage(at: index)
+                            }
+                        )
+                    }
+
+                    if promptImages.count < ThumbnailPromptImageRef.maxAllowedCount {
+                        Button {
+                            addPromptImagesFromPicker()
+                        } label: {
+                            VStack(spacing: 5) {
+                                Image(systemName: "plus")
+                                    .font(.title3.weight(.semibold))
+                                Text("Add Image")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .foregroundStyle(.secondary)
+                            .frame(width: 120, height: 68)
+                            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7)
+                                    .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [5, 3]))
+                                    .foregroundStyle(Color.secondary.opacity(0.45))
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 7))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Add a prompt reference image (up to 10 images, max 1280×720)")
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
+            // Full file path (or old filename when missing) shown below the image on hover
+            hoveredImageCaptionView
+
+            // 7g: Generate AI Thumbnail button near the bottom of the AI Thumbnail Prompt section, above Description
+            HStack {
+                Button {
+                    runGenerateThumbnail()
+                } label: {
+                    Label("Generate AI Thumbnail", systemImage: "sparkles")
+                        .fontWeight(.semibold)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(item.status == .generatingThumbnail || item.status == .uploading)
+
+                if item.status == .generatingThumbnail {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Generating thumbnail...")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+            }
+            .padding(.top, 2)
+        }
+        .padding(12)
+        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.secondary.opacity(0.22), lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private var hoveredImageCaptionView: some View {
+        if let hoveredID = hoveredPromptImageID,
+           let idx = promptImages.firstIndex(where: { $0.id == hoveredID }) {
+            let ref = promptImages[idx]
+            if ref.existsOnDisk {
+                Text(ref.filePath)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
+            } else {
+                HStack(spacing: 4) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.yellow)
+                        .font(.caption2)
+                    Text("Missing file: \(ref.oldFilename) — click image to locate replacement")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
+            }
+        } else if !promptImages.isEmpty {
+            Text("Hover an image to view its file path or remove it.")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
+        }
+    }
+
+    private func applyPreset(_ preset: ThumbnailPromptPreset) {
+        selectedPresetID = preset.id
+        thumbnailPromptDescription = preset.promptDescription
+        promptImages = Array(preset.images.prefix(ThumbnailPromptImageRef.maxAllowedCount))
+        promptImagesRevision &+= 1
+        actionError = nil
+        persistEditsQuietly()
+    }
+
+    private func addPromptImagesFromPicker() {
+        let remainingSlots = ThumbnailPromptImageRef.maxAllowedCount - promptImages.count
+        guard remainingSlots > 0 else { return }
+
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = remainingSlots > 1
+        panel.prompt = "Add Prompt Image"
+        guard panel.runModal() == .OK else { return }
+
+        var addedAny = false
+        for url in panel.urls.prefix(remainingSlots) {
+            do {
+                let ref = try AppState.makeValidatedPromptImageRef(from: url)
+                promptImages.append(ref)
+                addedAny = true
+            } catch {
+                actionError = error.localizedDescription
+                break
+            }
+        }
+        if addedAny {
+            actionError = nil
+            promptImagesRevision &+= 1
+            persistEditsQuietly()
+        }
+    }
+
+    private func removePromptImage(at index: Int) {
+        guard promptImages.indices.contains(index) else { return }
+        let removedID = promptImages[index].id
+        promptImages.remove(at: index)
+        if hoveredPromptImageID == removedID {
+            hoveredPromptImageID = nil
+        }
+        promptImagesRevision &+= 1
+        persistEditsQuietly()
+    }
+
+    private func relinkMissingPromptImage(at index: Int) {
+        guard promptImages.indices.contains(index) else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Locate Image"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            var updatedRef = try AppState.makeValidatedPromptImageRef(from: url)
+            updatedRef.id = promptImages[index].id
+            promptImages[index] = updatedRef
+            promptImagesRevision &+= 1
+            actionError = nil
+            persistEditsQuietly()
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    private func persistEditsQuietly() {
+        let updated = buildEditedItem()
+        Task {
+            try? await appState.uploadQueueManager.updateItem(updated)
         }
     }
 
@@ -393,6 +726,10 @@ private struct UploadQueueItemInspector: View {
         tagsText = item.tags.joined(separator: ", ")
         privacyStatus = item.privacyStatus
         categoryID = item.categoryID
+        thumbnailPromptDescription = item.thumbnailPromptDescription ?? ""
+        promptImages = item.thumbnailPromptImages ?? []
+        selectedPresetID = item.selectedThumbnailPresetID
+        hoveredPromptImageID = nil
         actionError = nil
         loadThumbnailPreview()
     }
@@ -404,6 +741,10 @@ private struct UploadQueueItemInspector: View {
         copy.tags = tagsText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         copy.privacyStatus = privacyStatus
         copy.categoryID = categoryID
+        let trimmedPrompt = thumbnailPromptDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        copy.thumbnailPromptDescription = trimmedPrompt.isEmpty ? nil : thumbnailPromptDescription
+        copy.thumbnailPromptImages = promptImages.isEmpty ? nil : Array(promptImages.prefix(ThumbnailPromptImageRef.maxAllowedCount))
+        copy.selectedThumbnailPresetID = selectedPresetID
         return copy
     }
 
@@ -435,9 +776,11 @@ private struct UploadQueueItemInspector: View {
             return
         }
         actionError = nil
+        let edited = buildEditedItem()
         let profile = itemProfile
         Task {
             do {
+                try await appState.uploadQueueManager.updateItem(edited)
                 let updated = try await appState.runTranscribeAndOptionalAutoThumbnail(
                     itemID: item.id,
                     profile: profile
@@ -534,6 +877,175 @@ private struct UploadQueueItemInspector: View {
         } else if let str = String(data: item.videoFileBookmark, encoding: .utf8), let url = URL(string: str) {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }
+    }
+}
+
+// MARK: - 6a. Prompt Image Card & Preset Dialogs
+
+private struct PromptImageCardView: View {
+    let number: Int
+    let imageRef: ThumbnailPromptImageRef
+    let isHovered: Bool
+    let onHoverChanged: (Bool) -> Void
+    let onRemove: () -> Void
+    let onRelinkMissing: () -> Void
+
+    var body: some View {
+        let loadedData = imageRef.loadImageData()
+        let decodedImage = loadedData.flatMap { NSImage(data: $0) }
+        let isMissing = (decodedImage == nil)
+
+        ZStack {
+            if let nsImage = decodedImage {
+                Image(nsImage: nsImage)
+                    .resizable()
+                    .aspectRatio(16 / 9, contentMode: .fill)
+                    .frame(width: 120, height: 68)
+                    .clipped()
+            } else {
+                Button {
+                    onRelinkMissing()
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.yellow)
+                        Text("Missing Image")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    .frame(width: 120, height: 68)
+                    .background(Color.orange.opacity(0.14))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(width: 120, height: 68)
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(isMissing ? Color.orange.opacity(0.75) : Color.secondary.opacity(0.35), lineWidth: 1)
+        )
+        // Lower-right corner 1..10 badge
+        .overlay(alignment: .bottomTrailing) {
+            Text("\(number)")
+                .font(.caption2.bold().monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 4))
+                .padding(4)
+                .allowsHitTesting(false)
+        }
+        // Hover "×" button to remove image from the list
+        .overlay(alignment: .topTrailing) {
+            if isHovered {
+                Button {
+                    onRemove()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16, weight: .bold))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, Color.black.opacity(0.78))
+                }
+                .buttonStyle(.plain)
+                .padding(4)
+                .help("Remove Image \(number)")
+            }
+        }
+        .onHover { hovering in
+            onHoverChanged(hovering)
+        }
+        .help(isMissing ? imageRef.oldFilename : imageRef.filePath)
+    }
+}
+
+private struct SaveThumbnailPresetSheet: View {
+    @Binding var presetName: String
+    @Binding var errorMessage: String?
+    let imageCount: Int
+    let onSave: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Save Thumbnail Preset")
+                .font(.headline)
+
+            Text("Saves the current Thumbnail Description and \(imageCount) prompt image file path\(imageCount == 1 ? "" : "s") (max 1280×720). Preset names must be unique.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            TextField("Unique Preset Name", text: $presetName)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    onSave()
+                }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            HStack {
+                Button("Cancel") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button("Save Preset") {
+                    onSave()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 400)
+    }
+}
+
+private struct DeleteThumbnailPresetSheet: View {
+    let presets: [ThumbnailPromptPreset]
+    @Binding var selectedID: UUID?
+    let onDelete: (UUID) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Delete Thumbnail Preset")
+                .font(.headline)
+
+            Picker("Preset", selection: $selectedID) {
+                ForEach(presets) { preset in
+                    Text(preset.name).tag(Optional(preset.id))
+                }
+            }
+
+            HStack {
+                Button("Cancel") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button("Delete Preset", role: .destructive) {
+                    if let id = selectedID {
+                        onDelete(id)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .disabled(selectedID == nil)
+            }
+        }
+        .padding(18)
+        .frame(width: 380)
     }
 }
 

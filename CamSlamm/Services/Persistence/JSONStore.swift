@@ -40,6 +40,14 @@ public actor JSONStore {
         try load([UploadQueueItem].self, filename: "upload_queue.json") ?? []
     }
 
+    public func saveThumbnailPresets(_ presets: [ThumbnailPromptPreset]) throws {
+        try save(presets, filename: "thumbnail_presets.json")
+    }
+
+    public func loadThumbnailPresets() throws -> [ThumbnailPromptPreset] {
+        try load([ThumbnailPromptPreset].self, filename: "thumbnail_presets.json") ?? []
+    }
+
     public func thumbnailsDirectory() throws -> URL {
         let dir = baseDirectory.appendingPathComponent("thumbnails", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

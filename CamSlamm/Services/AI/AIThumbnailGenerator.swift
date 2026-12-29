@@ -48,6 +48,94 @@ public enum ThumbnailImageProcessor {
         return fallback
     }
 
+    public static func pixelDimensions(of rawImageData: Data) -> (width: Int, height: Int)? {
+        guard let source = CGImageSourceCreateWithData(rawImageData as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int,
+              let h = props[kCGImagePropertyPixelHeight] as? Int,
+              w > 0, h > 0 else {
+            return nil
+        }
+        return (w, h)
+    }
+
+    /// Enforces that a prompt image is readable and its dimensions do not exceed `1280×720`.
+    @discardableResult
+    public static func validatePromptImageDimensions(
+        data: Data,
+        filename: String
+    ) throws -> (width: Int, height: Int) {
+        guard let dims = pixelDimensions(of: data) else {
+            throw ThumbnailPresetError.invalidImageFile(filename)
+        }
+        if dims.width > ThumbnailPromptImageRef.maxPixelWidth || dims.height > ThumbnailPromptImageRef.maxPixelHeight {
+            throw ThumbnailPresetError.imageExceedsMaxDimensions(
+                filename: filename,
+                width: dims.width,
+                height: dims.height
+            )
+        }
+        return dims
+    }
+
+    /// Normalizes a prompt image to PNG/JPEG/WebP within `1280×720` for Gemini / OpenAI multimodal upload.
+    public static func normalizePromptImageForAPI(
+        _ rawData: Data
+    ) throws -> (data: Data, mimeType: String, fileExtension: String) {
+        let detected = detectSupportedWebImageFormat(for: rawData)
+        if let detected,
+           let dims = pixelDimensions(of: rawData),
+           dims.width <= ThumbnailPromptImageRef.maxPixelWidth,
+           dims.height <= ThumbnailPromptImageRef.maxPixelHeight {
+            return (rawData, detected.mimeType, detected.ext)
+        }
+
+        guard let ci = CIImage(data: rawData) else {
+            throw AIServiceError.imageDecodingFailed
+        }
+        let extent = ci.extent
+        guard extent.width > 0, extent.height > 0 else {
+            throw AIServiceError.imageDecodingFailed
+        }
+        let scale = min(
+            1.0,
+            min(
+                CGFloat(ThumbnailPromptImageRef.maxPixelWidth) / extent.width,
+                CGFloat(ThumbnailPromptImageRef.maxPixelHeight) / extent.height
+            )
+        )
+        let scaled = scale < 1.0
+            ? ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            : ci
+        let outRect = CGRect(
+            x: 0,
+            y: 0,
+            width: max(1, Int(scaled.extent.width.rounded())),
+            height: max(1, Int(scaled.extent.height.rounded()))
+        )
+        let shifted = scaled.transformed(by: CGAffineTransform(translationX: -scaled.extent.minX, y: -scaled.extent.minY))
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let context = CIContext(options: [.workingColorSpace: colorSpace, .outputColorSpace: colorSpace])
+        guard let cg = context.createCGImage(shifted, from: outRect),
+              let png = encodePNG(cgImage: cg) else {
+            throw AIServiceError.imageEncodingFailed
+        }
+        return (png, "image/png", "png")
+    }
+
+    private static func detectSupportedWebImageFormat(for data: Data) -> (mimeType: String, ext: String)? {
+        if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) {
+            return ("image/png", "png")
+        }
+        if data.starts(with: [0xFF, 0xD8]) {
+            return ("image/jpeg", "jpg")
+        }
+        if data.count >= 12 && data.starts(with: [0x52, 0x49, 0x46, 0x46]) {
+            return ("image/webp", "webp")
+        }
+        return nil
+    }
+
     private static func aspectFill(_ image: CIImage, into rect: CGRect) -> CIImage {
         let src = image.extent
         guard src.width > 0, src.height > 0 else { return image }
@@ -80,6 +168,32 @@ public enum ThumbnailImageProcessor {
         guard CGImageDestinationFinalize(dest) else { return nil }
         return data as Data
     }
+
+    private static func encodePNG(cgImage: CGImage) -> Data? {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            data as CFMutableData,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return data as Data
+    }
+}
+
+public struct NumberedPromptImagePayload: Sendable, Equatable {
+    /// 1-based badge number (`1 ... 10`) matching the UI thumbnail prompt strip.
+    public let number: Int
+    public let data: Data
+
+    public init(number: Int, data: Data) {
+        self.number = number
+        self.data = data
+    }
 }
 
 // MARK: - BYOK AI Thumbnail Generator (Gemini & OpenAI)
@@ -107,10 +221,13 @@ public final class AIThumbnailGenerator: Sendable {
     }
 
     /// Generates a YouTube-ready `1280×720` JPEG (`< 2 MB`) thumbnail using the profile's `ThumbnailTemplate`,
-    /// video topic/title, optional reference image bytes, and optional captured camera frame JPEG bytes.
+    /// video topic/summary, optional custom `promptDescription`, up to 10 numbered prompt images (`1...10`),
+    /// optional reference image bytes, and optional captured camera frame JPEG bytes.
     public func generateThumbnailJPEG(
         topic: String,
         template: ThumbnailTemplate,
+        customPromptDescription: String? = nil,
+        numberedPromptImages: [NumberedPromptImagePayload] = [],
         referenceImageData: Data? = nil,
         cameraFrameJPEGData: Data? = nil
     ) async throws -> Data {
@@ -121,9 +238,12 @@ public final class AIThumbnailGenerator: Sendable {
             throw AIServiceError.missingAPIKey(effectiveProvider)
         }
 
+        let cappedPromptImages = Array(numberedPromptImages.prefix(ThumbnailPromptImageRef.maxAllowedCount))
         let prompt = Self.buildThumbnailPrompt(
             topic: topic,
             template: template,
+            customPromptDescription: customPromptDescription,
+            numberedImageNumbers: cappedPromptImages.map(\.number),
             hasReferenceImage: referenceImageData != nil,
             hasCameraFrame: cameraFrameJPEGData != nil
         )
@@ -134,13 +254,15 @@ public final class AIThumbnailGenerator: Sendable {
             rawImageData = try await generateWithGemini(
                 prompt: prompt,
                 apiKey: apiKey,
+                numberedPromptImages: cappedPromptImages,
                 referenceImageData: referenceImageData,
                 cameraFrameJPEGData: cameraFrameJPEGData
             )
         case .openAI:
             rawImageData = try await generateWithOpenAI(
                 prompt: prompt,
-                apiKey: apiKey
+                apiKey: apiKey,
+                numberedPromptImages: cappedPromptImages
             )
         }
 
@@ -150,21 +272,42 @@ public final class AIThumbnailGenerator: Sendable {
     public static func buildThumbnailPrompt(
         topic: String,
         template: ThumbnailTemplate,
+        customPromptDescription: String? = nil,
+        numberedImageNumbers: [Int] = [],
         hasReferenceImage: Bool,
         hasCameraFrame: Bool
     ) -> String {
         var lines: [String] = [
-            "Design a high-click-through 16:9 YouTube video thumbnail.",
-            "Video topic / hook: \(topic.trimmingCharacters(in: .whitespacesAndNewlines))."
+            "Design a high-click-through 16:9 YouTube video thumbnail."
         ]
+
+        let cleanCustom = customPromptDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !cleanCustom.isEmpty {
+            lines.append("Thumbnail Description & Creative Instructions: \(cleanCustom)")
+        }
+
+        let cleanTopic = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTopic.isEmpty {
+            lines.append("Video topic / context: \(cleanTopic).")
+        }
+
+        if !numberedImageNumbers.isEmpty {
+            let mapping = numberedImageNumbers.enumerated()
+                .map { offset, num in "attachment #\(offset + 1) corresponds to Image \(num)" }
+                .joined(separator: ", ")
+            lines.append("You are provided \(numberedImageNumbers.count) numbered prompt image(s) (\(mapping)). Whenever the instructions refer to an image by number (e.g. 'Image 1', '#1', 'image 2'), incorporate that exact numbered prompt image.")
+        }
+
         let style = template.stylePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !style.isEmpty {
             lines.append("Channel visual style: \(style)")
         }
-        if template.maxTextWords <= 0 {
-            lines.append("Do not include any text on the image.")
-        } else {
-            lines.append("Use at most \(template.maxTextWords) bold, high-contrast words on the thumbnail.")
+        if cleanCustom.isEmpty {
+            if template.maxTextWords <= 0 {
+                lines.append("Do not include any text on the image.")
+            } else {
+                lines.append("Use at most \(template.maxTextWords) bold, high-contrast words on the thumbnail.")
+            }
         }
         if hasReferenceImage {
             lines.append("Match the layout aesthetic and branding cues from the provided reference image.")
@@ -181,6 +324,7 @@ public final class AIThumbnailGenerator: Sendable {
     private func generateWithGemini(
         prompt: String,
         apiKey: String,
+        numberedPromptImages: [NumberedPromptImagePayload],
         referenceImageData: Data?,
         cameraFrameJPEGData: Data?
     ) async throws -> Data {
@@ -190,6 +334,16 @@ public final class AIThumbnailGenerator: Sendable {
         }
 
         var parts: [[String: Any]] = [["text": prompt]]
+        for item in numberedPromptImages {
+            let normalized = try ThumbnailImageProcessor.normalizePromptImageForAPI(item.data)
+            parts.append(["text": "Image \(item.number):"])
+            parts.append([
+                "inline_data": [
+                    "mime_type": normalized.mimeType,
+                    "data": normalized.data.base64EncodedString()
+                ]
+            ])
+        }
         if let referenceImageData {
             parts.append([
                 "inline_data": [
@@ -243,12 +397,21 @@ public final class AIThumbnailGenerator: Sendable {
         return imageData
     }
 
-    // MARK: - OpenAI Image API (`images/generations`)
+    // MARK: - OpenAI Image API (`images/generations` & `images/edits` for multi-image prompts)
 
     private func generateWithOpenAI(
         prompt: String,
-        apiKey: String
+        apiKey: String,
+        numberedPromptImages: [NumberedPromptImagePayload]
     ) async throws -> Data {
+        if !numberedPromptImages.isEmpty {
+            return try await generateWithOpenAIMultipartEdits(
+                prompt: prompt,
+                apiKey: apiKey,
+                numberedPromptImages: numberedPromptImages
+            )
+        }
+
         guard let url = URL(string: "https://api.openai.com/v1/images/generations") else {
             throw AIServiceError.invalidResponse
         }
@@ -281,6 +444,65 @@ public final class AIThumbnailGenerator: Sendable {
             ]
             return try await performOpenAIImageRequest(url: url, payload: fallbackPayload, apiKey: apiKey)
         }
+    }
+
+    private func generateWithOpenAIMultipartEdits(
+        prompt: String,
+        apiKey: String,
+        numberedPromptImages: [NumberedPromptImagePayload]
+    ) async throws -> Data {
+        guard let url = URL(string: "https://api.openai.com/v1/images/edits") else {
+            throw AIServiceError.invalidResponse
+        }
+
+        let boundary = "CamSlammBoundary-\(UUID().uuidString)"
+        var body = Data()
+
+        func appendField(name: String, value: String) {
+            body.append(Data("--\(boundary)\r\n".utf8))
+            body.append(Data("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8))
+            body.append(Data("\(value)\r\n".utf8))
+        }
+
+        appendField(name: "model", value: openAIImageModel)
+        appendField(name: "prompt", value: prompt)
+        appendField(name: "n", value: "1")
+        appendField(name: "size", value: "1536x1024")
+        appendField(name: "quality", value: "medium")
+
+        let imageFieldName = numberedPromptImages.count == 1 ? "image" : "image[]"
+        for entry in numberedPromptImages {
+            let normalized = try ThumbnailImageProcessor.normalizePromptImageForAPI(entry.data)
+            let filename = "image_\(entry.number).\(normalized.fileExtension)"
+            body.append(Data("--\(boundary)\r\n".utf8))
+            body.append(Data("Content-Disposition: form-data; name=\"\(imageFieldName)\"; filename=\"\(filename)\"\r\n".utf8))
+            body.append(Data("Content-Type: \(normalized.mimeType)\r\n\r\n".utf8))
+            body.append(normalized.data)
+            body.append(Data("\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)--\r\n".utf8))
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.httpBody = body
+
+        let (data, response) = try await urlSession.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw AIServiceError.invalidResponse
+        }
+        guard (200...299).contains(http.statusCode) else {
+            let msg = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
+            throw AIServiceError.httpError(http.statusCode, msg)
+        }
+
+        let decoded = try JSONDecoder().decode(OpenAIImageResponse.self, from: data)
+        guard let b64 = decoded.data.first?.b64JSON,
+              let imageData = Data(base64Encoded: b64) else {
+            throw AIServiceError.imageDecodingFailed
+        }
+        return imageData
     }
 
     private func performOpenAIImageRequest(

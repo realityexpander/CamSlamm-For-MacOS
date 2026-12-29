@@ -338,9 +338,20 @@ public final class UploadQueueManager {
                 cameraFrameData = try? Data(contentsOf: camURL)
             }
 
+            var numberedPayloads: [NumberedPromptImagePayload] = []
+            if let refs = item.thumbnailPromptImages {
+                for (offset, ref) in refs.prefix(ThumbnailPromptImageRef.maxAllowedCount).enumerated() {
+                    if let bytes = ref.loadImageData() {
+                        numberedPayloads.append(NumberedPromptImagePayload(number: offset + 1, data: bytes))
+                    }
+                }
+            }
+
             let jpegData = try await thumbnailGenerator.generateThumbnailJPEG(
                 topic: topic,
                 template: template,
+                customPromptDescription: item.thumbnailPromptDescription,
+                numberedPromptImages: numberedPayloads,
                 referenceImageData: referenceData,
                 cameraFrameJPEGData: cameraFrameData
             )

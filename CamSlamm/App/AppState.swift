@@ -95,6 +95,7 @@ public final class AppState {
     public var isSearchLayersFocused: Bool = false
     public var isCameraSwitcherVisible: Bool = false
     public private(set) var configuredAIProviders: [AIImageProvider] = []
+    public private(set) var thumbnailPromptPresets: [ThumbnailPromptPreset] = []
 
     @ObservationIgnored public var openWindowHandler: (@MainActor (String) -> Void)?
 
@@ -286,6 +287,7 @@ public final class AppState {
                 }
             }
             try await uploadQueueManager.load()
+            thumbnailPromptPresets = (try? await store.loadThumbnailPresets()) ?? []
             preloadActiveAssets()
             if startHardwareEnabled {
                 await refreshPermissionsAndDevices()
@@ -1928,6 +1930,75 @@ public final class AppState {
         )
     }
 
+    // MARK: - AI Thumbnail Prompt Images (<= 1280x720) & Presets
+
+    public static func makeValidatedPromptImageRef(from url: URL) throws -> ThumbnailPromptImageRef {
+        let started = url.startAccessingSecurityScopedResource()
+        defer {
+            if started { url.stopAccessingSecurityScopedResource() }
+        }
+        guard let rawData = try? Data(contentsOf: url), !rawData.isEmpty else {
+            throw ThumbnailPresetError.invalidImageFile(url.lastPathComponent)
+        }
+        _ = try ThumbnailImageProcessor.validatePromptImageDimensions(
+            data: rawData,
+            filename: url.lastPathComponent
+        )
+        let bookmark = try? BookmarkHelper.createBookmark(for: url)
+        return ThumbnailPromptImageRef(filePath: url.path, bookmark: bookmark)
+    }
+
+    public func loadThumbnailPresets() async {
+        thumbnailPromptPresets = (try? await store.loadThumbnailPresets()) ?? []
+    }
+
+    @discardableResult
+    public func saveThumbnailPreset(
+        name: String,
+        promptDescription: String,
+        images: [ThumbnailPromptImageRef]
+    ) throws -> ThumbnailPromptPreset {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw ThumbnailPresetError.emptyName
+        }
+        if thumbnailPromptPresets.contains(where: { $0.name.caseInsensitiveCompare(trimmedName) == .orderedSame }) {
+            throw ThumbnailPresetError.duplicateName(trimmedName)
+        }
+        if images.count > ThumbnailPromptImageRef.maxAllowedCount {
+            throw ThumbnailPresetError.tooManyImages(ThumbnailPromptImageRef.maxAllowedCount)
+        }
+        for img in images {
+            if let data = img.loadImageData() {
+                _ = try ThumbnailImageProcessor.validatePromptImageDimensions(
+                    data: data,
+                    filename: img.oldFilename
+                )
+            }
+        }
+
+        let created = ThumbnailPromptPreset(
+            name: trimmedName,
+            promptDescription: promptDescription,
+            images: images
+        )
+        thumbnailPromptPresets.append(created)
+        persistThumbnailPresetsAsync()
+        return created
+    }
+
+    public func deleteThumbnailPreset(id: UUID) {
+        thumbnailPromptPresets.removeAll { $0.id == id }
+        persistThumbnailPresetsAsync()
+    }
+
+    private func persistThumbnailPresetsAsync() {
+        let snapshot = thumbnailPromptPresets
+        Task {
+            try? await store.saveThumbnailPresets(snapshot)
+        }
+    }
+
     public func saveStillPhotoFrame() {
         guard requireProAccess() else {
             return
@@ -2018,7 +2089,7 @@ public final class AppState {
         }
     }
 
-    private func handleCanvasHotkey(_ action: CanvasHotkeyAction) {
+    public func handleCanvasHotkey(_ action: CanvasHotkeyAction) {
         switch action {
         case .switchCamera(let index):
             switchCamera(index: index)
@@ -2028,6 +2099,8 @@ public final class AppState {
             togglePrimaryVideoPlayPause()
         case .publishPreviewMode:
             publishPreviewMode()
+        case .cancelPreviewMode:
+            cancelPreviewMode()
         case .nudgeOverlay(let dx, let dy):
             nudgeSelectedOverlay(dx: dx, dy: dy)
         }

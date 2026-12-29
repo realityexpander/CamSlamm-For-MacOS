@@ -245,7 +245,7 @@ public struct MainStudioWindowView: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "eye")
-                        Text("Cancel Edits (esc)")
+                        Text("Cancel Edits ⌘-esc")
                         Text("␛")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
@@ -253,7 +253,7 @@ public struct MainStudioWindowView: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(.orange)
-                .help("Cancel Preview Mode and revert staged edits (Esc)")
+                .help("Cancel Preview Mode and revert staged edits (⌘-esc)")
 
                 Button {
                     appState.publishPreviewMode()
@@ -366,7 +366,7 @@ private struct LiveCanvasView: View {
 
                 // Preview Mode indicator banner
                 if appState.presentation.isPreviewMode && !appState.isChromeHidden {
-                    Text("PREVIEW MODE — Press ⌘⏎ to Publish Live, or Esc (␛) to Cancel")
+                    Text("PREVIEW MODE — Press ⌘⏎ to Publish Live, or ⌘-esc (␛) to Cancel")
                         .font(.caption.bold())
                         .foregroundStyle(.black)
                         .padding(.horizontal, 10)

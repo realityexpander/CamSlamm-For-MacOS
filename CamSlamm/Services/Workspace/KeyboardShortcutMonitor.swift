@@ -6,7 +6,8 @@ public enum CanvasHotkeyAction: Equatable, Sendable {
     case switchCamera(index: Int)            // 1–9 (no modifier)
     case toggleSplitScreenCamera(index: Int) // Shift + 1–9
     case toggleVideoPlayPause                // SPACE
-    case publishPreviewMode                  // Return (↵)
+    case publishPreviewMode                  // ⌘⏎ (menu command)
+    case cancelPreviewMode                   // ⌘-esc
     case nudgeOverlay(dx: CGFloat, dy: CGFloat) // Shift + Arrow keys
 }
 
@@ -49,6 +50,12 @@ public final class KeyboardShortcutMonitor {
             guard let self else { return event }
             if self.isCapturingCustomHotkey {
                 return event
+            }
+            // Command-Escape (⌘-esc) cancels Preview Mode from any studio window/panel (unless a modal sheet is open).
+            let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 53 && cleanMods == .command && NSApp.keyWindow?.attachedSheet == nil {
+                self.onAction?(.cancelPreviewMode)
+                return nil
             }
             if !Self.shouldIgnoreCustomSoundHotkeys(in: NSApp.keyWindow) {
                 let mask = Self.modifierMask(from: event.modifierFlags)
@@ -187,6 +194,11 @@ public final class KeyboardShortcutMonitor {
         modifierFlags: NSEvent.ModifierFlags
     ) -> CanvasHotkeyAction? {
         let relevant = modifierFlags.intersection([.command, .option, .control, .shift])
+
+        // Command-Escape (⌘-esc, keyCode 53) -> Cancel Preview Mode.
+        if relevant == .command && keyCode == 53 {
+            return .cancelPreviewMode
+        }
 
         // Reject if Command, Option, or Control is held (those are handled by SwiftUI .commands menu items).
         if relevant.contains(.command) || relevant.contains(.option) || relevant.contains(.control) {

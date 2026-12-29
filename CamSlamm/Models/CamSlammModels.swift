@@ -518,6 +518,124 @@ public enum UploadItemStatus: String, Codable, Sendable {
     case failed
 }
 
+public struct ThumbnailPromptImageRef: Identifiable, Codable, Equatable, Sendable {
+    public static let maxAllowedCount: Int = 10
+    public static let maxPixelWidth: Int = 1280
+    public static let maxPixelHeight: Int = 720
+
+    public var id: UUID
+    public var filePath: String
+    public var bookmark: Data?
+
+    public init(id: UUID = UUID(), filePath: String, bookmark: Data? = nil) {
+        self.id = id
+        self.filePath = filePath
+        self.bookmark = bookmark
+    }
+
+    public var oldFilename: String {
+        let name = (filePath as NSString).lastPathComponent
+        return name.isEmpty ? filePath : name
+    }
+
+    /// Resolves and reads raw image bytes from disk (honoring App Sandbox security-scoped bookmarks
+    /// and treating files moved to Trash as missing). Returns `nil` if the file is missing/unreadable.
+    public func loadImageData() -> Data? {
+        if let bookmark {
+            var isStale = false
+            if let url = try? URL(
+                resolvingBookmarkData: bookmark,
+                options: [.withSecurityScope, .withoutUI],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            ) {
+                let started = url.startAccessingSecurityScopedResource()
+                defer {
+                    if started { url.stopAccessingSecurityScopedResource() }
+                }
+                if !url.path.contains("/.Trash/") && FileManager.default.fileExists(atPath: url.path),
+                   let data = try? Data(contentsOf: url), !data.isEmpty {
+                    return data
+                }
+            }
+        }
+        guard !filePath.isEmpty,
+              !filePath.contains("/.Trash/"),
+              FileManager.default.fileExists(atPath: filePath),
+              let data = try? Data(contentsOf: URL(fileURLWithPath: filePath)),
+              !data.isEmpty else {
+            return nil
+        }
+        return data
+    }
+
+    public var existsOnDisk: Bool {
+        if let bookmark {
+            var isStale = false
+            if let url = try? URL(
+                resolvingBookmarkData: bookmark,
+                options: [.withSecurityScope, .withoutUI],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            ) {
+                let started = url.startAccessingSecurityScopedResource()
+                defer {
+                    if started { url.stopAccessingSecurityScopedResource() }
+                }
+                if !url.path.contains("/.Trash/") && FileManager.default.fileExists(atPath: url.path) {
+                    return true
+                }
+            }
+        }
+        return !filePath.isEmpty && !filePath.contains("/.Trash/") && FileManager.default.fileExists(atPath: filePath)
+    }
+}
+
+public struct ThumbnailPromptPreset: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var promptDescription: String
+    public var images: [ThumbnailPromptImageRef]
+    public var createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        promptDescription: String,
+        images: [ThumbnailPromptImageRef],
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.promptDescription = promptDescription
+        self.images = Array(images.prefix(ThumbnailPromptImageRef.maxAllowedCount))
+        self.createdAt = createdAt
+    }
+}
+
+public enum ThumbnailPresetError: Error, LocalizedError, Equatable, Sendable {
+    case emptyName
+    case duplicateName(String)
+    case tooManyImages(Int)
+    case imageExceedsMaxDimensions(filename: String, width: Int, height: Int)
+    case invalidImageFile(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyName:
+            return "Please enter a unique name for the preset."
+        case .duplicateName(let name):
+            return "A preset named \"\(name)\" already exists. Please enter a unique name."
+        case .tooManyImages(let maxCount):
+            return "You can add at most \(maxCount) prompt images."
+        case .imageExceedsMaxDimensions(let filename, let width, let height):
+            return "\"\(filename)\" is \(width)×\(height). Prompt image sizes must not be more than 1280×720."
+        case .invalidImageFile(let filename):
+            return "Could not read image dimensions for \"\(filename)\"."
+        }
+    }
+}
+
 public struct UploadQueueItem: Identifiable, Codable, Sendable {
     public var id: UUID
     public var profileID: UUID
@@ -535,6 +653,9 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
 
     public var transcript: String?
     public var thumbnailPromptConcept: String?
+    public var thumbnailPromptDescription: String?
+    public var thumbnailPromptImages: [ThumbnailPromptImageRef]?
+    public var selectedThumbnailPresetID: UUID?
     public var localThumbnailFilename: String?
     public var cameraFrameFilename: String?
 
@@ -573,6 +694,9 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         categoryID: String = "22",
         transcript: String? = nil,
         thumbnailPromptConcept: String? = nil,
+        thumbnailPromptDescription: String? = nil,
+        thumbnailPromptImages: [ThumbnailPromptImageRef]? = nil,
+        selectedThumbnailPresetID: UUID? = nil,
         localThumbnailFilename: String? = nil,
         cameraFrameFilename: String? = nil,
         status: UploadItemStatus = .draft,
@@ -597,6 +721,9 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         self.categoryID = categoryID
         self.transcript = transcript
         self.thumbnailPromptConcept = thumbnailPromptConcept
+        self.thumbnailPromptDescription = thumbnailPromptDescription
+        self.thumbnailPromptImages = thumbnailPromptImages
+        self.selectedThumbnailPresetID = selectedThumbnailPresetID
         self.localThumbnailFilename = localThumbnailFilename
         self.cameraFrameFilename = cameraFrameFilename
         self.status = status

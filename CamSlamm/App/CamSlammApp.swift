@@ -67,6 +67,7 @@ private struct CamSlammCommands: Commands {
                 Button("Cancel Preview Edits") {
                     appState.cancelPreviewMode()
                 }
+                .keyboardShortcut(.escape, modifiers: [.command])
             }
 
             Button("Save Still Photo Frame...") {
