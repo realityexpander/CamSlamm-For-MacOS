@@ -6,6 +6,7 @@ import SwiftUI
 
 public struct UploadQueueWindowView: View {
     @Bindable var appState: AppState
+    @Environment(\.openWindow) private var openWindow
     @State private var selectedItemID: UUID?
     @State private var actionError: String?
 
@@ -69,6 +70,14 @@ public struct UploadQueueWindowView: View {
             }
         }
         .frame(minWidth: 740, minHeight: 480)
+        .onAppear {
+            appState.openWindowHandler = { [openWindow] windowID in
+                openWindow(id: windowID)
+            }
+        }
+        .onChange(of: appState.pendingOpenPreferencesRequest) { _, _ in
+            openWindow(id: CamSlammWindowID.preferences)
+        }
     }
 
     private func statusBadge(for status: UploadItemStatus) -> some View {
@@ -256,8 +265,7 @@ private struct UploadQueueItemInspector: View {
     }
 
     private func triggerUpload() {
-        guard appState.subscriptionManager.canRecordAndUpload else {
-            appState.showPaywallSheet = true
+        guard appState.requireProAccess() else {
             return
         }
         actionError = nil
@@ -273,6 +281,9 @@ private struct UploadQueueItemInspector: View {
     }
 
     private func runTranscribeAndDraft() {
+        guard appState.requireProAccess() else {
+            return
+        }
         actionError = nil
         let profile = appState.profiles.first(where: { $0.id == item.profileID }) ?? appState.activeProfile
         Task {
@@ -293,6 +304,9 @@ private struct UploadQueueItemInspector: View {
     }
 
     private func runGenerateThumbnail() {
+        guard appState.requireProAccess() else {
+            return
+        }
         actionError = nil
         let edited = buildEditedItem()
         let profile = appState.profiles.first(where: { $0.id == item.profileID }) ?? appState.activeProfile
@@ -335,39 +349,170 @@ private struct UploadQueueItemInspector: View {
 
 // MARK: - 7. Preferences Window
 
+/// Ensures the hosting `NSWindow` displays `"Preferences"` in a visible standard title bar and
+/// migrates any previously cached narrow frame to >= 700px wide once so all 5 tabs appear expanded on open.
+private struct PreferencesWindowConfigurator: NSViewRepresentable {
+    private static let widthMigratedKey = "com.camslamm.preferencesWidthMigratedV19"
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        Task { @MainActor [weak view] in
+            guard let window = view?.window else { return }
+            Self.configure(window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        Task { @MainActor [weak nsView] in
+            guard let window = nsView?.window else { return }
+            Self.configure(window)
+        }
+    }
+
+    @MainActor
+    private static func configure(_ window: NSWindow) {
+        if window.title != "Preferences" {
+            window.title = "Preferences"
+        }
+        if window.titleVisibility != .visible {
+            window.titleVisibility = .visible
+        }
+        window.titlebarAppearsTransparent = false
+
+        if !UserDefaults.standard.bool(forKey: widthMigratedKey) {
+            UserDefaults.standard.set(true, forKey: widthMigratedKey)
+            if window.frame.width < 660 {
+                var frame = window.frame
+                frame.size.width = 700
+                frame.size.height = max(frame.size.height, 500)
+                window.setFrame(frame, display: true, animate: false)
+            }
+        }
+    }
+}
+
 public struct PreferencesWindowView: View {
+    public static let collapsedTabThresholdWidth: CGFloat = 585
+
     @Bindable var appState: AppState
     @Environment(\.openWindow) private var openWindow
     @State private var geminiKey: String = ""
     @State private var openAIKey: String = ""
     @State private var keyStatus: String?
     @State private var oauthStatus: String?
+    @State private var containerWidth: CGFloat = 700
 
     public init(appState: AppState) {
         self.appState = appState
     }
 
     public var body: some View {
-        TabView {
-            profilesTab
-                .tabItem { Label("Profiles", systemImage: "person.2.crop.square.stack") }
+        VStack(spacing: 0) {
+            preferencesTabBar
+            Divider()
 
-            profileOutputTab
-                .tabItem { Label("Recording", systemImage: "record.circle") }
-
-            youTubeOAuthTab
-                .tabItem { Label("YouTube", systemImage: "play.rectangle.fill") }
-
-            aiThumbnailTab
-                .tabItem { Label("AI & Thumbnails", systemImage: "sparkles") }
-
-            PaywallView(subscriptionManager: appState.subscriptionManager)
-                .tabItem { Label("Subscription", systemImage: "creditcard") }
+            Group {
+                switch appState.selectedPreferencesTab {
+                case .profiles:
+                    profilesTab
+                case .recording:
+                    profileOutputTab
+                case .youtube:
+                    youTubeOAuthTab
+                case .aiThumbnails:
+                    aiThumbnailTab
+                case .subscription:
+                    PaywallView(subscriptionManager: appState.subscriptionManager)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 600, minHeight: 450)
+        .frame(minWidth: 380, idealWidth: 700, minHeight: 460)
+        .navigationTitle("Preferences")
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear {
+                        containerWidth = proxy.size.width
+                    }
+                    .onChange(of: proxy.size.width) { _, newWidth in
+                        containerWidth = newWidth
+                    }
+            }
+        )
+        .background(PreferencesWindowConfigurator().frame(width: 0, height: 0))
         .onAppear {
             geminiKey = (try? KeychainStore.loadAPIKey(for: .gemini)) ?? ""
             openAIKey = (try? KeychainStore.loadAPIKey(for: .openAI)) ?? ""
+        }
+    }
+
+    @ViewBuilder
+    private var preferencesTabBar: some View {
+        if containerWidth >= Self.collapsedTabThresholdWidth {
+            HStack(spacing: 4) {
+                ForEach(PreferencesTab.allCases) { tab in
+                    let isSelected = appState.selectedPreferencesTab == tab
+                    Button {
+                        appState.selectedPreferencesTab = tab
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: tab.systemImage)
+                                .font(.callout)
+                            Text(tab.title)
+                                .font(.callout.weight(isSelected ? .semibold : .regular))
+                                .lineLimit(1)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(isSelected ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
+                        )
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(.bar)
+        } else {
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(PreferencesTab.allCases) { tab in
+                        Button {
+                            appState.selectedPreferencesTab = tab
+                        } label: {
+                            Label(tab.title, systemImage: tab.systemImage)
+                                .labelStyle(.titleAndIcon)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: appState.selectedPreferencesTab.systemImage)
+                        Text(appState.selectedPreferencesTab.title)
+                            .fontWeight(.medium)
+                    }
+                }
+                .labelStyle(.titleAndIcon)
+                .menuStyle(.borderedButton)
+                .frame(maxWidth: 240)
+
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(.bar)
         }
     }
 
@@ -659,7 +804,7 @@ public struct PreferencesWindowView: View {
     }
 }
 
-// MARK: - 8. StoreKit 2 Paywall View
+// MARK: - 8. StoreKit 2 Paywall & Subscription Management View
 
 public struct PaywallView: View {
     @Bindable var subscriptionManager: SubscriptionManager
@@ -669,30 +814,160 @@ public struct PaywallView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "video.badge.waveform.fill")
-                .font(.system(size: 46))
-                .foregroundStyle(Color.accentColor)
+        ScrollView {
+            VStack(spacing: 16) {
+                Image(systemName: "video.badge.waveform.fill")
+                    .font(.system(size: 42))
+                    .foregroundStyle(Color.accentColor)
 
-            Text("CamSlamm Pro")
-                .font(.title.bold())
+                Text("CamSlamm Pro")
+                    .font(.title.bold())
 
-            Text("Multi-camera recording, GPU overlays, on-device transcription, BYOK AI thumbnails, and YouTube uploads — 100% local on your Mac.")
-                .font(.callout)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: 420)
+                Text("Multi-camera recording, GPU overlays, on-device transcription, BYOK AI thumbnails, and YouTube uploads — 100% local on your Mac.")
+                    .font(.callout)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: 440)
 
-            if subscriptionManager.isSubscribed {
-                Label("Subscription Active", systemImage: "checkmark.seal.fill")
+                subscriptionStateSection
+
+                if let msg = subscriptionManager.statusMessage {
+                    Text(msg)
+                        .font(.caption)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: 440)
+                }
+
+                HStack(spacing: 18) {
+                    Button("Restore Purchases") {
+                        Task { await subscriptionManager.restorePurchases() }
+                    }
+                    .buttonStyle(.link)
+
+                    Link("Privacy Policy", destination: SubscriptionManager.privacyPolicyURL)
+                    Link("Terms of Use", destination: SubscriptionManager.termsOfUseURL)
+                }
+                .font(.caption)
+                .padding(.top, 4)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity)
+        }
+        .frame(minWidth: 340, minHeight: 340)
+    }
+
+    @ViewBuilder
+    private var subscriptionStateSection: some View {
+        if subscriptionManager.isCancelledWithRemainingTime {
+            let days = subscriptionManager.subscriptionDaysRemaining
+            let unit = days == 1 ? "day" : "days"
+            VStack(spacing: 10) {
+                Label("Subscription Cancelled", systemImage: "clock.badge.exclamationmark")
                     .font(.headline)
-                    .foregroundStyle(.green)
-            } else {
+                    .foregroundStyle(.orange)
+
+                if days > 0 {
+                    Text("\(days) \(unit) remaining on subscription")
+                        .font(.subheadline.weight(.semibold))
+                }
+
+                if let exp = subscriptionManager.storeKitExpirationDate {
+                    Text("Pro access continues until \(SubscriptionManager.formatExpirationDate(exp)). You can renew your subscription at any time.")
+                        .font(.caption)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: 420)
+                }
+
+                Button {
+                    Task { await subscriptionManager.renewSubscription() }
+                } label: {
+                    let price = subscriptionManager.monthlyProduct?.displayPrice ?? "$7.99"
+                    Text("Renew Subscription (\(price)/month)")
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: 280)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(subscriptionManager.isLoading)
+
+                HStack(spacing: 14) {
+                    Button("Manage in App Store...") {
+                        subscriptionManager.openManageSubscriptions()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button("Refresh Status") {
+                        Task { await subscriptionManager.refreshEntitlements() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            .padding(14)
+            .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        } else if subscriptionManager.isSubscribed {
+            VStack(spacing: 10) {
+                if subscriptionManager.isStoreKitIntroTrial {
+                    let days = subscriptionManager.activeTrialDaysRemaining
+                    let unit = days == 1 ? "day" : "days"
+                    Label("Free Trial Active — \(days) \(unit) remaining", systemImage: "checkmark.seal.fill")
+                        .font(.headline)
+                        .foregroundStyle(.green)
+                } else {
+                    Label("Subscription Active", systemImage: "checkmark.seal.fill")
+                        .font(.headline)
+                        .foregroundStyle(.green)
+                }
+
+                if let exp = subscriptionManager.storeKitExpirationDate {
+                    Text("Auto-renews on \(SubscriptionManager.formatExpirationDate(exp)) unless cancelled.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 12) {
+                    Button("Cancel Subscription...") {
+                        subscriptionManager.openManageSubscriptions()
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button("Refresh Status") {
+                        Task { await subscriptionManager.refreshEntitlements() }
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(14)
+            .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        } else {
+            let expFormatted = SubscriptionManager.formatExpirationDate(subscriptionManager.localTrialExpirationDate)
+            VStack(spacing: 12) {
+                if subscriptionManager.isLocalTrialActive {
+                    let days = subscriptionManager.localTrialDaysRemaining
+                    let unit = days == 1 ? "day" : "days"
+                    Label("\(days) \(unit) left on free trial, Expires \(expFormatted)", systemImage: "hourglass")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                } else {
+                    Label("Free trial ended on \(expFormatted)", systemImage: "exclamationmark.triangle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.orange.opacity(0.12), in: Capsule())
+                }
+
                 Button {
                     Task { await subscriptionManager.purchase() }
                 } label: {
                     let price = subscriptionManager.monthlyProduct?.displayPrice ?? "$7.99"
-                    Text("Start 7-Day Free Trial, then \(price)/month")
+                    Text("Purchase Subscription — \(price)/month")
                         .fontWeight(.semibold)
                         .frame(maxWidth: 320)
                 }
@@ -706,26 +981,7 @@ public struct PaywallView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: 420)
             }
-
-            if let msg = subscriptionManager.statusMessage {
-                Text(msg)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 20) {
-                Button("Restore Purchases") {
-                    Task { await subscriptionManager.restorePurchases() }
-                }
-                .buttonStyle(.link)
-
-                Link("Privacy Policy", destination: SubscriptionManager.privacyPolicyURL)
-                Link("Terms of Use", destination: SubscriptionManager.termsOfUseURL)
-            }
-            .font(.caption)
         }
-        .padding(24)
-        .frame(minWidth: 460, minHeight: 340)
     }
 }
 

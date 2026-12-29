@@ -1,4 +1,5 @@
 import AppKit
+import os
 import XCTest
 @testable import CamSlamm
 
@@ -772,5 +773,136 @@ final class Module5WorkspaceTests: XCTestCase {
         // 5. Internal drag payload round-trip
         let sfxPayload = SoundEffectsDropHelper.internalPayload(for: sfx1.id)
         XCTAssertEqual(SoundEffectsDropHelper.parseInternalSoundID(from: sfxPayload), sfx1.id)
+    }
+
+    // MARK: - Preferences Tabs, 7-Day Trial, Cancelled Subscription & Gating
+
+    @MainActor
+    func testPreferencesTabsSubscriptionTrialAndProGating() throws {
+        // 1. Preferences tab order, titles, icons, and >= 600px expansion guarantee
+        XCTAssertEqual(
+            PreferencesTab.allCases.map(\.title),
+            ["Profiles", "Recording", "YouTube", "AI & Thumbnails", "Subscription"]
+        )
+        XCTAssertTrue(PreferencesTab.allCases.allSatisfy { !$0.systemImage.isEmpty })
+        XCTAssertLessThanOrEqual(PreferencesWindowView.collapsedTabThresholdWidth, 600)
+
+        // 2. Legal links
+        XCTAssertEqual(
+            SubscriptionManager.privacyPolicyURL.absoluteString,
+            "https://realityexpander.github.io/CamSlamm-For-MacOS/CamSlamm-Privacy-Policy.html"
+        )
+        XCTAssertEqual(
+            SubscriptionManager.termsOfUseURL.absoluteString,
+            "https://realityexpander.github.io/CamSlamm-For-MacOS/CamSlamm-Terms-of-Service.html"
+        )
+
+        // 3. Deterministic 7-day local free trial progression
+        var utcCalendar = Calendar(identifier: .gregorian)
+        utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let startDate = try XCTUnwrap(utcCalendar.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 12, minute: 0)))
+        let clock = OSAllocatedUnfairLock(initialState: startDate)
+        let trialStorage = InMemoryTrialDateStorage()
+
+        let subManager = SubscriptionManager(
+            startListening: false,
+            trialStorage: trialStorage,
+            nowProvider: { clock.withLock { $0 } }
+        )
+        XCTAssertEqual(trialStorage.storedDate, startDate)
+        XCTAssertTrue(subManager.isLocalTrialActive)
+        XCTAssertTrue(subManager.canRecordAndUpload)
+        XCTAssertEqual(subManager.localTrialDaysRemaining, 7)
+
+        let expectedExpString = SubscriptionManager.formatExpirationDate(subManager.localTrialExpirationDate)
+        XCTAssertEqual(
+            subManager.menuStatusItemTitle,
+            "7 days left on free trial, Expires \(expectedExpString)"
+        )
+        XCTAssertEqual(subManager.menuActionItemTitle, "Purchase Subscription...")
+
+        // Advance to 6 days + 20 hours (4 hours remaining -> 1 day left)
+        clock.withLock { $0 = startDate.addingTimeInterval(6 * 86_400 + 20 * 3_600) }
+        subManager.touchEvaluationDate()
+        XCTAssertTrue(subManager.canRecordAndUpload)
+        XCTAssertEqual(subManager.localTrialDaysRemaining, 1)
+        XCTAssertEqual(
+            subManager.menuStatusItemTitle,
+            "1 day left on free trial, Expires \(expectedExpString)"
+        )
+
+        // Advance past 7 days -> local trial expired
+        clock.withLock { $0 = startDate.addingTimeInterval(7 * 86_400 + 60) }
+        subManager.touchEvaluationDate()
+        XCTAssertFalse(subManager.isLocalTrialActive)
+        XCTAssertFalse(subManager.canRecordAndUpload)
+        XCTAssertEqual(subManager.localTrialDaysRemaining, 0)
+        XCTAssertEqual(
+            subManager.menuStatusItemTitle,
+            "0 days left on free trial, Expires \(expectedExpString)"
+        )
+        XCTAssertEqual(subManager.menuActionItemTitle, "Purchase Subscription...")
+
+        // 4. Pro feature gating when expired triggers alert & opens Preferences -> Subscription
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammSubscriptionTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(
+            store: JSONStore(baseDirectory: tempDir),
+            startHardware: false,
+            subscriptionManager: subManager
+        )
+        var openedWindows: [String] = []
+        state.openWindowHandler = { id in
+            openedWindows.append(id)
+        }
+
+        XCTAssertEqual(AppState.subscriptionRequiredMessage, "Subscription is required for continued use of CamSlamm.")
+        state.startRecording()
+        XCTAssertEqual(state.recordingSnapshot.state, .idle)
+        XCTAssertTrue(state.showSubscriptionRequiredAlert)
+        XCTAssertEqual(state.selectedPreferencesTab, .subscription)
+
+        state.acknowledgeSubscriptionRequiredAlert()
+        XCTAssertFalse(state.showSubscriptionRequiredAlert)
+        XCTAssertEqual(state.selectedPreferencesTab, .subscription)
+        XCTAssertEqual(openedWindows, [CamSlammWindowID.preferences])
+
+        // Still photo capture also gates when expired
+        state.selectedPreferencesTab = .profiles
+        state.saveStillPhotoFrame()
+        XCTAssertTrue(state.showSubscriptionRequiredAlert)
+        XCTAssertEqual(state.selectedPreferencesTab, .subscription)
+        state.acknowledgeSubscriptionRequiredAlert()
+
+        // 5. Cancelled StoreKit subscription with 12 days remaining
+        let now = clock.withLock { $0 }
+        let futureSubEnd = now.addingTimeInterval(12 * 86_400 - 300)
+        subManager.applySimulatedStoreKitState(
+            isSubscribed: true,
+            willAutoRenew: false,
+            isIntroTrial: false,
+            expirationDate: futureSubEnd
+        )
+        XCTAssertTrue(subManager.isCancelledWithRemainingTime)
+        XCTAssertEqual(subManager.subscriptionDaysRemaining, 12)
+        XCTAssertTrue(subManager.canRecordAndUpload)
+        XCTAssertEqual(subManager.menuStatusItemTitle, "12 days remaining on subscription")
+        XCTAssertEqual(subManager.menuActionItemTitle, "Renew Subscription...")
+        XCTAssertTrue(state.requireProAccess())
+
+        // 6. Renewed / active auto-renewing paid subscription
+        subManager.applySimulatedStoreKitState(
+            isSubscribed: true,
+            willAutoRenew: true,
+            isIntroTrial: false,
+            expirationDate: futureSubEnd
+        )
+        XCTAssertFalse(subManager.isCancelledWithRemainingTime)
+        XCTAssertTrue(subManager.canRecordAndUpload)
+        XCTAssertNil(subManager.menuStatusItemTitle)
+        XCTAssertEqual(subManager.menuActionItemTitle, "Manage Subscription...")
     }
 }

@@ -25,7 +25,8 @@ struct CamSlammApp: App {
         Window("Preferences", id: CamSlammWindowID.preferences) {
             PreferencesWindowView(appState: appState)
         }
-        .defaultSize(width: 600, height: 460)
+        .windowStyle(.titleBar)
+        .defaultSize(width: 700, height: 500)
 
         Window("Profile Information", id: CamSlammWindowID.profileInfo) {
             ProfileInformationWindowView(appState: appState)
@@ -84,15 +85,30 @@ private struct CamSlammCommands: Commands {
             }
         }
 
-        // Preferences (⌘,) & Studio Permissions
+        // Preferences (⌘,), Studio Permissions & Subscription / Free Trial Status
         CommandGroup(replacing: .appSettings) {
             Button("Preferences...") {
+                appState.openPreferences()
                 openWindow(id: CamSlammWindowID.preferences)
             }
             .keyboardShortcut(",", modifiers: [.command])
 
             Button("Studio Permissions...") {
                 appState.showPermissionsSheet = true
+            }
+
+            Divider()
+
+            if let statusTitle = appState.subscriptionManager.menuStatusItemTitle {
+                Button(statusTitle) {
+                    appState.openPreferences(tab: .subscription)
+                    openWindow(id: CamSlammWindowID.preferences)
+                }
+            }
+
+            Button(appState.subscriptionManager.menuActionItemTitle) {
+                appState.openPreferences(tab: .subscription)
+                openWindow(id: CamSlammWindowID.preferences)
             }
         }
 

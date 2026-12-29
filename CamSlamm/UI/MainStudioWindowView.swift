@@ -32,6 +32,14 @@ public struct MainStudioWindowView: View {
         .sheet(isPresented: $appState.showPermissionsSheet) {
             PermissionsSheetView(appState: appState)
         }
+        .onAppear {
+            appState.openWindowHandler = { [openWindow] windowID in
+                openWindow(id: windowID)
+            }
+        }
+        .onChange(of: appState.pendingOpenPreferencesRequest) { _, _ in
+            openWindow(id: CamSlammWindowID.preferences)
+        }
         .task {
             await appState.bootstrap()
         }

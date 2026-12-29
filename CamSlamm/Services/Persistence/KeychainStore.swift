@@ -53,7 +53,24 @@ public enum KeychainStore {
         try deleteData(account: apiKeyAccount(for: provider))
     }
 
+    public static func saveLocalTrialStartDate(_ date: Date) throws {
+        let raw = String(date.timeIntervalSince1970)
+        guard let data = raw.data(using: .utf8) else { throw KeychainError.encodingFailed }
+        try setData(data, account: localTrialAccount)
+    }
+
+    public static func loadLocalTrialStartDate() throws -> Date? {
+        guard let data = try getData(account: localTrialAccount),
+              let raw = String(data: data, encoding: .utf8),
+              let seconds = TimeInterval(raw) else {
+            return nil
+        }
+        return Date(timeIntervalSince1970: seconds)
+    }
+
     // MARK: - Private
+
+    private static let localTrialAccount = "local_trial_start_date_v1"
 
     private static func oauthAccount(for profileID: UUID) -> String {
         "oauth_\(profileID.uuidString)"

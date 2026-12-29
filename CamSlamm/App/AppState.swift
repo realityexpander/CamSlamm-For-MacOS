@@ -11,10 +11,42 @@ public enum OverlayScope: Sendable, Equatable {
     case scene  // "SHOW IN CURRENT SCENE"
 }
 
+public enum PreferencesTab: String, CaseIterable, Identifiable, Sendable {
+    case profiles
+    case recording
+    case youtube
+    case aiThumbnails
+    case subscription
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .profiles: return "Profiles"
+        case .recording: return "Recording"
+        case .youtube: return "YouTube"
+        case .aiThumbnails: return "AI & Thumbnails"
+        case .subscription: return "Subscription"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .profiles: return "person.2.crop.square.stack"
+        case .recording: return "record.circle"
+        case .youtube: return "play.rectangle.fill"
+        case .aiThumbnails: return "sparkles"
+        case .subscription: return "creditcard"
+        }
+    }
+}
+
 /// Central `@Observable @MainActor` coordinator wiring Modules 1–4 into CamSlamm's multi-window SwiftUI workspace.
 @Observable
 @MainActor
 public final class AppState {
+    public static let subscriptionRequiredMessage = "Subscription is required for continued use of CamSlamm."
+
     // MARK: - Persisted Domain State
 
     public var profiles: [Profile] = []
@@ -50,6 +82,9 @@ public final class AppState {
     public var isFnHeld: Bool = false
     public var showPaywallSheet: Bool = false
     public var showPermissionsSheet: Bool = false
+    public var selectedPreferencesTab: PreferencesTab = .profiles
+    public var showSubscriptionRequiredAlert: Bool = false
+    public var pendingOpenPreferencesRequest: Int = 0
     public private(set) var screenRecordingGranted: Bool = false
     public var statusBannerMessage: String?
     public var isHeadphoneMonitoringEnabled: Bool = false
@@ -59,6 +94,8 @@ public final class AppState {
     public private(set) var hasCopiedOverlay: Bool = false
     public var isSearchLayersFocused: Bool = false
     public var isCameraSwitcherVisible: Bool = false
+
+    @ObservationIgnored public var openWindowHandler: (@MainActor (String) -> Void)?
 
     public var isChromeHidden: Bool {
         isChromeHiddenByToggle || isFnHeld
@@ -103,7 +140,8 @@ public final class AppState {
     public init(
         store: JSONStore = JSONStore(),
         defaults: UserDefaults = .standard,
-        startHardware: Bool = true
+        startHardware: Bool = true,
+        subscriptionManager: SubscriptionManager? = nil
     ) {
         self.startHardwareEnabled = startHardware
         self.defaults = defaults
@@ -128,7 +166,7 @@ public final class AppState {
             ?? GoogleOAuthConfig(clientID: "CONFIGURE_CLIENT_ID.apps.googleusercontent.com")
         self.oauthManager = GoogleOAuthManager(config: oauthConfig)
         self.uploadQueueManager = UploadQueueManager(store: store, oauthManager: oauthManager)
-        self.subscriptionManager = SubscriptionManager(startListening: startHardware)
+        self.subscriptionManager = subscriptionManager ?? SubscriptionManager(startListening: startHardware, defaults: defaults)
         self.windowLayoutManager = WindowLayoutManager()
         self.hotkeyMonitor = KeyboardShortcutMonitor()
         self.soundEffectsEngine = SoundEffectsEngine(mixer: audioMixer, enableHardwareOutput: startHardware)
@@ -1615,6 +1653,56 @@ public final class AppState {
         activeProfile = profile
     }
 
+    // MARK: - Preferences Navigation & Subscription Gating
+
+    public func openPreferences(tab: PreferencesTab? = nil) {
+        if let tab {
+            selectedPreferencesTab = tab
+        }
+        pendingOpenPreferencesRequest += 1
+        openWindowHandler?(CamSlammWindowID.preferences)
+        if startHardwareEnabled {
+            Task { @MainActor in
+                NSApp.activate()
+                if let prefsWindow = NSApp.windows.first(where: {
+                    $0.title == "Preferences" || ($0.identifier?.rawValue.contains(CamSlammWindowID.preferences) == true)
+                }) {
+                    prefsWindow.makeKeyAndOrderFront(nil)
+                }
+            }
+        }
+    }
+
+    /// Verifies that either the 7-day free trial or a StoreKit 2 subscription is active.
+    /// When expired, presents `"Subscription is required for continued use of CamSlamm."` and opens Preferences → Subscription.
+    @discardableResult
+    public func requireProAccess() -> Bool {
+        subscriptionManager.touchEvaluationDate()
+        if subscriptionManager.canRecordAndUpload {
+            return true
+        }
+        selectedPreferencesTab = .subscription
+        showSubscriptionRequiredAlert = true
+        if startHardwareEnabled {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let alert = NSAlert()
+                alert.alertStyle = .informational
+                alert.messageText = "Subscription Required"
+                alert.informativeText = Self.subscriptionRequiredMessage
+                alert.addButton(withTitle: "OK")
+                _ = alert.runModal()
+                self.acknowledgeSubscriptionRequiredAlert()
+            }
+        }
+        return false
+    }
+
+    public func acknowledgeSubscriptionRequiredAlert() {
+        showSubscriptionRequiredAlert = false
+        openPreferences(tab: .subscription)
+    }
+
     // MARK: - Recording & Still Photo Export
 
     public func toggleRecording() {
@@ -1626,8 +1714,7 @@ public final class AppState {
     }
 
     public func startRecording() {
-        guard subscriptionManager.canRecordAndUpload else {
-            showPaywallSheet = true
+        guard requireProAccess() else {
             return
         }
 
@@ -1666,7 +1753,7 @@ public final class AppState {
             try await uploadQueueManager.load()
             statusBannerMessage = "Saved \(result.fileURL.lastPathComponent) to Upload Queue"
 
-            if activeProfile.autoTranscribeAfterRecording {
+            if activeProfile.autoTranscribeAfterRecording && subscriptionManager.canRecordAndUpload {
                 let profileSnapshot = activeProfile
                 Task {
                     _ = try? await uploadQueueManager.transcribeAndDraftMetadata(
@@ -1682,6 +1769,9 @@ public final class AppState {
     }
 
     public func saveStillPhotoFrame() {
+        guard requireProAccess() else {
+            return
+        }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         panel.nameFieldStringValue = "CamSlamm_Frame.png"
