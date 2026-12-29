@@ -31,10 +31,9 @@ final class Module5WorkspaceTests: XCTestCase {
             .toggleVideoPlayPause
         )
 
-        // Return -> publishPreviewMode
-        XCTAssertEqual(
-            KeyboardShortcutMonitor.resolveAction(charactersIgnoringModifiers: "\r", keyCode: 36, modifierFlags: []),
-            .publishPreviewMode
+        // Unmodified Return is no longer consumed (Publish now uses ⌘⏎ via SwiftUI commands)
+        XCTAssertNil(
+            KeyboardShortcutMonitor.resolveAction(charactersIgnoringModifiers: "\r", keyCode: 36, modifierFlags: [])
         )
 
         // Shift + Arrow keys -> nudgeOverlay
@@ -904,5 +903,63 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertTrue(subManager.canRecordAndUpload)
         XCTAssertNil(subManager.menuStatusItemTitle)
         XCTAssertEqual(subManager.menuActionItemTitle, "Manage Subscription...")
+    }
+
+    @MainActor
+    func testPreviewModeStagingCancelPublishAndLiveUndo() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammPreviewModeTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+
+        // 1. Not in Preview Mode: edits apply live and Undo reverts them
+        state.addTextOverlay(scope: .scene)
+        XCTAssertEqual(state.presentation.liveScene.layers.count, 1)
+        XCTAssertTrue(state.canUndo)
+
+        state.undo()
+        XCTAssertEqual(state.presentation.liveScene.layers.count, 0)
+
+        // Add one baseline global layer and one baseline scene layer
+        state.addTextOverlay(scope: .scene)
+        state.addTextOverlay(scope: .global)
+        let baselineGlobalID = try XCTUnwrap(state.activeProfile.globalLayers.first?.id)
+        XCTAssertEqual(state.presentation.liveScene.layers.count, 1)
+        XCTAssertEqual(state.activeProfile.globalLayers.count, 1)
+
+        // 2. Enter Preview Mode -> stage scene + global edits -> liveScene stays untouched
+        state.enterPreviewMode()
+        XCTAssertTrue(state.presentation.isPreviewMode)
+
+        state.addTextOverlay(scope: .scene)
+        state.addTextOverlay(scope: .global)
+        XCTAssertEqual(state.editableScene.layers.count, 2)
+        XCTAssertEqual(state.presentation.liveScene.layers.count, 1)
+        XCTAssertEqual(state.activeProfile.globalLayers.count, 2)
+
+        // 3. Cancel Edits (Esc) reverts BOTH scene and global edits
+        state.cancelPreviewMode()
+        XCTAssertFalse(state.presentation.isPreviewMode)
+        XCTAssertEqual(state.presentation.liveScene.layers.count, 1)
+        XCTAssertEqual(state.editableScene.layers.count, 1)
+        XCTAssertEqual(state.activeProfile.globalLayers.count, 1)
+        XCTAssertEqual(state.activeProfile.globalLayers.first?.id, baselineGlobalID)
+
+        // 4. Enter Preview Mode again -> stage edits -> Publish (⌘⏎) commits live and is undoable
+        state.enterPreviewMode()
+        state.addTextOverlay(scope: .scene)
+        state.addTextOverlay(scope: .global)
+        state.publishPreviewMode()
+
+        XCTAssertFalse(state.presentation.isPreviewMode)
+        XCTAssertEqual(state.presentation.liveScene.layers.count, 2)
+        XCTAssertEqual(state.activeProfile.globalLayers.count, 2)
+
+        // Undo reverts the entire published batch cleanly
+        state.undo()
+        XCTAssertEqual(state.presentation.liveScene.layers.count, 1)
+        XCTAssertEqual(state.activeProfile.globalLayers.count, 1)
     }
 }

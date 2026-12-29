@@ -12,6 +12,7 @@ public struct CompositorRenderPlan: Sendable {
     public var stagedScene: Scene?
     public var isPreviewMode: Bool
     public var globalLayers: [VideoLayer]
+    public var stagedGlobalLayers: [VideoLayer]?
     public var resolution: VideoResolution
     public var cameraEffects: [String: CameraEffectConfig]
     public var crossDissolve: SceneCrossDissolveState?
@@ -21,6 +22,7 @@ public struct CompositorRenderPlan: Sendable {
         stagedScene: Scene? = nil,
         isPreviewMode: Bool = false,
         globalLayers: [VideoLayer] = [],
+        stagedGlobalLayers: [VideoLayer]? = nil,
         resolution: VideoResolution = .fhd1080p60,
         cameraEffects: [String: CameraEffectConfig] = [:],
         crossDissolve: SceneCrossDissolveState? = nil
@@ -29,6 +31,7 @@ public struct CompositorRenderPlan: Sendable {
         self.stagedScene = stagedScene
         self.isPreviewMode = isPreviewMode
         self.globalLayers = globalLayers
+        self.stagedGlobalLayers = stagedGlobalLayers
         self.resolution = resolution
         self.cameraEffects = cameraEffects
         self.crossDissolve = crossDissolve
@@ -162,10 +165,11 @@ public final class CompositorEngine: Sendable {
         snapshot.onLive?(liveFrame)
 
         if plan.isPreviewMode, let staged = plan.stagedScene {
-            let previewInput = gatherFrameInput(for: staged, globalLayers: plan.globalLayers, cameraEffects: plan.cameraEffects, elapsedTime: snapshot.elapsed)
+            let previewGlobals = plan.stagedGlobalLayers ?? plan.globalLayers
+            let previewInput = gatherFrameInput(for: staged, globalLayers: previewGlobals, cameraEffects: plan.cameraEffects, elapsedTime: snapshot.elapsed)
             if let previewFrame = try? previewCompositor.renderFrame(
                 scene: staged,
-                globalLayers: plan.globalLayers,
+                globalLayers: previewGlobals,
                 resolution: plan.resolution,
                 input: previewInput,
                 crossDissolve: nil,

@@ -238,27 +238,51 @@ public struct MainStudioWindowView: View {
             }
             .buttonStyle(.bordered)
 
-            // Preview Mode / Publish controls
-            Button {
-                appState.presentation.togglePreviewMode()
-                appState.syncRenderPlan()
-            } label: {
-                Label(
-                    appState.presentation.isPreviewMode ? "Previewing" : "Preview",
-                    systemImage: "eye"
-                )
-            }
-            .buttonStyle(.bordered)
-            .tint(appState.presentation.isPreviewMode ? .orange : nil)
-            .help("Enter or Leave Preview Mode (⌘↵)")
-
+            // Preview Mode / Cancel Edits / Publish controls
             if appState.presentation.isPreviewMode {
-                Button("Publish") {
+                Button {
+                    appState.cancelPreviewMode()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "eye")
+                        Text("Cancel Edits (esc)")
+                        Text("␛")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .tint(.orange)
+                .help("Cancel Preview Mode and revert staged edits (Esc)")
+
+                Button {
                     appState.publishPreviewMode()
+                } label: {
+                    HStack(spacing: 5) {
+                        Text("Publish")
+                            .fontWeight(.semibold)
+                        Text("⌘⏎")
+                            .font(.caption.weight(.semibold))
+                            .opacity(0.9)
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.green)
-                .help("Publish Preview Mode (↵)")
+                .help("Publish staged edits live (⌘⏎)")
+            } else {
+                Button {
+                    appState.enterPreviewMode()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "eye")
+                        Text("Preview")
+                        Text("⌘⏎")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .help("Enter Preview Mode to stage edits off-recording (⌘⏎)")
             }
         }
         .padding(.horizontal, 12)
@@ -287,10 +311,7 @@ private struct LiveCanvasView: View {
         GeometryReader { outer in
             let fitted = fittedAspectRect(in: outer.size, aspect: 16.0 / 9.0)
             let isCompositeMode = appState.editableScene.sourceMode == .videoFile
-            let showRecordingFrameHairline = isCompositeMode
-                && !appState.isChromeHidden
-                && !appState.presentation.isPreviewMode
-                && appState.recordingSnapshot.state == .idle
+            let showRecordingFrameHairline = isCompositeMode && !appState.isChromeHidden
 
             ZStack {
                 // Clickable non-recorded outer border area clears layer selection
@@ -345,7 +366,7 @@ private struct LiveCanvasView: View {
 
                 // Preview Mode indicator banner
                 if appState.presentation.isPreviewMode && !appState.isChromeHidden {
-                    Text("PREVIEW MODE — Press Return (↵) to Publish Live")
+                    Text("PREVIEW MODE — Press ⌘⏎ to Publish Live, or Esc (␛) to Cancel")
                         .font(.caption.bold())
                         .foregroundStyle(.black)
                         .padding(.horizontal, 10)
@@ -368,10 +389,9 @@ private struct LiveCanvasView: View {
                         .offset(y: fitted.height * 0.5)
                 }
 
-                // Interactive overlay selection boxes (hidden during Preview Mode, Recording, or fn chrome-hide)
+                // Interactive overlay selection boxes (shown on-screen while editing live or staging in Preview Mode,
+                // never included in GPU-recorded frames; hidden only during fn chrome-hide)
                 let showOverlayBoxes = !appState.isChromeHidden
-                    && !appState.presentation.isPreviewMode
-                    && appState.recordingSnapshot.state == .idle
 
                 if showOverlayBoxes {
                     let allEditable: [(layer: VideoLayer, scope: OverlayScope)] =

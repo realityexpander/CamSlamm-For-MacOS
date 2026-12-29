@@ -209,11 +209,6 @@ public final class KeyboardShortcutMonitor {
             return .toggleVideoPlayPause
         }
 
-        // Unmodified Return (keyCode 36) -> Publish Preview Mode.
-        if relevant.isEmpty && keyCode == 36 {
-            return .publishPreviewMode
-        }
-
         // Number keys 1...9 (unmodified = switch camera; Shift + 1...9 = toggle split-screen camera).
         let numberKeyCodes: [UInt16: Int] = [
             18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9

@@ -132,6 +132,10 @@ public final class AppState {
     @ObservationIgnored private var isSyncingSelection: Bool = false
     @ObservationIgnored private var undoStack: [[Profile]] = []
     @ObservationIgnored private var redoStack: [[Profile]] = []
+    @ObservationIgnored private var previewLiveGlobalLayers: [VideoLayer]?
+    @ObservationIgnored private var previewPreProfilesSnapshot: [Profile]?
+    @ObservationIgnored private var previewPreUndoStack: [[Profile]]?
+    @ObservationIgnored private var previewPreRedoStack: [[Profile]]?
     @ObservationIgnored private var copiedLayers: [VideoLayer] = []
     @ObservationIgnored private nonisolated let previewBusy = OSAllocatedUnfairLock<Bool>(initialState: false)
 
@@ -709,8 +713,61 @@ public final class AppState {
         selectScene(target)
     }
 
+    public func enterPreviewMode() {
+        guard !presentation.isPreviewMode else { return }
+        previewLiveGlobalLayers = activeProfile.globalLayers
+        previewPreProfilesSnapshot = profiles
+        previewPreUndoStack = undoStack
+        previewPreRedoStack = redoStack
+        presentation.enterPreviewMode()
+        syncRenderPlan()
+    }
+
+    public func cancelPreviewMode() {
+        guard presentation.isPreviewMode else { return }
+        let liveGlobals = previewLiveGlobalLayers
+        let savedUndo = previewPreUndoStack
+        let savedRedo = previewPreRedoStack
+
+        previewLiveGlobalLayers = nil
+        previewPreProfilesSnapshot = nil
+        previewPreUndoStack = nil
+        previewPreRedoStack = nil
+
+        presentation.leavePreviewMode()
+
+        if let liveGlobals, !profiles.isEmpty {
+            profiles[activeProfileIndex].globalLayers = liveGlobals
+        }
+        if let savedUndo { undoStack = savedUndo }
+        if let savedRedo { redoStack = savedRedo }
+
+        clearLayerSelection()
+        syncRenderPlan()
+        Task { await syncHardwareForActiveScene() }
+    }
+
     public func publishPreviewMode() {
         guard presentation.isPreviewMode else { return }
+        let preSnapshot = previewPreProfilesSnapshot
+        let savedUndo = previewPreUndoStack
+
+        previewLiveGlobalLayers = nil
+        previewPreProfilesSnapshot = nil
+        previewPreUndoStack = nil
+        previewPreRedoStack = nil
+
+        if let savedUndo {
+            undoStack = savedUndo
+        }
+        if let preSnapshot {
+            undoStack.append(preSnapshot)
+            if undoStack.count > 40 {
+                undoStack.removeFirst()
+            }
+            redoStack.removeAll()
+        }
+
         let published = presentation.publishPreview()
         var profile = activeProfile
         if let idx = profile.scenes.firstIndex(where: { $0.id == published.id }) {
@@ -1874,11 +1931,18 @@ public final class AppState {
     }
 
     public func syncRenderPlan() {
+        let liveGlobals = presentation.isPreviewMode
+            ? (previewLiveGlobalLayers ?? activeProfile.globalLayers)
+            : activeProfile.globalLayers
+        let stagedGlobals: [VideoLayer]? = presentation.isPreviewMode
+            ? activeProfile.globalLayers
+            : nil
         let plan = CompositorRenderPlan(
             liveScene: presentation.liveScene,
             stagedScene: presentation.stagedScene,
             isPreviewMode: presentation.isPreviewMode,
-            globalLayers: activeProfile.globalLayers,
+            globalLayers: liveGlobals,
+            stagedGlobalLayers: stagedGlobals,
             resolution: activeProfile.resolution,
             cameraEffects: activeProfile.cameraEffects,
             crossDissolve: presentation.activeCrossDissolve
@@ -1895,6 +1959,7 @@ public final class AppState {
         let allActiveLayers = presentation.liveScene.layers
             + (presentation.stagedScene?.layers ?? [])
             + activeProfile.globalLayers
+            + (previewLiveGlobalLayers ?? [])
         for layer in allActiveLayers {
             switch layer.sourceType {
             case .camera(let deviceID):

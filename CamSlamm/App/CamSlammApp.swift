@@ -54,11 +54,20 @@ private struct CamSlammCommands: Commands {
 
             Divider()
 
-            Button("Enter or Leave Preview Mode") {
-                appState.presentation.togglePreviewMode()
-                appState.syncRenderPlan()
+            Button(appState.presentation.isPreviewMode ? "Publish Preview Mode" : "Enter Preview Mode") {
+                if appState.presentation.isPreviewMode {
+                    appState.publishPreviewMode()
+                } else {
+                    appState.enterPreviewMode()
+                }
             }
             .keyboardShortcut(.return, modifiers: [.command])
+
+            if appState.presentation.isPreviewMode {
+                Button("Cancel Preview Edits") {
+                    appState.cancelPreviewMode()
+                }
+            }
 
             Button("Save Still Photo Frame...") {
                 appState.saveStillPhotoFrame()
@@ -213,11 +222,18 @@ private struct CamSlammCommands: Commands {
 
             Divider()
 
-            Button("Deselect Layer") {
-                appState.clearLayerSelection()
+            Button(appState.presentation.isPreviewMode ? "Cancel Preview Edits" : "Deselect Layer") {
+                if let responder = NSApp.keyWindow?.firstResponder,
+                   (responder is NSText || responder is NSTextView || responder is NSTextField) {
+                    NSApp.sendAction(#selector(NSResponder.cancelOperation(_:)), to: nil, from: nil)
+                } else if appState.presentation.isPreviewMode {
+                    appState.cancelPreviewMode()
+                } else {
+                    appState.clearLayerSelection()
+                }
             }
             .keyboardShortcut(.escape, modifiers: [])
-            .disabled(appState.selectedLayerID == nil)
+            .disabled(!appState.presentation.isPreviewMode && appState.selectedLayerID == nil)
 
             Button("Layer Bigger") {
                 appState.resizeSelectedOverlay(scaleFactor: 1.1)
