@@ -15,8 +15,21 @@ public struct Profile: Identifiable, Codable, Sendable {
     public var outputFolderBookmark: Data?
     public var youtubeChannel: YouTubeChannelConfig?
     public var autoTranscribeAfterRecording: Bool
+    public var autoGenerateThumbnailAfterTranscription: Bool
+    public var preferredAIProvider: AIImageProvider?
+    public var defaultCategoryID: String?
     public var soundEffectFolders: [SoundEffectFolder]
     public var soundEffects: [SoundEffectItem]
+
+    public var effectiveDefaultCategoryID: String {
+        if let explicit = defaultCategoryID, !explicit.isEmpty {
+            return explicit
+        }
+        if let channelCat = youtubeChannel?.defaultCategoryID, !channelCat.isEmpty {
+            return channelCat
+        }
+        return "22"
+    }
 
     public init(
         id: UUID = UUID(),
@@ -30,6 +43,9 @@ public struct Profile: Identifiable, Codable, Sendable {
         outputFolderBookmark: Data? = nil,
         youtubeChannel: YouTubeChannelConfig? = nil,
         autoTranscribeAfterRecording: Bool = false,
+        autoGenerateThumbnailAfterTranscription: Bool = false,
+        preferredAIProvider: AIImageProvider? = nil,
+        defaultCategoryID: String? = "22",
         soundEffectFolders: [SoundEffectFolder] = [],
         soundEffects: [SoundEffectItem] = []
     ) {
@@ -44,6 +60,9 @@ public struct Profile: Identifiable, Codable, Sendable {
         self.outputFolderBookmark = outputFolderBookmark
         self.youtubeChannel = youtubeChannel
         self.autoTranscribeAfterRecording = autoTranscribeAfterRecording
+        self.autoGenerateThumbnailAfterTranscription = autoGenerateThumbnailAfterTranscription
+        self.preferredAIProvider = preferredAIProvider
+        self.defaultCategoryID = defaultCategoryID
         self.soundEffectFolders = soundEffectFolders
         self.soundEffects = soundEffects
     }
@@ -60,6 +79,9 @@ public struct Profile: Identifiable, Codable, Sendable {
         case outputFolderBookmark
         case youtubeChannel
         case autoTranscribeAfterRecording
+        case autoGenerateThumbnailAfterTranscription
+        case preferredAIProvider
+        case defaultCategoryID
         case soundEffectFolders
         case soundEffects
     }
@@ -77,6 +99,13 @@ public struct Profile: Identifiable, Codable, Sendable {
         outputFolderBookmark = try c.decodeIfPresent(Data.self, forKey: .outputFolderBookmark)
         youtubeChannel = try c.decodeIfPresent(YouTubeChannelConfig.self, forKey: .youtubeChannel)
         autoTranscribeAfterRecording = try c.decodeIfPresent(Bool.self, forKey: .autoTranscribeAfterRecording) ?? false
+        autoGenerateThumbnailAfterTranscription = try c.decodeIfPresent(Bool.self, forKey: .autoGenerateThumbnailAfterTranscription) ?? false
+        preferredAIProvider = try c.decodeIfPresent(AIImageProvider.self, forKey: .preferredAIProvider)
+        if c.contains(.defaultCategoryID) {
+            defaultCategoryID = try c.decodeIfPresent(String.self, forKey: .defaultCategoryID)
+        } else {
+            defaultCategoryID = youtubeChannel?.defaultCategoryID ?? "22"
+        }
         soundEffectFolders = try c.decodeIfPresent([SoundEffectFolder].self, forKey: .soundEffectFolders) ?? []
         soundEffects = try c.decodeIfPresent([SoundEffectItem].self, forKey: .soundEffects) ?? []
     }
@@ -403,9 +432,77 @@ public struct ThumbnailTemplate: Codable, Sendable {
     }
 }
 
-public enum AIImageProvider: String, Codable, CaseIterable, Sendable {
+public enum AIImageProvider: String, Codable, CaseIterable, Identifiable, Sendable {
     case gemini = "Gemini"
     case openAI = "ChatGPT"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .gemini: return "Google Gemini"
+        case .openAI: return "OpenAI (ChatGPT)"
+        }
+    }
+}
+
+public enum AIProviderResolver {
+    /// Resolves which AI provider to use given the currently configured Keychain keys and user preference.
+    /// - 0 keys -> `nil`
+    /// - 1 key -> automatically uses that single configured provider
+    /// - >1 keys -> uses `preferred` if configured, otherwise first configured provider
+    public static func resolveActiveProvider(
+        configuredProviders: [AIImageProvider],
+        preferred: AIImageProvider?
+    ) -> AIImageProvider? {
+        guard !configuredProviders.isEmpty else { return nil }
+        if configuredProviders.count == 1 {
+            return configuredProviders[0]
+        }
+        if let preferred, configuredProviders.contains(preferred) {
+            return preferred
+        }
+        return configuredProviders[0]
+    }
+}
+
+public struct YouTubeVideoCategory: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    public static let standardCategories: [YouTubeVideoCategory] = [
+        YouTubeVideoCategory(id: "1", name: "Film & Animation"),
+        YouTubeVideoCategory(id: "2", name: "Autos & Vehicles"),
+        YouTubeVideoCategory(id: "10", name: "Music"),
+        YouTubeVideoCategory(id: "15", name: "Pets & Animals"),
+        YouTubeVideoCategory(id: "17", name: "Sports"),
+        YouTubeVideoCategory(id: "19", name: "Travel & Events"),
+        YouTubeVideoCategory(id: "20", name: "Gaming"),
+        YouTubeVideoCategory(id: "22", name: "People & Blogs"),
+        YouTubeVideoCategory(id: "23", name: "Comedy"),
+        YouTubeVideoCategory(id: "24", name: "Entertainment"),
+        YouTubeVideoCategory(id: "25", name: "News & Politics"),
+        YouTubeVideoCategory(id: "26", name: "Howto & Style"),
+        YouTubeVideoCategory(id: "27", name: "Education"),
+        YouTubeVideoCategory(id: "28", name: "Science & Technology"),
+        YouTubeVideoCategory(id: "29", name: "Nonprofits & Activism")
+    ]
+
+    public static func name(forID id: String) -> String {
+        standardCategories.first(where: { $0.id == id })?.name ?? "Category \(id)"
+    }
+
+    public static func options(includingCustomID customID: String) -> [YouTubeVideoCategory] {
+        if standardCategories.contains(where: { $0.id == customID }) || customID.isEmpty {
+            return standardCategories
+        }
+        return standardCategories + [YouTubeVideoCategory(id: customID, name: "Category \(customID)")]
+    }
 }
 
 // MARK: - Persistent Upload Queue
@@ -426,6 +523,7 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
     public var profileID: UUID
     public var createdAt: Date
     public var videoFileBookmark: Data
+    public var sourceFilename: String?
     public var durationSeconds: TimeInterval
     public var fileSizeBytes: Int64
 
@@ -448,14 +546,27 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
     public var lastError: String?
     public var nextRetryAfter: Date?
 
+    /// Non-empty label for queue list display when `title` is intentionally left blank.
+    public var sidebarDisplayTitle: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return trimmed
+        }
+        if let slug = sourceFilename?.trimmingCharacters(in: .whitespacesAndNewlines), !slug.isEmpty {
+            return slug
+        }
+        return "Untitled Recording"
+    }
+
     public init(
         id: UUID = UUID(),
         profileID: UUID,
         createdAt: Date = Date(),
         videoFileBookmark: Data,
+        sourceFilename: String? = nil,
         durationSeconds: TimeInterval,
         fileSizeBytes: Int64,
-        title: String,
+        title: String = "",
         description: String = "",
         tags: [String] = [],
         privacyStatus: YouTubePrivacyStatus = .private,
@@ -476,6 +587,7 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         self.profileID = profileID
         self.createdAt = createdAt
         self.videoFileBookmark = videoFileBookmark
+        self.sourceFilename = sourceFilename
         self.durationSeconds = durationSeconds
         self.fileSizeBytes = fileSizeBytes
         self.title = title
@@ -645,5 +757,83 @@ public enum SoundTimecodeFormatter {
             let clampedEnd = max(clampedStart + gap, min(safeDuration, end))
             return (clampedStart, clampedEnd)
         }
+    }
+}
+
+/// Frame-accurate `HH:MM:SS:ff` timecode formatter and stepper for the Movie Thumbnail Frame Picker.
+public enum VideoFrameTimecodeFormatter {
+    public static func sanitizedFPS(_ fps: Int) -> Int {
+        max(1, min(240, fps))
+    }
+
+    public static func totalFrames(for seconds: TimeInterval, fps: Int) -> Int {
+        let safeFPS = sanitizedFPS(fps)
+        let safeSeconds = max(0.0, seconds.isFinite ? seconds : 0.0)
+        return max(0, Int((safeSeconds * Double(safeFPS)).rounded()))
+    }
+
+    public static func seconds(forTotalFrames frameIndex: Int, fps: Int) -> TimeInterval {
+        let safeFPS = sanitizedFPS(fps)
+        return Double(max(0, frameIndex)) / Double(safeFPS)
+    }
+
+    /// Formats `totalFrames` at `fps` into `HH:MM:SS:ff`.
+    public static func format(totalFrames: Int, fps: Int) -> String {
+        let safeFPS = sanitizedFPS(fps)
+        let clamped = max(0, totalFrames)
+        let ff = clamped % safeFPS
+        let totalSeconds = clamped / safeFPS
+        let ss = totalSeconds % 60
+        let mm = (totalSeconds / 60) % 60
+        let hh = totalSeconds / 3600
+        return String(format: "%02d:%02d:%02d:%02d", hh, mm, ss, ff)
+    }
+
+    /// Parses `HH:MM:SS:ff` (or `MM:SS:ff` / `SS:ff` / `HH:MM:SS;ff`) into `totalFrames` at `fps`.
+    public static func parse(_ raw: String, fps: Int) -> Int? {
+        let safeFPS = sanitizedFPS(fps)
+        let normalized = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ";", with: ":")
+        guard !normalized.isEmpty, !normalized.contains("-") else { return nil }
+
+        let parts = normalized.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard (1...4).contains(parts.count), parts.allSatisfy({ !$0.isEmpty }) else { return nil }
+
+        var ints: [Int] = []
+        for part in parts {
+            guard let v = Int(part), v >= 0 else { return nil }
+            ints.append(v)
+        }
+
+        let hh: Int
+        let mm: Int
+        let ss: Int
+        let ff: Int
+        switch ints.count {
+        case 4:
+            (hh, mm, ss, ff) = (ints[0], ints[1], ints[2], ints[3])
+        case 3:
+            (hh, mm, ss, ff) = (0, ints[0], ints[1], ints[2])
+        case 2:
+            (hh, mm, ss, ff) = (0, 0, ints[0], ints[1])
+        default:
+            (hh, mm, ss, ff) = (0, 0, 0, ints[0])
+        }
+
+        let totalSeconds = hh * 3600 + mm * 60 + ss
+        return totalSeconds * safeFPS + ff
+    }
+
+    /// Steps `currentFrame` by `±1` frame (or `±10` frames when `shiftHeld == true`), clamped to `0...maxFrames`.
+    public static func stepFrames(
+        currentFrame: Int,
+        up: Bool,
+        shiftHeld: Bool,
+        maxFrames: Int
+    ) -> Int {
+        let delta = (shiftHeld ? 10 : 1) * (up ? 1 : -1)
+        let upper = max(0, maxFrames)
+        return max(0, min(upper, currentFrame + delta))
     }
 }

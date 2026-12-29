@@ -8,6 +8,24 @@ public protocol APIKeyStorage: Sendable {
     func deleteAPIKey(for provider: AIImageProvider) throws
 }
 
+extension APIKeyStorage {
+    public func configuredProviders() -> [AIImageProvider] {
+        AIImageProvider.allCases.filter { provider in
+            guard let key = try? loadAPIKey(for: provider)?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+                return false
+            }
+            return !key.isEmpty
+        }
+    }
+
+    public func resolveProvider(preferred: AIImageProvider?) -> AIImageProvider? {
+        AIProviderResolver.resolveActiveProvider(
+            configuredProviders: configuredProviders(),
+            preferred: preferred
+        )
+    }
+}
+
 public struct KeychainAPIKeyStorage: APIKeyStorage {
     public init() {}
 
@@ -40,7 +58,7 @@ public struct DraftedVideoMetadata: Codable, Sendable, Equatable {
     }
 }
 
-public enum AIServiceError: Error, Sendable, Equatable {
+public enum AIServiceError: Error, LocalizedError, Sendable, Equatable {
     case missingAPIKey(AIImageProvider)
     case emptyTranscript
     case invalidResponse
@@ -48,6 +66,40 @@ public enum AIServiceError: Error, Sendable, Equatable {
     case httpError(Int, String)
     case imageDecodingFailed
     case imageEncodingFailed
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingAPIKey(let provider):
+            return "Missing \(provider.displayName) API key. Please add an AI key in Preferences → AI & Thumbnails."
+        case .emptyTranscript:
+            return "No spoken words were detected in the recording to draft metadata from."
+        case .invalidResponse:
+            return "Received an invalid response from the AI service."
+        case .malformedJSON(let detail):
+            return "Could not parse AI metadata response (\(detail))."
+        case .httpError(let status, let rawBody):
+            let extracted = Self.extractAPIErrorMessage(from: rawBody)
+            if let extracted, !extracted.isEmpty {
+                return "AI service error (HTTP \(status)): \(extracted)"
+            }
+            return "AI service request failed (HTTP \(status))."
+        case .imageDecodingFailed:
+            return "Could not decode the generated thumbnail image."
+        case .imageEncodingFailed:
+            return "Could not encode the thumbnail as a 1280×720 JPEG."
+        }
+    }
+
+    private static func extractAPIErrorMessage(from rawBody: String) -> String? {
+        guard let data = rawBody.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let errorObj = json["error"] as? [String: Any],
+              let msg = errorObj["message"] as? String else {
+            let trimmed = rawBody.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : String(trimmed.prefix(240))
+        }
+        return msg
+    }
 }
 
 // MARK: - BYOK Metadata Drafter (Gemini / OpenAI)
@@ -68,6 +120,10 @@ public final class BYOKMetadataDrafter: Sendable {
         self.urlSession = urlSession
         self.geminiModel = geminiModel
         self.openAIModel = openAIModel
+    }
+
+    public func resolveProvider(preferred: AIImageProvider?) -> AIImageProvider {
+        apiKeyStorage.resolveProvider(preferred: preferred) ?? preferred ?? .openAI
     }
 
     /// Drafts YouTube title, description, tags, and thumbnail concept from a local transcript using the user's BYOK key.

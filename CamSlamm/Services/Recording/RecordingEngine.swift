@@ -435,18 +435,19 @@ public final class RecordingEngine: Sendable {
         }
 
         let channelConfig = session.profile.youtubeChannel
-        let defaultTitle = session.fileURL.deletingPathExtension().lastPathComponent
+        let filenameSlug = session.fileURL.deletingPathExtension().lastPathComponent
         let queueItem = UploadQueueItem(
             profileID: session.profile.id,
             videoFileBookmark: videoBookmark,
+            sourceFilename: filenameSlug,
             durationSeconds: durationSeconds,
             fileSizeBytes: fileSize,
-            title: defaultTitle,
+            title: "",
             description: channelConfig?.defaultDescriptionFooter ?? "",
             tags: channelConfig?.defaultTags ?? [],
             // Explicit privacyStatus per Nov 2026 YouTube API rules (never rely on API default).
             privacyStatus: channelConfig?.defaultPrivacyStatus ?? .private,
-            categoryID: channelConfig?.defaultCategoryID ?? "22",
+            categoryID: session.profile.effectiveDefaultCategoryID,
             cameraFrameFilename: cameraFrameFilename,
             status: .draft
         )

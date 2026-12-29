@@ -102,6 +102,10 @@ public final class AIThumbnailGenerator: Sendable {
         self.openAIImageModel = openAIImageModel
     }
 
+    public func resolveProvider(preferred: AIImageProvider?) -> AIImageProvider {
+        apiKeyStorage.resolveProvider(preferred: preferred) ?? preferred ?? .openAI
+    }
+
     /// Generates a YouTube-ready `1280×720` JPEG (`< 2 MB`) thumbnail using the profile's `ThumbnailTemplate`,
     /// video topic/title, optional reference image bytes, and optional captured camera frame JPEG bytes.
     public func generateThumbnailJPEG(
@@ -110,10 +114,11 @@ public final class AIThumbnailGenerator: Sendable {
         referenceImageData: Data? = nil,
         cameraFrameJPEGData: Data? = nil
     ) async throws -> Data {
-        guard let apiKey = try apiKeyStorage.loadAPIKey(for: template.provider)?
+        let effectiveProvider = apiKeyStorage.resolveProvider(preferred: template.provider) ?? template.provider
+        guard let apiKey = try apiKeyStorage.loadAPIKey(for: effectiveProvider)?
             .trimmingCharacters(in: .whitespacesAndNewlines),
               !apiKey.isEmpty else {
-            throw AIServiceError.missingAPIKey(template.provider)
+            throw AIServiceError.missingAPIKey(effectiveProvider)
         }
 
         let prompt = Self.buildThumbnailPrompt(
@@ -124,7 +129,7 @@ public final class AIThumbnailGenerator: Sendable {
         )
 
         let rawImageData: Data
-        switch template.provider {
+        switch effectiveProvider {
         case .gemini:
             rawImageData = try await generateWithGemini(
                 prompt: prompt,
@@ -248,7 +253,7 @@ public final class AIThumbnailGenerator: Sendable {
             throw AIServiceError.invalidResponse
         }
 
-        let payload: [String: Any] = [
+        let primaryPayload: [String: Any] = [
             "model": openAIImageModel,
             "prompt": prompt,
             "n": 1,
@@ -256,6 +261,33 @@ public final class AIThumbnailGenerator: Sendable {
             "quality": "medium"
         ]
 
+        do {
+            return try await performOpenAIImageRequest(url: url, payload: primaryPayload, apiKey: apiKey)
+        } catch let AIServiceError.httpError(status, body) where openAIImageModel == "gpt-image-1" && (status == 400 || status == 403 || status == 404) {
+            let lower = body.lowercased()
+            let shouldFallback = lower.contains("verified")
+                || lower.contains("organization")
+                || lower.contains("model_not_found")
+                || lower.contains("does not have access")
+            guard shouldFallback else {
+                throw AIServiceError.httpError(status, body)
+            }
+            let fallbackPayload: [String: Any] = [
+                "model": "dall-e-3",
+                "prompt": prompt,
+                "n": 1,
+                "size": "1792x1024",
+                "response_format": "b64_json"
+            ]
+            return try await performOpenAIImageRequest(url: url, payload: fallbackPayload, apiKey: apiKey)
+        }
+    }
+
+    private func performOpenAIImageRequest(
+        url: URL,
+        payload: [String: Any],
+        apiKey: String
+    ) async throws -> Data {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

@@ -1,10 +1,21 @@
 import Foundation
 import Observation
 
-public enum UploadQueueError: Error, Sendable {
+public enum UploadQueueError: Error, LocalizedError, Sendable {
     case itemNotFound(UUID)
     case alreadyUploading(UUID)
     case unresolvableVideoBookmark
+
+    public var errorDescription: String? {
+        switch self {
+        case .itemNotFound:
+            return "The selected recording could not be found in the Upload Queue."
+        case .alreadyUploading:
+            return "This recording is already uploading."
+        case .unresolvableVideoBookmark:
+            return "Could not locate the recorded video file on disk."
+        }
+    }
 }
 
 /// Manages CamSlamm's persistent manual-trigger YouTube Upload Queue (`upload_queue.json`).
@@ -211,6 +222,7 @@ public final class UploadQueueManager {
     public func transcribeAndDraftMetadata(
         itemID: UUID,
         profile: Profile,
+        providerOverride: AIImageProvider? = nil,
         transcriptionService: any TranscriptionService = AppleSpeechTranscriptionService(),
         metadataDrafter: BYOKMetadataDrafter? = nil,
         locale: Locale = .current
@@ -241,7 +253,10 @@ public final class UploadQueueManager {
             item.transcript = transcript
 
             if let metadataDrafter {
-                let provider = profile.youtubeChannel?.thumbnailTemplate?.provider ?? .gemini
+                let preferred = providerOverride
+                    ?? profile.preferredAIProvider
+                    ?? profile.youtubeChannel?.thumbnailTemplate?.provider
+                let provider = metadataDrafter.resolveProvider(preferred: preferred)
                 let drafted = try await metadataDrafter.draftMetadata(
                     fromTranscript: transcript,
                     provider: provider,
@@ -265,12 +280,13 @@ public final class UploadQueueManager {
         }
     }
 
-    /// Generates a `1280x720` JPEG (`< 2 MB`) AI thumbnail using the profile's `ThumbnailTemplate`,
-    /// saves it under `Application Support/CamSlamm/thumbnails/`, and links it to the queue item.
+    /// Generates a `1280x720` JPEG (`< 2 MB`) AI thumbnail using the summary of transcription + drafted metadata
+    /// (when available) and the profile's `ThumbnailTemplate`, saving it under `Application Support/CamSlamm/thumbnails/`.
     @discardableResult
     public func generateThumbnail(
         itemID: UUID,
         profile: Profile,
+        providerOverride: AIImageProvider? = nil,
         thumbnailGenerator: AIThumbnailGenerator = AIThumbnailGenerator()
     ) async throws -> UploadQueueItem {
         guard let idx = items.firstIndex(where: { $0.id == itemID }) else {
@@ -283,10 +299,24 @@ public final class UploadQueueManager {
         item.lastError = nil
         try await saveMutatedItem(item)
 
-        let template = profile.youtubeChannel?.thumbnailTemplate ?? ThumbnailTemplate()
-        let topic = item.thumbnailPromptConcept?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            ? item.thumbnailPromptConcept!
-            : item.title
+        var template = profile.youtubeChannel?.thumbnailTemplate ?? ThumbnailTemplate()
+        let preferred = providerOverride
+            ?? profile.preferredAIProvider
+            ?? profile.youtubeChannel?.thumbnailTemplate?.provider
+        template.provider = thumbnailGenerator.resolveProvider(preferred: preferred)
+
+        let resolvedVideoSlug: String? = {
+            if let resolved = try? Self.resolveVideoURL(from: item.videoFileBookmark) {
+                defer {
+                    if resolved.didStartAccessing {
+                        resolved.url.stopAccessingSecurityScopedResource()
+                    }
+                }
+                return resolved.url.deletingPathExtension().lastPathComponent
+            }
+            return item.sourceFilename
+        }()
+        let topic = Self.buildThumbnailTopicContext(for: item, fallbackSlug: resolvedVideoSlug)
 
         do {
             var referenceData: Data?
@@ -333,6 +363,85 @@ public final class UploadQueueManager {
         }
     }
 
+    /// Processes a user-chosen image or extracted movie frame into a `1280×720` YouTube JPEG (`< 2 MB`)
+    /// and attaches it as the queue item's local thumbnail.
+    @discardableResult
+    public func setThumbnailImageData(_ rawImageData: Data, forItemID itemID: UUID) async throws -> UploadQueueItem {
+        guard let idx = items.firstIndex(where: { $0.id == itemID }) else {
+            throw UploadQueueError.itemNotFound(itemID)
+        }
+        let jpegData = try ThumbnailImageProcessor.processToYouTubeJPEG(rawImageData: rawImageData)
+        let thumbDir = try await store.thumbnailsDirectory()
+        let filename = "thumb_\(itemID.uuidString).jpg"
+        let destURL = thumbDir.appendingPathComponent(filename, isDirectory: false)
+        try jpegData.write(to: destURL, options: .atomic)
+
+        var item = items[idx]
+        item.localThumbnailFilename = filename
+        item.thumbnailAttached = false
+        try await saveMutatedItem(item)
+        return item
+    }
+
+    /// Builds a rich topic summary from available drafted metadata and transcription for AI thumbnail generation.
+    public static func buildThumbnailTopicContext(
+        for item: UploadQueueItem,
+        fallbackSlug: String? = nil
+    ) -> String {
+        var sections: [String] = []
+        let cleanTitle = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTitle.isEmpty {
+            sections.append("Title: \(cleanTitle)")
+        }
+        if let concept = item.thumbnailPromptConcept?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !concept.isEmpty {
+            sections.append("Concept: \(concept)")
+        }
+        let cleanDesc = item.description.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanDesc.isEmpty {
+            sections.append("Summary: \(String(cleanDesc.prefix(400)))")
+        }
+        if !item.tags.isEmpty {
+            sections.append("Tags: \(item.tags.prefix(8).joined(separator: ", "))")
+        }
+        if let transcript = item.transcript?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !transcript.isEmpty {
+            let excerpt = BYOKMetadataDrafter.condenseTranscript(transcript, maxCharacters: 600)
+            sections.append("Transcript summary: \(excerpt)")
+        }
+        if sections.isEmpty {
+            let slug = fallbackSlug?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let slug, !slug.isEmpty {
+                return slug
+            }
+            return item.sidebarDisplayTitle
+        }
+        return sections.joined(separator: " | ")
+    }
+
+    /// Resolves the title sent to YouTube on upload: uses the user's title if non-empty,
+    /// otherwise falls back to the recorded video's filename slug.
+    public static func effectiveUploadTitle(
+        userTitle: String,
+        videoURL: URL?,
+        fallbackSlug: String? = nil
+    ) -> String {
+        let trimmed = userTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return trimmed
+        }
+        if let urlSlug = videoURL?.deletingPathExtension().lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !urlSlug.isEmpty {
+            return urlSlug
+        }
+        if let fallback = fallbackSlug?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !fallback.isEmpty {
+            return fallback
+        }
+        return "Untitled Video"
+    }
+
     // MARK: - Private
 
     private func performResumableVideoUpload(
@@ -341,8 +450,13 @@ public final class UploadQueueManager {
         mimeType: String,
         accessToken: inout String
     ) async throws -> String {
+        let uploadTitle = Self.effectiveUploadTitle(
+            userTitle: item.title,
+            videoURL: fileURL,
+            fallbackSlug: item.sourceFilename
+        )
         let metadata = YouTubeUploadMetadata(
-            title: item.title,
+            title: uploadTitle,
             description: item.description,
             tags: item.tags,
             privacyStatus: item.privacyStatus,

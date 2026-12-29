@@ -20,7 +20,7 @@ struct CamSlammApp: App {
         Window("Upload Queue", id: CamSlammWindowID.uploadQueue) {
             UploadQueueWindowView(appState: appState)
         }
-        .defaultSize(width: 820, height: 540)
+        .defaultSize(width: 880, height: 580)
 
         Window("Preferences", id: CamSlammWindowID.preferences) {
             PreferencesWindowView(appState: appState)

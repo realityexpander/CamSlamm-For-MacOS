@@ -1,6 +1,9 @@
 import AppKit
+import AVFoundation
+import ImageIO
 import StoreKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - 6. Upload Queue Window
 
@@ -27,10 +30,12 @@ public struct UploadQueueWindowView: View {
             // Left: Recordings Queue List
             List(selection: $selectedItemID) {
                 ForEach(appState.uploadQueueManager.items) { item in
+                    let hasCustomTitle = !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Text(item.title)
+                            Text(item.sidebarDisplayTitle)
                                 .font(.headline)
+                                .foregroundStyle(hasCustomTitle ? .primary : .secondary)
                                 .lineLimit(1)
                             Spacer()
                             statusBadge(for: item.status)
@@ -51,7 +56,7 @@ public struct UploadQueueWindowView: View {
                     .tag(item.id)
                 }
             }
-            .frame(minWidth: 250, maxWidth: 320)
+            .frame(minWidth: 240, maxWidth: 320)
 
             // Right: Metadata, Transcription, AI Thumbnail & Upload Actions
             if let item = selectedItem {
@@ -69,8 +74,9 @@ public struct UploadQueueWindowView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 740, minHeight: 480)
+        .frame(minWidth: 780, minHeight: 500)
         .onAppear {
+            appState.refreshConfiguredAIProviders()
             appState.openWindowHandler = { [openWindow] windowID in
                 openWindow(id: windowID)
             }
@@ -100,22 +106,35 @@ public struct UploadQueueWindowView: View {
     }
 }
 
+private struct MovieFramePickerTarget: Identifiable {
+    let id = UUID()
+    let url: URL
+    let didStartSecurityScope: Bool
+}
+
 private struct UploadQueueItemInspector: View {
     @Bindable var appState: AppState
     let item: UploadQueueItem
     @Binding var actionError: String?
+    @Environment(\.openWindow) private var openWindow
 
     @State private var title: String = ""
     @State private var descriptionText: String = ""
     @State private var tagsText: String = ""
     @State private var privacyStatus: YouTubePrivacyStatus = .private
     @State private var categoryID: String = "22"
-    @State private var thumbnailConcept: String = ""
     @State private var thumbnailNSImage: NSImage?
+    @State private var moviePickerTarget: MovieFramePickerTarget?
 
-    var body: some View {
+    private var itemProfile: Profile {
+        appState.profiles.first(where: { $0.id == item.profileID }) ?? appState.activeProfile
+    }
+
+    public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                aiProviderBanner
+
                 if let err = actionError ?? item.lastError {
                     Text(err)
                         .font(.caption)
@@ -127,69 +146,121 @@ private struct UploadQueueItemInspector: View {
 
                 // Thumbnail Preview + AI Actions
                 HStack(alignment: .top, spacing: 14) {
-                    Group {
-                        if let nsImage = thumbnailNSImage {
-                            Image(nsImage: nsImage)
-                                .resizable()
-                                .aspectRatio(16 / 9, contentMode: .fill)
-                        } else {
-                            ZStack {
-                                Color.secondary.opacity(0.15)
-                                VStack(spacing: 4) {
-                                    Image(systemName: "photo")
-                                        .font(.title2)
-                                    Text("No Thumbnail")
-                                        .font(.caption)
+                    VStack(spacing: 6) {
+                        Group {
+                            if let nsImage = thumbnailNSImage {
+                                Image(nsImage: nsImage)
+                                    .resizable()
+                                    .aspectRatio(16 / 9, contentMode: .fill)
+                            } else {
+                                ZStack {
+                                    Color.secondary.opacity(0.14)
+                                    Button("Set Thumbnail File...") {
+                                        chooseThumbnailFile()
+                                    }
+                                    .buttonStyle(.bordered)
                                 }
-                                .foregroundStyle(.secondary)
                             }
                         }
+                        .frame(width: 224, height: 126)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                        )
+
+                        if thumbnailNSImage != nil {
+                            Button("Set Thumbnail File...") {
+                                chooseThumbnailFile()
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.bordered)
+                        }
                     }
-                    .frame(width: 224, height: 126)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Button("Transcribe & Draft Metadata") {
-                            runTranscribeAndDraft()
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            Button("Transcribe & Draft Metadata") {
+                                runTranscribeAndDraft()
+                            }
+                            .disabled(item.status == .transcribing || item.status == .uploading)
+
+                            Toggle("Auto-generate upon end of recording", isOn: Binding(
+                                get: { itemProfile.autoTranscribeAfterRecording },
+                                set: { enabled in
+                                    var updated = itemProfile
+                                    updated.autoTranscribeAfterRecording = enabled
+                                    appState.updateProfile(updated)
+                                }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .font(.callout)
                         }
-                        .disabled(item.status == .transcribing || item.status == .uploading)
 
-                        Button("Generate AI Thumbnail (1280×720)") {
-                            runGenerateThumbnail()
+                        HStack(spacing: 10) {
+                            Button("Generate AI Thumbnail") {
+                                runGenerateThumbnail()
+                            }
+                            .disabled(item.status == .generatingThumbnail || item.status == .uploading)
+
+                            Toggle("Auto generate thumbnail upon end of transcription", isOn: Binding(
+                                get: { itemProfile.autoGenerateThumbnailAfterTranscription },
+                                set: { enabled in
+                                    var updated = itemProfile
+                                    updated.autoGenerateThumbnailAfterTranscription = enabled
+                                    appState.updateProfile(updated)
+                                }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .font(.callout)
                         }
-                        .disabled(item.status == .generatingThumbnail || item.status == .uploading)
 
-                        Button("Reveal Recording in Finder") {
-                            revealInFinder()
-                        }
+                        HStack(spacing: 12) {
+                            Button("Reveal Recording in Finder") {
+                                revealInFinder()
+                            }
 
-                        if let videoID = item.uploadedVideoID,
-                           let studioURL = URL(string: "https://studio.youtube.com/video/\(videoID)/edit") {
-                            Link("Open in YouTube Studio", destination: studioURL)
+                            if let videoID = item.uploadedVideoID,
+                               let studioURL = URL(string: "https://studio.youtube.com/video/\(videoID)/edit") {
+                                Link("Open in YouTube Studio", destination: studioURL)
+                            }
                         }
                     }
                 }
 
                 Divider()
 
-                // Editable Metadata
-                TextField("Video Title", text: $title)
+                // Editable Metadata (Video Title starts blank; falls back to video filename slug on upload)
+                TextField("Video Title (leave empty to use filename on upload)", text: $title)
                     .textFieldStyle(.roundedBorder)
 
-                TextField("Thumbnail Concept / Hook (2–4 words)", text: $thumbnailConcept)
-                    .textFieldStyle(.roundedBorder)
-
-                HStack {
+                HStack(spacing: 16) {
                     Picker("Privacy", selection: $privacyStatus) {
                         Text("Private").tag(YouTubePrivacyStatus.private)
                         Text("Unlisted").tag(YouTubePrivacyStatus.unlisted)
                         Text("Public").tag(YouTubePrivacyStatus.public)
                     }
-                    .frame(maxWidth: 200)
+                    .frame(maxWidth: 185)
 
-                    TextField("Category ID", text: $categoryID)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 120)
+                    Picker("Category", selection: $categoryID) {
+                        ForEach(YouTubeVideoCategory.options(includingCustomID: categoryID)) { cat in
+                            Text(cat.name).tag(cat.id)
+                        }
+                    }
+                    .frame(maxWidth: 260)
+
+                    Toggle("Default", isOn: Binding(
+                        get: { itemProfile.defaultCategoryID == categoryID },
+                        set: { isDefault in
+                            if isDefault {
+                                appState.setDefaultCategoryID(categoryID, forProfileID: itemProfile.id)
+                            } else if itemProfile.defaultCategoryID == categoryID {
+                                appState.setDefaultCategoryID(nil, forProfileID: itemProfile.id)
+                            }
+                        }
+                    ))
+                    .toggleStyle(.checkbox)
+                    .help("Automatically set this category for the next video recorded")
                 }
 
                 TextField("Tags (comma separated)", text: $tagsText)
@@ -230,9 +301,90 @@ private struct UploadQueueItemInspector: View {
             }
             .padding(16)
         }
-        .onAppear { syncFieldsFromItem() }
+        .onAppear {
+            appState.refreshConfiguredAIProviders()
+            syncFieldsFromItem()
+        }
         .onChange(of: item.id) { _, _ in syncFieldsFromItem() }
+        .onChange(of: item.title) { _, newValue in
+            if title != newValue { title = newValue }
+        }
+        .onChange(of: item.description) { _, newValue in
+            if descriptionText != newValue { descriptionText = newValue }
+        }
+        .onChange(of: item.tags) { _, newTags in
+            let joined = newTags.joined(separator: ", ")
+            if tagsText != joined { tagsText = joined }
+        }
         .onChange(of: item.localThumbnailFilename) { _, _ in loadThumbnailPreview() }
+        .sheet(item: $moviePickerTarget, onDismiss: {
+            // Security-scoped access is cleaned up inside MovieThumbnailFramePickerSheet on disappear
+        }) { target in
+            MovieThumbnailFramePickerSheet(
+                movieURL: target.url,
+                didStartSecurityScope: target.didStartSecurityScope,
+                onPickImageData: { rawData in
+                    Task {
+                        do {
+                            _ = try await appState.uploadQueueManager.setThumbnailImageData(rawData, forItemID: item.id)
+                            loadThumbnailPreview()
+                            actionError = nil
+                        } catch {
+                            actionError = error.localizedDescription
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var aiProviderBanner: some View {
+        let providers = appState.configuredAIProviders
+        if providers.isEmpty {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text("Need to add AI key in Preferences")
+                    .font(.callout.weight(.medium))
+                Spacer()
+                Button("Open Preferences...") {
+                    appState.openPreferences(tab: .aiThumbnails)
+                    openWindow(id: CamSlammWindowID.preferences)
+                }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+            }
+            .padding(10)
+            .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+        } else if providers.count == 1, let single = providers.first {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(Color.accentColor)
+                Text("Using AI Key: \(single.displayName)")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+        } else {
+            let active = appState.effectiveAIProvider(for: itemProfile) ?? providers[0]
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(Color.accentColor)
+                Picker("AI Key", selection: Binding(
+                    get: { active },
+                    set: { chosen in
+                        appState.setPreferredAIProvider(chosen, forProfileID: itemProfile.id)
+                    }
+                )) {
+                    ForEach(providers) { provider in
+                        Text(provider.displayName).tag(provider)
+                    }
+                }
+                .frame(maxWidth: 260)
+                Spacer()
+            }
+        }
     }
 
     private func syncFieldsFromItem() {
@@ -241,7 +393,6 @@ private struct UploadQueueItemInspector: View {
         tagsText = item.tags.joined(separator: ", ")
         privacyStatus = item.privacyStatus
         categoryID = item.categoryID
-        thumbnailConcept = item.thumbnailPromptConcept ?? ""
         actionError = nil
         loadThumbnailPreview()
     }
@@ -253,7 +404,6 @@ private struct UploadQueueItemInspector: View {
         copy.tags = tagsText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         copy.privacyStatus = privacyStatus
         copy.categoryID = categoryID
-        copy.thumbnailPromptConcept = thumbnailConcept.isEmpty ? nil : thumbnailConcept
         return copy
     }
 
@@ -285,18 +435,17 @@ private struct UploadQueueItemInspector: View {
             return
         }
         actionError = nil
-        let profile = appState.profiles.first(where: { $0.id == item.profileID }) ?? appState.activeProfile
+        let profile = itemProfile
         Task {
             do {
-                let updated = try await appState.uploadQueueManager.transcribeAndDraftMetadata(
+                let updated = try await appState.runTranscribeAndOptionalAutoThumbnail(
                     itemID: item.id,
-                    profile: profile,
-                    metadataDrafter: BYOKMetadataDrafter()
+                    profile: profile
                 )
                 title = updated.title
                 descriptionText = updated.description
                 tagsText = updated.tags.joined(separator: ", ")
-                thumbnailConcept = updated.thumbnailPromptConcept ?? ""
+                loadThumbnailPreview()
             } catch {
                 actionError = error.localizedDescription
             }
@@ -309,17 +458,58 @@ private struct UploadQueueItemInspector: View {
         }
         actionError = nil
         let edited = buildEditedItem()
-        let profile = appState.profiles.first(where: { $0.id == item.profileID }) ?? appState.activeProfile
+        let profile = itemProfile
         Task {
             do {
                 try await appState.uploadQueueManager.updateItem(edited)
-                _ = try await appState.uploadQueueManager.generateThumbnail(
+                _ = try await appState.runGenerateAIThumbnail(
                     itemID: edited.id,
                     profile: profile
                 )
                 loadThumbnailPreview()
             } catch {
                 actionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func chooseThumbnailFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image, .movie, .mpeg4Movie, .quickTimeMovie]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Choose Image or Movie"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        let contentType = (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType)
+            ?? UTType(filenameExtension: url.pathExtension)
+        let movieExtensions: Set<String> = ["mov", "mp4", "m4v", "avi", "mkv"]
+        let isMovie = (contentType?.conforms(to: .movie) == true)
+            || (contentType?.conforms(to: .video) == true)
+            || movieExtensions.contains(url.pathExtension.lowercased())
+
+        if isMovie {
+            let started = url.startAccessingSecurityScopedResource()
+            moviePickerTarget = MovieFramePickerTarget(url: url, didStartSecurityScope: started)
+        } else {
+            let started = url.startAccessingSecurityScopedResource()
+            defer {
+                if started { url.stopAccessingSecurityScopedResource() }
+            }
+            do {
+                let rawData = try Data(contentsOf: url)
+                Task {
+                    do {
+                        _ = try await appState.uploadQueueManager.setThumbnailImageData(rawData, forItemID: item.id)
+                        loadThumbnailPreview()
+                        actionError = nil
+                    } catch {
+                        actionError = error.localizedDescription
+                    }
+                }
+            } catch {
+                actionError = "Could not read image file: \(error.localizedDescription)"
             }
         }
     }
@@ -344,6 +534,411 @@ private struct UploadQueueItemInspector: View {
         } else if let str = String(data: item.videoFileBookmark, encoding: .utf8), let url = URL(string: str) {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }
+    }
+}
+
+// MARK: - 6b. Movie Thumbnail Frame Picker Dialog (`HH:MM:SS:ff` + Scrub Slider)
+
+private struct FrameTimecodeTextField: NSViewRepresentable {
+    @Binding var text: String
+    var onCommit: () -> Void
+    var onArrowStep: (_ up: Bool, _ shiftHeld: Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.delegate = context.coordinator
+        field.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        field.alignment = .center
+        field.bezelStyle = .roundedBezel
+        field.isBordered = true
+        field.isEditable = true
+        field.lineBreakMode = .byClipping
+        field.stringValue = text
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if nsView.currentEditor() == nil && nsView.stringValue != text {
+            nsView.stringValue = text
+        } else if let editor = nsView.currentEditor(), editor.string != text && context.coordinator.didJustStepWithArrow {
+            nsView.stringValue = text
+            editor.string = text
+            context.coordinator.didJustStepWithArrow = false
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: FrameTimecodeTextField
+        var didJustStepWithArrow: Bool = false
+
+        init(parent: FrameTimecodeTextField) {
+            self.parent = parent
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            parent.text = field.stringValue
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            parent.onCommit()
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            let event = NSApp.currentEvent
+            let shiftHeld = event?.modifierFlags.contains(.shift) ?? false
+
+            if let keyCode = event?.keyCode, event?.type == .keyDown {
+                if keyCode == 126 { // Up Arrow
+                    didJustStepWithArrow = true
+                    parent.onArrowStep(true, shiftHeld)
+                    return true
+                }
+                if keyCode == 125 { // Down Arrow
+                    didJustStepWithArrow = true
+                    parent.onArrowStep(false, shiftHeld)
+                    return true
+                }
+            }
+
+            switch commandSelector {
+            case #selector(NSResponder.moveUp(_:)):
+                didJustStepWithArrow = true
+                parent.onArrowStep(true, false)
+                return true
+            case #selector(NSResponder.moveUpAndModifySelection(_:)):
+                didJustStepWithArrow = true
+                parent.onArrowStep(true, true)
+                return true
+            case #selector(NSResponder.moveDown(_:)):
+                didJustStepWithArrow = true
+                parent.onArrowStep(false, false)
+                return true
+            case #selector(NSResponder.moveDownAndModifySelection(_:)):
+                didJustStepWithArrow = true
+                parent.onArrowStep(false, true)
+                return true
+            case #selector(NSResponder.insertNewline(_:)):
+                parent.onCommit()
+                return true
+            default:
+                return false
+            }
+        }
+    }
+}
+
+@MainActor
+private final class FrameStepKeyMonitor {
+    private var token: Any?
+    private var onStep: (@MainActor (_ up: Bool, _ shiftHeld: Bool) -> Void)?
+
+    func start(onStep: @escaping @MainActor (_ up: Bool, _ shiftHeld: Bool) -> Void) {
+        stop()
+        self.onStep = onStep
+        token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 126 || event.keyCode == 125 else {
+                return event
+            }
+            let isUp = (event.keyCode == 126)
+            let shiftHeld = event.modifierFlags.contains(.shift)
+            let handled: Bool = MainActor.assumeIsolated {
+                guard let self else { return false }
+                if let responder = NSApp.keyWindow?.firstResponder,
+                   (responder is NSText || responder is NSTextView || responder is NSTextField) {
+                    return false
+                }
+                self.onStep?(isUp, shiftHeld)
+                return true
+            }
+            return handled ? nil : event
+        }
+    }
+
+    func stop() {
+        if let token {
+            NSEvent.removeMonitor(token)
+            self.token = nil
+        }
+        onStep = nil
+    }
+}
+
+private struct MovieThumbnailFramePickerSheet: View {
+    let movieURL: URL
+    let didStartSecurityScope: Bool
+    let onPickImageData: @MainActor (Data) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var fps: Int = 30
+    @State private var maxFrames: Int = 1
+    @State private var currentFrame: Int = 0
+    @State private var timecodeText: String = "00:00:00:00"
+    @State private var previewImage: NSImage?
+    @State private var isSaving: Bool = false
+    @State private var errorMessage: String?
+    @State private var frameDecodeTask: Task<Void, Never>?
+    @State private var keyMonitor = FrameStepKeyMonitor()
+
+    var body: some View {
+        VStack(spacing: 14) {
+            HStack {
+                Text("Pick Thumbnail Frame")
+                    .font(.headline)
+                Spacer()
+                Text(movieURL.lastPathComponent)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            ZStack {
+                Color.black
+                if let previewImage {
+                    Image(nsImage: previewImage)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                } else {
+                    ProgressView("Loading frame...")
+                        .colorScheme(.dark)
+                }
+            }
+            .frame(width: 512, height: 288)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.secondary.opacity(0.3), lineWidth: 1)
+            )
+
+            // Scrub Slider
+            Slider(
+                value: Binding(
+                    get: { Double(currentFrame) },
+                    set: { newVal in
+                        seekToFrame(Int(newVal.rounded()))
+                    }
+                ),
+                in: 0...Double(max(1, maxFrames))
+            )
+
+            // HH:MM:SS:ff Timecode Entry + Arrow Stepper Controls
+            HStack(spacing: 10) {
+                Text("Timecode (HH:MM:SS:ff):")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+
+                FrameTimecodeTextField(
+                    text: $timecodeText,
+                    onCommit: {
+                        commitTypedTimecode()
+                    },
+                    onArrowStep: { up, shiftHeld in
+                        stepByArrow(up: up, shiftHeld: shiftHeld)
+                    }
+                )
+                .frame(width: 126, height: 24)
+
+                VStack(spacing: 1) {
+                    Button {
+                        let shift = NSEvent.modifierFlags.contains(.shift)
+                        stepByArrow(up: true, shiftHeld: shift)
+                    } label: {
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 9, weight: .bold))
+                    }
+                    .buttonStyle(.borderless)
+
+                    Button {
+                        let shift = NSEvent.modifierFlags.contains(.shift)
+                        stepByArrow(up: false, shiftHeld: shift)
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                    }
+                    .buttonStyle(.borderless)
+                }
+
+                Text("↑/↓ ±1 frame, ⇧↑/↓ ±10 frames (\(fps) fps • Total \(VideoFrameTimecodeFormatter.format(totalFrames: maxFrames, fps: fps)))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            Divider()
+
+            HStack {
+                Button("Cancel") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button("Use This Frame") {
+                    confirmSelection()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isSaving)
+            }
+        }
+        .padding(18)
+        .frame(width: 560)
+        .task {
+            await loadMovieMetadata()
+        }
+        .onAppear {
+            keyMonitor.start { up, shiftHeld in
+                stepByArrow(up: up, shiftHeld: shiftHeld)
+            }
+        }
+        .onDisappear {
+            frameDecodeTask?.cancel()
+            keyMonitor.stop()
+            if didStartSecurityScope {
+                movieURL.stopAccessingSecurityScopedResource()
+            }
+        }
+    }
+
+    private func stepByArrow(up: Bool, shiftHeld: Bool) {
+        let baseFrame = VideoFrameTimecodeFormatter.parse(timecodeText, fps: fps) ?? currentFrame
+        let stepped = VideoFrameTimecodeFormatter.stepFrames(
+            currentFrame: baseFrame,
+            up: up,
+            shiftHeld: shiftHeld,
+            maxFrames: maxFrames
+        )
+        seekToFrame(stepped)
+    }
+
+    private func commitTypedTimecode() {
+        if let parsed = VideoFrameTimecodeFormatter.parse(timecodeText, fps: fps) {
+            let clamped = max(0, min(maxFrames, parsed))
+            seekToFrame(clamped)
+        } else {
+            timecodeText = VideoFrameTimecodeFormatter.format(totalFrames: currentFrame, fps: fps)
+        }
+    }
+
+    private func seekToFrame(_ targetFrame: Int) {
+        let clamped = max(0, min(maxFrames, targetFrame))
+        currentFrame = clamped
+        timecodeText = VideoFrameTimecodeFormatter.format(totalFrames: clamped, fps: fps)
+        requestFramePreview(frame: clamped)
+    }
+
+    private func loadMovieMetadata() async {
+        do {
+            let info = try await Self.loadMovieTimingInfo(from: movieURL)
+            fps = info.fps
+            maxFrames = info.maxFrames
+            seekToFrame(0)
+        } catch {
+            errorMessage = "Could not inspect movie: \(error.localizedDescription)"
+        }
+    }
+
+    private func requestFramePreview(frame: Int) {
+        let url = movieURL
+        let activeFPS = fps
+        frameDecodeTask?.cancel()
+        frameDecodeTask = Task {
+            do {
+                let cgImage = try await Self.extractCGImage(from: url, frame: frame, fps: activeFPS)
+                guard !Task.isCancelled else { return }
+                previewImage = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+                errorMessage = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                errorMessage = "Could not decode frame: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func confirmSelection() {
+        isSaving = true
+        let url = movieURL
+        let frame = currentFrame
+        let activeFPS = fps
+        Task {
+            defer { isSaving = false }
+            do {
+                let cgImage = try await Self.extractCGImage(from: url, frame: frame, fps: activeFPS)
+                let pngData = try Self.encodePNGData(from: cgImage)
+                onPickImageData(pngData)
+                dismiss()
+            } catch {
+                errorMessage = "Could not extract selected frame: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private nonisolated static func loadMovieTimingInfo(from url: URL) async throws -> (fps: Int, maxFrames: Int) {
+        let asset = AVURLAsset(url: url)
+        let durationTime = try await asset.load(.duration)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        var detectedFPS = 30
+        if let videoTrack = tracks.first,
+           let nominal = try? await videoTrack.load(.nominalFrameRate),
+           nominal.isFinite && nominal > 0 {
+            detectedFPS = VideoFrameTimecodeFormatter.sanitizedFPS(Int(nominal.rounded()))
+        }
+        let seconds = max(0, CMTimeGetSeconds(durationTime))
+        let total = max(0, VideoFrameTimecodeFormatter.totalFrames(for: seconds, fps: detectedFPS) - 1)
+        return (detectedFPS, total)
+    }
+
+    private nonisolated static func extractCGImage(from url: URL, frame: Int, fps: Int) async throws -> CGImage {
+        let asset = AVURLAsset(url: url)
+        let safeFPS = VideoFrameTimecodeFormatter.sanitizedFPS(fps)
+        let time = CMTime(value: CMTimeValue(max(0, frame)), timescale: CMTimeScale(safeFPS))
+
+        let exactGen = AVAssetImageGenerator(asset: asset)
+        exactGen.appliesPreferredTrackTransform = true
+        exactGen.requestedTimeToleranceBefore = .zero
+        exactGen.requestedTimeToleranceAfter = .zero
+        exactGen.maximumSize = CGSize(width: 1920, height: 1080)
+
+        if let (cg, _) = try? await exactGen.image(at: time) {
+            return cg
+        }
+
+        let fallbackGen = AVAssetImageGenerator(asset: asset)
+        fallbackGen.appliesPreferredTrackTransform = true
+        fallbackGen.maximumSize = CGSize(width: 1920, height: 1080)
+        let (cg, _) = try await fallbackGen.image(at: time)
+        return cg
+    }
+
+    private nonisolated static func encodePNGData(from cgImage: CGImage) throws -> Data {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            data as CFMutableData,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else {
+            throw AIServiceError.imageEncodingFailed
+        }
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        guard CGImageDestinationFinalize(dest) else {
+            throw AIServiceError.imageEncodingFailed
+        }
+        return data as Data
     }
 }
 
@@ -755,13 +1350,24 @@ public struct PreferencesWindowView: View {
         Form {
             Section("Bring Your Own API Key (Stored in macOS Keychain)") {
                 SecureField("Gemini API Key", text: $geminiKey)
-                SecureField("OpenAI API Key", text: $openAIKey)
+                SecureField("OpenAI (ChatGPT) API Key", text: $openAIKey)
                 HStack {
                     Button("Save API Keys to Keychain") {
                         do {
-                            if !geminiKey.isEmpty { try KeychainStore.saveAPIKey(geminiKey, provider: .gemini) }
-                            if !openAIKey.isEmpty { try KeychainStore.saveAPIKey(openAIKey, provider: .openAI) }
-                            keyStatus = "API keys saved securely in Keychain."
+                            let trimmedGemini = geminiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let trimmedOpenAI = openAIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if trimmedGemini.isEmpty {
+                                try appState.apiKeyStorage.deleteAPIKey(for: .gemini)
+                            } else {
+                                try appState.apiKeyStorage.saveAPIKey(trimmedGemini, for: .gemini)
+                            }
+                            if trimmedOpenAI.isEmpty {
+                                try appState.apiKeyStorage.deleteAPIKey(for: .openAI)
+                            } else {
+                                try appState.apiKeyStorage.saveAPIKey(trimmedOpenAI, for: .openAI)
+                            }
+                            appState.refreshConfiguredAIProviders()
+                            keyStatus = "API keys updated in Keychain."
                         } catch {
                             keyStatus = "Keychain error: \(error.localizedDescription)"
                         }

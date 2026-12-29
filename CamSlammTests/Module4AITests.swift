@@ -302,4 +302,184 @@ final class Module4AITests: XCTestCase {
         XCTAssertEqual(dims?.height, 720)
         XCTAssertLessThan(savedData.count, 2_000_000)
     }
+
+    // MARK: - Build 21: Single OpenAI Key Fix, Auto-Thumbnail Chain, Slug Title, Categories & HH:MM:SS:ff
+
+    @MainActor
+    func testOpenAISingleKeyAutoResolutionAutoThumbnailSlugAndFrameTimecode() async throws {
+        // 1. LocalizedError descriptions instead of "(CamSlamm.AIServiceError error 0)"
+        let missingErr = AIServiceError.missingAPIKey(.openAI)
+        XCTAssertTrue(missingErr.localizedDescription.contains("OpenAI (ChatGPT)"))
+        let jsonErr = AIServiceError.httpError(403, #"{"error":{"message":"Organization must be verified"}}"#)
+        XCTAssertTrue(jsonErr.localizedDescription.contains("Organization must be verified"))
+
+        // 2. HH:MM:SS:ff formatter, parser, and ↑/↓ (±1) + Shift+↑/↓ (±10) frame stepping
+        XCTAssertEqual(VideoFrameTimecodeFormatter.format(totalFrames: 1875, fps: 30), "00:01:02:15")
+        XCTAssertEqual(VideoFrameTimecodeFormatter.parse("00:01:02:15", fps: 30), 1875)
+        XCTAssertEqual(
+            VideoFrameTimecodeFormatter.stepFrames(currentFrame: 15, up: true, shiftHeld: false, maxFrames: 100),
+            16
+        )
+        XCTAssertEqual(
+            VideoFrameTimecodeFormatter.stepFrames(currentFrame: 15, up: true, shiftHeld: true, maxFrames: 100),
+            25
+        )
+        XCTAssertEqual(
+            VideoFrameTimecodeFormatter.stepFrames(currentFrame: 15, up: false, shiftHeld: false, maxFrames: 100),
+            14
+        )
+        XCTAssertEqual(
+            VideoFrameTimecodeFormatter.stepFrames(currentFrame: 15, up: false, shiftHeld: true, maxFrames: 100),
+            5
+        )
+        XCTAssertEqual(
+            VideoFrameTimecodeFormatter.stepFrames(currentFrame: 3, up: false, shiftHeld: true, maxFrames: 100),
+            0
+        )
+        XCTAssertEqual(
+            VideoFrameTimecodeFormatter.stepFrames(currentFrame: 96, up: true, shiftHeld: true, maxFrames: 100),
+            100
+        )
+
+        // 3. Empty title slug fallback & YouTube categories + Default persistence
+        let movieURL = URL(fileURLWithPath: "/tmp/CamSlamm_2026-12-28_ Demo.mov")
+        XCTAssertEqual(
+            UploadQueueManager.effectiveUploadTitle(userTitle: "   ", videoURL: movieURL, fallbackSlug: nil),
+            "CamSlamm_2026-12-28_ Demo"
+        )
+        XCTAssertEqual(
+            UploadQueueManager.effectiveUploadTitle(userTitle: "Custom Video Title", videoURL: movieURL, fallbackSlug: "Fallback"),
+            "Custom Video Title"
+        )
+        XCTAssertEqual(YouTubeVideoCategory.name(forID: "22"), "People & Blogs")
+        XCTAssertEqual(YouTubeVideoCategory.name(forID: "28"), "Science & Technology")
+
+        // 4. Single OpenAI key auto-detection (no YouTubeChannelConfig needed) + gpt-image-1 -> dall-e-3 fallback
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild21Test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let localVideoURL = tempDir.appendingPathComponent("My_Channel_Episode_01.mov")
+        try Data([0x00, 0x01, 0x02, 0x03]).write(to: localVideoURL)
+
+        let syntheticPNG = try Self.makeSyntheticPNG(width: 1792, height: 1024)
+        let syntheticB64 = syntheticPNG.base64EncodedString()
+
+        let keyStore = InMemoryAPIKeyStorage()
+        let store = JSONStore(baseDirectory: tempDir.appendingPathComponent("Store", isDirectory: true))
+        let state = AppState(store: store, startHardware: false, apiKeyStorage: keyStore)
+
+        // 0 keys initially
+        XCTAssertTrue(state.configuredAIProviders.isEmpty)
+        XCTAssertNil(state.effectiveAIProvider())
+
+        // Add ONLY OpenAI (ChatGPT) key -> automatically selected without needing Gemini
+        try keyStore.saveAPIKey("sk-openai-only-999", for: .openAI)
+        state.refreshConfiguredAIProviders()
+        XCTAssertEqual(state.configuredAIProviders, [.openAI])
+        XCTAssertEqual(state.effectiveAIProvider(), .openAI)
+
+        // Add second key (Gemini) -> 2 keys available, preferredAIProvider switches cleanly
+        try keyStore.saveAPIKey("gem-second-key", for: .gemini)
+        state.refreshConfiguredAIProviders()
+        XCTAssertEqual(state.configuredAIProviders.count, 2)
+        state.setPreferredAIProvider(.openAI)
+        XCTAssertEqual(state.effectiveAIProvider(), .openAI)
+
+        // Set Default YouTube Category to Science & Technology ("28")
+        state.setDefaultCategoryID("28")
+        XCTAssertEqual(state.activeProfile.effectiveDefaultCategoryID, "28")
+
+        // Remove Gemini key again to test pure single-key OpenAI end-to-end draft + thumbnail + dall-e-3 fallback
+        try keyStore.deleteAPIKey(for: .gemini)
+        state.refreshConfiguredAIProviders()
+        XCTAssertEqual(state.configuredAIProviders, [.openAI])
+
+        let openAIModelsCalled = OSAllocatedUnfairLock<[String]>(initialState: [])
+        Module4MockURLProtocol.setHandler { request in
+            let url = request.url!
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer sk-openai-only-999")
+
+            if url.path.contains("/v1/chat/completions") {
+                let innerJSON = #"{"title":"Drafted With ChatGPT","description":"Full summary from transcript.","tags":["chatgpt","macos"],"thumbnailConcept":"AI STUDIO"}"#
+                let escaped = innerJSON.replacingOccurrences(of: "\"", with: "\\\"")
+                let body = #"{"choices":[{"message":{"content":"\#(escaped)"}}]}"#
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+            }
+
+            if url.path.contains("/v1/images/generations") {
+                let rawBody: Data = {
+                    if let body = request.httpBody { return body }
+                    guard let stream = request.httpBodyStream else { return Data() }
+                    stream.open()
+                    defer { stream.close() }
+                    var out = Data()
+                    var buf = [UInt8](repeating: 0, count: 4096)
+                    while stream.hasBytesAvailable {
+                        let n = stream.read(&buf, maxLength: buf.count)
+                        if n > 0 { out.append(buf, count: n) } else { break }
+                    }
+                    return out
+                }()
+                let bodyJSON = (try? JSONSerialization.jsonObject(with: rawBody)) as? [String: Any]
+                let model = (bodyJSON?["model"] as? String) ?? ""
+                openAIModelsCalled.withLock { $0.append(model) }
+                if model == "gpt-image-1" {
+                    let err = #"{"error":{"message":"Your organization must be verified to use the model gpt-image-1"}}"#
+                    return (HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: nil)!, Data(err.utf8))
+                }
+                let ok = #"{"data":[{"b64_json":"\#(syntheticB64)"}]}"#
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(ok.utf8))
+            }
+
+            return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+        }
+        defer { Module4MockURLProtocol.setHandler(nil) }
+
+        var profile = state.activeProfile
+        profile.autoGenerateThumbnailAfterTranscription = true
+        state.activeProfile = profile
+
+        let blankTitleItem = UploadQueueItem(
+            profileID: profile.id,
+            videoFileBookmark: Data(localVideoURL.absoluteString.utf8),
+            sourceFilename: "My_Channel_Episode_01",
+            durationSeconds: 45,
+            fileSizeBytes: 500_000,
+            title: "",
+            categoryID: profile.effectiveDefaultCategoryID
+        )
+        XCTAssertEqual(blankTitleItem.title, "")
+        XCTAssertEqual(blankTitleItem.sidebarDisplayTitle, "My_Channel_Episode_01")
+        XCTAssertEqual(blankTitleItem.categoryID, "28")
+        try await state.uploadQueueManager.enqueue(blankTitleItem)
+
+        let mockSession = makeMockSession()
+        let drafted = try await state.uploadQueueManager.transcribeAndDraftMetadata(
+            itemID: blankTitleItem.id,
+            profile: profile,
+            providerOverride: state.effectiveAIProvider(for: profile),
+            transcriptionService: MockTranscriptionService(resultText: "Testing single OpenAI key metadata and thumbnail."),
+            metadataDrafter: BYOKMetadataDrafter(apiKeyStorage: keyStore, urlSession: mockSession)
+        )
+        XCTAssertEqual(drafted.title, "Drafted With ChatGPT")
+
+        let withAutoThumb = try await state.uploadQueueManager.generateThumbnail(
+            itemID: blankTitleItem.id,
+            profile: profile,
+            providerOverride: state.effectiveAIProvider(for: profile),
+            thumbnailGenerator: AIThumbnailGenerator(apiKeyStorage: keyStore, urlSession: mockSession)
+        )
+        XCTAssertNotNil(withAutoThumb.localThumbnailFilename)
+        XCTAssertEqual(openAIModelsCalled.withLock { $0 }, ["gpt-image-1", "dall-e-3"])
+
+        // 5. Custom thumbnail image file / movie frame attachment via setThumbnailImageData
+        let customFramePNG = try Self.makeSyntheticPNG(width: 1920, height: 1080)
+        let updatedCustomThumb = try await state.uploadQueueManager.setThumbnailImageData(
+            customFramePNG,
+            forItemID: blankTitleItem.id
+        )
+        XCTAssertNotNil(updatedCustomThumb.localThumbnailFilename)
+    }
 }

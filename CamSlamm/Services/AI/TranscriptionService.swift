@@ -3,7 +3,7 @@ import Foundation
 import os
 import Speech
 
-public enum TranscriptionError: Error, Sendable, Equatable {
+public enum TranscriptionError: Error, LocalizedError, Sendable, Equatable {
     case permissionDenied
     case recognizerUnavailable
     case onDeviceRecognitionUnsupported
@@ -11,6 +11,25 @@ public enum TranscriptionError: Error, Sendable, Equatable {
     case audioExtractionFailed(String)
     case emptyTranscript
     case underlying(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .permissionDenied:
+            return "Speech Recognition permission was denied. Enable it for CamSlamm in System Settings → Privacy & Security → Speech Recognition."
+        case .recognizerUnavailable:
+            return "On-device Speech Recognition is currently unavailable on this Mac."
+        case .onDeviceRecognitionUnsupported:
+            return "On-device Speech Recognition is not supported for the current language."
+        case .localeNotSupported(let id):
+            return "Speech Recognition is not supported for locale \(id)."
+        case .audioExtractionFailed(let msg):
+            return "Could not extract audio from recording: \(msg)"
+        case .emptyTranscript:
+            return "No spoken audio was detected in this recording."
+        case .underlying(let msg):
+            return "Transcription failed: \(msg)"
+        }
+    }
 }
 
 public protocol TranscriptionService: Sendable {

@@ -94,6 +94,7 @@ public final class AppState {
     public private(set) var hasCopiedOverlay: Bool = false
     public var isSearchLayersFocused: Bool = false
     public var isCameraSwitcherVisible: Bool = false
+    public private(set) var configuredAIProviders: [AIImageProvider] = []
 
     @ObservationIgnored public var openWindowHandler: (@MainActor (String) -> Void)?
 
@@ -108,7 +109,14 @@ public final class AppState {
 
     // MARK: - Subsystem Services
 
+    private struct EmptyAPIKeyStorage: APIKeyStorage {
+        func loadAPIKey(for provider: AIImageProvider) throws -> String? { nil }
+        func saveAPIKey(_ key: String, for provider: AIImageProvider) throws {}
+        func deleteAPIKey(for provider: AIImageProvider) throws {}
+    }
+
     @ObservationIgnored public let store: JSONStore
+    @ObservationIgnored public let apiKeyStorage: any APIKeyStorage
     @ObservationIgnored public let audioMixer: AudioMixerEngine
     @ObservationIgnored public let cameraManager: CameraCaptureManager
     @ObservationIgnored public let audioCaptureManager: AudioCaptureManager
@@ -145,11 +153,16 @@ public final class AppState {
         store: JSONStore = JSONStore(),
         defaults: UserDefaults = .standard,
         startHardware: Bool = true,
-        subscriptionManager: SubscriptionManager? = nil
+        subscriptionManager: SubscriptionManager? = nil,
+        apiKeyStorage: (any APIKeyStorage)? = nil
     ) {
         self.startHardwareEnabled = startHardware
         self.defaults = defaults
         self.store = store
+        let resolvedKeyStorage: any APIKeyStorage = apiKeyStorage
+            ?? (startHardware ? KeychainAPIKeyStorage() : EmptyAPIKeyStorage())
+        self.apiKeyStorage = resolvedKeyStorage
+        self.configuredAIProviders = resolvedKeyStorage.configuredProviders()
         self.audioMixer = AudioMixerEngine()
         self.cameraManager = CameraCaptureManager()
         self.audioCaptureManager = AudioCaptureManager(mixer: audioMixer)
@@ -1812,17 +1825,107 @@ public final class AppState {
 
             if activeProfile.autoTranscribeAfterRecording && subscriptionManager.canRecordAndUpload {
                 let profileSnapshot = activeProfile
-                Task {
-                    _ = try? await uploadQueueManager.transcribeAndDraftMetadata(
-                        itemID: result.queueItem.id,
-                        profile: profileSnapshot,
-                        metadataDrafter: BYOKMetadataDrafter()
+                let itemID = result.queueItem.id
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    _ = try? await self.runTranscribeAndOptionalAutoThumbnail(
+                        itemID: itemID,
+                        profile: profileSnapshot
                     )
                 }
             }
         } catch {
             statusBannerMessage = "Failed to stop recording: \(error.localizedDescription)"
         }
+    }
+
+    // MARK: - AI Key Detection, Default Category & Queue Automation
+
+    public func refreshConfiguredAIProviders() {
+        configuredAIProviders = apiKeyStorage.configuredProviders()
+    }
+
+    public func effectiveAIProvider(for profile: Profile? = nil) -> AIImageProvider? {
+        let target = profile ?? activeProfile
+        let preferred = target.preferredAIProvider ?? target.youtubeChannel?.thumbnailTemplate?.provider
+        return AIProviderResolver.resolveActiveProvider(
+            configuredProviders: configuredAIProviders,
+            preferred: preferred
+        )
+    }
+
+    public func setPreferredAIProvider(_ provider: AIImageProvider, forProfileID profileID: UUID? = nil) {
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }) else { return }
+        target.preferredAIProvider = provider
+        if var channel = target.youtubeChannel, var template = channel.thumbnailTemplate {
+            template.provider = provider
+            channel.thumbnailTemplate = template
+            target.youtubeChannel = channel
+        }
+        updateProfile(target)
+    }
+
+    public func setDefaultCategoryID(_ categoryID: String?, forProfileID profileID: UUID? = nil) {
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }) else { return }
+        target.defaultCategoryID = categoryID
+        if let categoryID, !categoryID.isEmpty, var channel = target.youtubeChannel {
+            channel.defaultCategoryID = categoryID
+            target.youtubeChannel = channel
+        }
+        updateProfile(target)
+    }
+
+    /// Runs transcription + BYOK metadata drafting using the resolved AI provider, and if
+    /// `profile.autoGenerateThumbnailAfterTranscription` is enabled, automatically generates the AI thumbnail next.
+    @discardableResult
+    public func runTranscribeAndOptionalAutoThumbnail(
+        itemID: UUID,
+        profile: Profile,
+        transcriptionService: any TranscriptionService = AppleSpeechTranscriptionService()
+    ) async throws -> UploadQueueItem {
+        refreshConfiguredAIProviders()
+        let activeProvider = effectiveAIProvider(for: profile)
+        let drafter = BYOKMetadataDrafter(apiKeyStorage: apiKeyStorage)
+
+        var updated = try await uploadQueueManager.transcribeAndDraftMetadata(
+            itemID: itemID,
+            profile: profile,
+            providerOverride: activeProvider,
+            transcriptionService: transcriptionService,
+            metadataDrafter: drafter
+        )
+
+        // Re-fetch latest profile flag in case user toggled the checkbox while transcription was running
+        let latestProfile = profiles.first(where: { $0.id == profile.id }) ?? profile
+        if latestProfile.autoGenerateThumbnailAfterTranscription {
+            let latestProvider = effectiveAIProvider(for: latestProfile) ?? activeProvider
+            let generator = AIThumbnailGenerator(apiKeyStorage: apiKeyStorage)
+            updated = try await uploadQueueManager.generateThumbnail(
+                itemID: itemID,
+                profile: latestProfile,
+                providerOverride: latestProvider,
+                thumbnailGenerator: generator
+            )
+        }
+        return updated
+    }
+
+    @discardableResult
+    public func runGenerateAIThumbnail(
+        itemID: UUID,
+        profile: Profile
+    ) async throws -> UploadQueueItem {
+        refreshConfiguredAIProviders()
+        let activeProvider = effectiveAIProvider(for: profile)
+        let generator = AIThumbnailGenerator(apiKeyStorage: apiKeyStorage)
+        return try await uploadQueueManager.generateThumbnail(
+            itemID: itemID,
+            profile: profile,
+            providerOverride: activeProvider,
+            thumbnailGenerator: generator
+        )
     }
 
     public func saveStillPhotoFrame() {
