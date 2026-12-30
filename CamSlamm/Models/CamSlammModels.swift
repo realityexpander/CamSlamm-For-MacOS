@@ -24,6 +24,7 @@ public struct Profile: Identifiable, Codable, Sendable {
     public var defaultThumbnailPresetID: UUID?
     public var videoTagsPresets: [VideoTagsPreset]
     public var defaultVideoTagsPresetID: UUID?
+    public var sceneFolders: [SceneFolder]
     public var soundEffectFolders: [SoundEffectFolder]
     public var soundEffects: [SoundEffectItem]
 
@@ -81,6 +82,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         defaultThumbnailPresetID: UUID? = nil,
         videoTagsPresets: [VideoTagsPreset] = [],
         defaultVideoTagsPresetID: UUID? = nil,
+        sceneFolders: [SceneFolder] = [],
         soundEffectFolders: [SoundEffectFolder] = [],
         soundEffects: [SoundEffectItem] = []
     ) {
@@ -104,6 +106,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         self.defaultThumbnailPresetID = defaultThumbnailPresetID
         self.videoTagsPresets = videoTagsPresets
         self.defaultVideoTagsPresetID = defaultVideoTagsPresetID
+        self.sceneFolders = sceneFolders
         self.soundEffectFolders = soundEffectFolders
         self.soundEffects = soundEffects
     }
@@ -129,6 +132,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         case defaultThumbnailPresetID
         case videoTagsPresets
         case defaultVideoTagsPresetID
+        case sceneFolders
         case soundEffectFolders
         case soundEffects
     }
@@ -163,6 +167,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         defaultThumbnailPresetID = try c.decodeIfPresent(UUID.self, forKey: .defaultThumbnailPresetID)
         videoTagsPresets = try c.decodeIfPresent([VideoTagsPreset].self, forKey: .videoTagsPresets) ?? []
         defaultVideoTagsPresetID = try c.decodeIfPresent(UUID.self, forKey: .defaultVideoTagsPresetID)
+        sceneFolders = try c.decodeIfPresent([SceneFolder].self, forKey: .sceneFolders) ?? []
         soundEffectFolders = try c.decodeIfPresent([SoundEffectFolder].self, forKey: .soundEffectFolders) ?? []
         soundEffects = try c.decodeIfPresent([SoundEffectItem].self, forKey: .soundEffects) ?? []
     }
@@ -192,10 +197,27 @@ public enum SceneSourceMode: String, Codable, CaseIterable, Sendable {
     case videoFile
 }
 
+/// 1-level folder for organizing Scenes inside a Profile.
+public struct SceneFolder: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var isExpanded: Bool
+
+    public init(id: UUID = UUID(), name: String, isExpanded: Bool = true) {
+        self.id = id
+        self.name = name
+        self.isExpanded = isExpanded
+    }
+}
+
 public struct Scene: Identifiable, Codable, Sendable {
     public var id: UUID
     public var name: String
     public var isLocked: Bool
+    /// `nil` = top-level scene; non-nil = inside a 1-level `SceneFolder`.
+    public var folderID: UUID?
+    /// Optional user-definable activation hotkey (defaults to `⌘⌥1` ... `⌘⌥9`, `⌘⌥0`).
+    public var hotkey: SoundEffectHotkey?
     public var sourceMode: SceneSourceMode
     public var primaryCameraDeviceIDs: [String]
     public var primaryVideoBookmark: Data?
@@ -208,6 +230,8 @@ public struct Scene: Identifiable, Codable, Sendable {
         id: UUID = UUID(),
         name: String,
         isLocked: Bool = false,
+        folderID: UUID? = nil,
+        hotkey: SoundEffectHotkey? = nil,
         sourceMode: SceneSourceMode = .camera,
         primaryCameraDeviceIDs: [String] = [],
         primaryVideoBookmark: Data? = nil,
@@ -219,6 +243,8 @@ public struct Scene: Identifiable, Codable, Sendable {
         self.id = id
         self.name = name
         self.isLocked = isLocked
+        self.folderID = folderID
+        self.hotkey = hotkey
         self.sourceMode = sourceMode
         self.primaryCameraDeviceIDs = primaryCameraDeviceIDs
         self.primaryVideoBookmark = primaryVideoBookmark
@@ -226,6 +252,28 @@ public struct Scene: Identifiable, Codable, Sendable {
         self.audioMix = audioMix
         self.includeSystemAudio = includeSystemAudio
         self.systemAudioGain = systemAudioGain
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, isLocked, folderID, hotkey, sourceMode
+        case primaryCameraDeviceIDs, primaryVideoBookmark, layers
+        case audioMix, includeSystemAudio, systemAudioGain
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
+        folderID = try c.decodeIfPresent(UUID.self, forKey: .folderID)
+        hotkey = try c.decodeIfPresent(SoundEffectHotkey.self, forKey: .hotkey)
+        sourceMode = try c.decode(SceneSourceMode.self, forKey: .sourceMode)
+        primaryCameraDeviceIDs = try c.decodeIfPresent([String].self, forKey: .primaryCameraDeviceIDs) ?? []
+        primaryVideoBookmark = try c.decodeIfPresent(Data.self, forKey: .primaryVideoBookmark)
+        layers = try c.decodeIfPresent([VideoLayer].self, forKey: .layers) ?? []
+        audioMix = try c.decodeIfPresent([AudioSourceMixConfig].self, forKey: .audioMix) ?? []
+        includeSystemAudio = try c.decodeIfPresent(Bool.self, forKey: .includeSystemAudio) ?? false
+        systemAudioGain = try c.decodeIfPresent(Float.self, forKey: .systemAudioGain) ?? 1.0
     }
 }
 
@@ -1418,6 +1466,55 @@ public struct SoundEffectHotkey: Codable, Hashable, Sendable {
         if (modifierMask & Self.shiftBit) != 0 { prefix += "⇧" }
         if (modifierMask & Self.commandBit) != 0 { prefix += "⌘" }
         return prefix + keyLabel
+    }
+
+    /// Default scene activation hotkeys in order: `⌘⌥1` ... `⌘⌥9`, `⌘⌥0` (stops at 0).
+    public static let defaultSceneNumberHotkeys: [SoundEffectHotkey] = {
+        let mask = commandBit | optionBit
+        let pairs: [(UInt16, String)] = [
+            (18, "1"), (19, "2"), (20, "3"), (21, "4"), (23, "5"),
+            (22, "6"), (26, "7"), (28, "8"), (25, "9"), (29, "0")
+        ]
+        return pairs.map { SoundEffectHotkey(keyCode: $0.0, modifierMask: mask, keyLabel: $0.1) }
+    }()
+
+    /// Returns the next unused default scene hotkey in order `1..9, 0`, or `nil` if all 10 are taken.
+    public static func nextAvailableSceneDefaultHotkey(usedHotkeys: [SoundEffectHotkey]) -> SoundEffectHotkey? {
+        defaultSceneNumberHotkeys.first { candidate in
+            !usedHotkeys.contains { $0.keyCode == candidate.keyCode && $0.modifierMask == candidate.modifierMask }
+        }
+    }
+}
+
+public enum HotkeyConflict: Equatable, Sendable {
+    case builtIn(description: String)
+    case scene(id: UUID, name: String)
+    case soundEffect(id: UUID, name: String)
+
+    public var isUserAssigned: Bool {
+        switch self {
+        case .builtIn: return false
+        case .scene, .soundEffect: return true
+        }
+    }
+
+    public var itemName: String {
+        switch self {
+        case .builtIn(let desc): return desc
+        case .scene(_, let name): return "Scene \"\(name)\""
+        case .soundEffect(_, let name): return "Sound Effect \"\(name)\""
+        }
+    }
+
+    public func warningMessage(for hotkey: SoundEffectHotkey) -> String {
+        switch self {
+        case .builtIn(let desc):
+            return "\"\(hotkey.displayString)\" is reserved by built-in shortcut \"\(desc)\" and cannot be overridden."
+        case .scene(_, let name):
+            return "\"\(hotkey.displayString)\" is already associated with Scene \"\(name)\"."
+        case .soundEffect(_, let name):
+            return "\"\(hotkey.displayString)\" is already associated with Sound Effect \"\(name)\"."
+        }
     }
 }
 

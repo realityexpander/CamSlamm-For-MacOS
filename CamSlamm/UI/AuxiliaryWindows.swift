@@ -5,18 +5,177 @@ import SwiftUI
 
 // MARK: - 1. Scenes Window
 
+private enum SceneListRowTarget: Hashable, Sendable {
+    case scene(UUID)
+    case folderHeader(UUID)
+    case topLevelFooter
+}
+
+private struct SceneRowFramesPreferenceKey: PreferenceKey {
+    static let defaultValue: [SceneListRowTarget: CGRect] = [:]
+    static func reduce(value: inout [SceneListRowTarget: CGRect], nextValue: () -> [SceneListRowTarget: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private struct SceneDropTarget: Equatable {
+    let folderID: UUID?
+    let beforeSceneID: UUID?
+    let indicatorY: CGFloat?
+    let highlightedFolderID: UUID?
+}
+
+@MainActor
+private final class SceneDragModifierMonitor {
+    private struct MonitorBox: @unchecked Sendable {
+        var flagsToken: Any?
+        var keyToken: Any?
+    }
+
+    private nonisolated let box = OSAllocatedUnfairLock(initialState: MonitorBox())
+
+    func install(
+        onOptionChanged: @escaping @MainActor (Bool) -> Void,
+        onEscape: @escaping @MainActor () -> Void
+    ) {
+        remove()
+        let flagsToken = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+            let isOpt = event.modifierFlags.contains(.option)
+            MainActor.assumeIsolated {
+                onOptionChanged(isOpt)
+            }
+            return event
+        }
+        let keyToken = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 {
+                MainActor.assumeIsolated {
+                    onEscape()
+                }
+                return nil
+            }
+            return event
+        }
+        box.withLockUnchecked { state in
+            state.flagsToken = flagsToken
+            state.keyToken = keyToken
+        }
+    }
+
+    func remove() {
+        let (f, k) = box.withLockUnchecked { state -> (Any?, Any?) in
+            let pair = (state.flagsToken, state.keyToken)
+            state.flagsToken = nil
+            state.keyToken = nil
+            return pair
+        }
+        if let f { NSEvent.removeMonitor(f) }
+        if let k { NSEvent.removeMonitor(k) }
+    }
+
+    deinit {
+        let (f, k) = box.withLockUnchecked { state -> (Any?, Any?) in
+            let pair = (state.flagsToken, state.keyToken)
+            state.flagsToken = nil
+            state.keyToken = nil
+            return pair
+        }
+        if let f { NSEvent.removeMonitor(f) }
+        if let k { NSEvent.removeMonitor(k) }
+    }
+}
+
+@MainActor
+private final class SceneHotkeyCaptureMonitor {
+    private struct MonitorBox: @unchecked Sendable {
+        var token: Any?
+    }
+
+    private nonisolated let box = OSAllocatedUnfairLock(initialState: MonitorBox())
+
+    func start(
+        onCaptured: @escaping @MainActor (SoundEffectHotkey) -> Void,
+        onCancel: @escaping @MainActor () -> Void
+    ) {
+        stop()
+        let token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 {
+                MainActor.assumeIsolated { onCancel() }
+                return nil
+            }
+            if let hotkey = KeyboardShortcutMonitor.makeSoundHotkey(
+                keyCode: event.keyCode,
+                modifierFlags: event.modifierFlags,
+                charactersIgnoringModifiers: event.charactersIgnoringModifiers
+            ) {
+                MainActor.assumeIsolated { onCaptured(hotkey) }
+                return nil
+            }
+            return nil
+        }
+        box.withLockUnchecked { $0.token = token }
+    }
+
+    func stop() {
+        let token = box.withLockUnchecked { state -> Any? in
+            let current = state.token
+            state.token = nil
+            return current
+        }
+        if let token { NSEvent.removeMonitor(token) }
+    }
+
+    deinit {
+        let token = box.withLockUnchecked { state -> Any? in
+            let current = state.token
+            state.token = nil
+            return current
+        }
+        if let token { NSEvent.removeMonitor(token) }
+    }
+}
+
+private struct IdentifiableSceneID: Identifiable {
+    let id: UUID
+}
+
 public struct ScenesWindowView: View {
     @Bindable var appState: AppState
     @State private var scenePendingDelete: Scene?
+    @State private var hotkeyEditingScene: IdentifiableSceneID?
+    @State private var renamingFolderID: UUID?
+    @State private var folderRenameDraft: String = ""
+
+    // Drag & Drop state
+    @State private var rowFrames: [SceneListRowTarget: CGRect] = [:]
+    @State private var draggingSceneID: UUID?
+    @State private var dragLocation: CGPoint = .zero
+    @State private var isOptionCopyDrag: Bool = false
+    @State private var currentDropTarget: SceneDropTarget?
+    @State private var dragModifierMonitor = SceneDragModifierMonitor()
 
     public init(appState: AppState) {
         self.appState = appState
     }
 
+    private var searchQuery: String {
+        appState.activeSceneSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var filteredScenes: [Scene] {
-        let query = appState.activeSceneSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return appState.activeProfile.scenes }
-        return appState.activeProfile.scenes.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        guard !searchQuery.isEmpty else { return appState.activeProfile.scenes }
+        return appState.activeProfile.scenes.filter { $0.name.localizedCaseInsensitiveContains(searchQuery) }
+    }
+
+    private var topLevelScenes: [Scene] {
+        let validFolderIDs = Set(appState.activeProfile.sceneFolders.map(\.id))
+        return filteredScenes.filter { scene in
+            guard let fid = scene.folderID else { return true }
+            return !validFolderIDs.contains(fid)
+        }
+    }
+
+    private func scenes(in folder: SceneFolder) -> [Scene] {
+        filteredScenes.filter { $0.folderID == folder.id }
     }
 
     public var body: some View {
@@ -29,56 +188,114 @@ public struct ScenesWindowView: View {
 
             Divider()
 
-            List {
-                ForEach(filteredScenes) { scene in
-                    HStack(spacing: 8) {
-                        Image(systemName: iconForSourceMode(scene.sourceMode))
-                            .foregroundStyle(.secondary)
-                        Text(scene.name)
-                            .fontWeight(scene.id == appState.editableScene.id ? .semibold : .regular)
-                            .lineLimit(1)
-                        Spacer()
-                        Button {
-                            appState.toggleLockScene(id: scene.id)
-                        } label: {
-                            Image(systemName: scene.isLocked ? "lock.fill" : "lock.open")
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(topLevelScenes) { scene in
+                        sceneRow(scene, indented: false)
+                    }
+
+                    ForEach(appState.activeProfile.sceneFolders) { folder in
+                        let children = scenes(in: folder)
+                        if searchQuery.isEmpty || !children.isEmpty {
+                            folderHeaderRow(folder, sceneCount: children.count)
+                            if folder.isExpanded || !searchQuery.isEmpty {
+                                ForEach(children) { scene in
+                                    sceneRow(scene, indented: true)
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom drop zone so scenes inside folders can always be dragged back to top-level
+                    if draggingSceneID != nil {
+                        HStack {
+                            Spacer()
+                            Text("Drop here for Top Level")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                        .frame(height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(
+                                    (currentDropTarget?.folderID == nil && currentDropTarget?.beforeSceneID == nil)
+                                        ? Color.accentColor
+                                        : Color.secondary.opacity(0.25),
+                                    style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                                )
+                        )
+                        .padding(.top, 4)
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear.preference(
+                                    key: SceneRowFramesPreferenceKey.self,
+                                    value: [.topLevelFooter: geo.frame(in: .named("scenesList"))]
+                                )
+                            }
+                        )
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+            }
+            .coordinateSpace(name: "scenesList")
+            .onPreferenceChange(SceneRowFramesPreferenceKey.self) { frames in
+                rowFrames = frames
+            }
+            .overlay(alignment: .topLeading) {
+                // Dividing-line drop insertion indicator
+                if draggingSceneID != nil, let y = currentDropTarget?.indicatorY {
+                    HStack(spacing: 0) {
+                        Circle()
+                            .fill(isOptionCopyDrag ? Color.green : Color.accentColor)
+                            .frame(width: 6, height: 6)
+                        Rectangle()
+                            .fill(isOptionCopyDrag ? Color.green : Color.accentColor)
+                            .frame(height: 2)
+                    }
+                    .padding(.horizontal, 8)
+                    .offset(y: max(0, y - 3))
+                    .allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                // Floating drag badge (with green "+" icon while holding Option)
+                if let draggedID = draggingSceneID,
+                   let draggedScene = appState.activeProfile.scenes.first(where: { $0.id == draggedID }) {
+                    HStack(spacing: 6) {
+                        if isOptionCopyDrag {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white, .green)
+                        } else {
+                            Image(systemName: iconForSourceMode(draggedScene.sourceMode))
                                 .font(.caption)
-                                .foregroundStyle(scene.isLocked ? Color.orange : Color.secondary.opacity(0.65))
+                                .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.borderless)
-                        .help(scene.isLocked ? "Unlock Scene" : "Lock Scene")
+                        Text(isOptionCopyDrag ? "Copy \(draggedScene.name)" : draggedScene.name)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
                     }
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                    .listRowBackground(
-                        scene.id == appState.editableScene.id ? Color.accentColor.opacity(0.2) : Color.clear
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(.ultraThinMaterial)
+                            .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
                     )
-                    .onTapGesture {
-                        appState.selectScene(scene)
-                    }
-                    .contextMenu {
-                        Button("Save Scene to File...") {
-                            appState.exportSceneToFile(scene)
-                        }
-                        Divider()
-                        Button(scene.isLocked ? "Unlock Scene" : "Lock Scene") {
-                            appState.toggleLockScene(id: scene.id)
-                        }
-                        Button("Duplicate Scene") {
-                            appState.selectScene(scene)
-                            appState.duplicateCurrentScene()
-                        }
-                        Button("Delete Scene...", role: .destructive) {
-                            scenePendingDelete = scene
-                        }
-                        .disabled(appState.activeProfile.scenes.count <= 1)
-                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(isOptionCopyDrag ? Color.green : Color.accentColor, lineWidth: 1)
+                    )
+                    .offset(x: max(8, dragLocation.x + 12), y: max(4, dragLocation.y - 14))
+                    .allowsHitTesting(false)
                 }
             }
 
             Divider()
 
-            HStack {
+            HStack(spacing: 8) {
                 Button {
                     appState.createEmptyScene()
                 } label: {
@@ -92,6 +309,13 @@ public struct ScenesWindowView: View {
                     Image(systemName: "plus.square.on.square")
                 }
                 .help("Duplicate Current Scene (⌘D)")
+
+                Button {
+                    appState.createSceneFolder()
+                } label: {
+                    Image(systemName: "folder.badge.plus")
+                }
+                .help("New Scene Folder")
 
                 Menu {
                     Button("Save Current Scene...") {
@@ -108,7 +332,7 @@ public struct ScenesWindowView: View {
                         appState.importAllScenesFromFile()
                     }
                 } label: {
-                    Image(systemName: "folder")
+                    Image(systemName: "doc")
                 }
                 .help("Save or Open Scene Files")
 
@@ -124,7 +348,13 @@ public struct ScenesWindowView: View {
             }
             .padding(8)
         }
-        .frame(minWidth: 260, minHeight: 340)
+        .frame(minWidth: 280, minHeight: 340)
+        .onDisappear {
+            cancelSceneDrag()
+        }
+        .sheet(item: $hotkeyEditingScene) { item in
+            SceneHotkeySheet(appState: appState, sceneID: item.id)
+        }
         .alert(
             "Delete Scene?",
             isPresented: Binding(
@@ -147,6 +377,334 @@ public struct ScenesWindowView: View {
         }
     }
 
+    @ViewBuilder
+    private func folderHeaderRow(_ folder: SceneFolder, sceneCount: Int) -> some View {
+        let isDropHighlighted = currentDropTarget?.highlightedFolderID == folder.id
+        HStack(spacing: 6) {
+            Button {
+                appState.toggleSceneFolderExpanded(id: folder.id)
+            } label: {
+                Image(systemName: folder.isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 12)
+            }
+            .buttonStyle(.plain)
+
+            Image(systemName: "folder.fill")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if renamingFolderID == folder.id {
+                TextField("Folder Name", text: $folderRenameDraft, onCommit: {
+                    appState.renameSceneFolder(id: folder.id, name: folderRenameDraft)
+                    renamingFolderID = nil
+                })
+                .textFieldStyle(.roundedBorder)
+                .font(.subheadline)
+                .onExitCommand {
+                    renamingFolderID = nil
+                }
+            } else {
+                Text(folder.name)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Text("\(sceneCount)")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(Color.secondary.opacity(0.15)))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(isDropHighlighted ? (isOptionCopyDrag ? Color.green.opacity(0.18) : Color.accentColor.opacity(0.18)) : Color.secondary.opacity(0.08))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(
+                    isDropHighlighted ? (isOptionCopyDrag ? Color.green : Color.accentColor) : Color.clear,
+                    lineWidth: 1.5
+                )
+        )
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            folderRenameDraft = folder.name
+            renamingFolderID = folder.id
+        }
+        .onTapGesture {
+            appState.toggleSceneFolderExpanded(id: folder.id)
+        }
+        .contextMenu {
+            Button("Rename Folder...") {
+                folderRenameDraft = folder.name
+                renamingFolderID = folder.id
+            }
+            Button("Delete Folder", role: .destructive) {
+                appState.deleteSceneFolder(id: folder.id)
+            }
+        }
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: SceneRowFramesPreferenceKey.self,
+                    value: [.folderHeader(folder.id): geo.frame(in: .named("scenesList"))]
+                )
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func sceneRow(_ scene: Scene, indented: Bool) -> some View {
+        let isActive = scene.id == appState.editableScene.id
+        let isBeingDragged = draggingSceneID == scene.id
+        HStack(spacing: 6) {
+            Image(systemName: iconForSourceMode(scene.sourceMode))
+                .foregroundStyle(.secondary)
+                .frame(width: 16)
+
+            Text(scene.name)
+                .fontWeight(isActive ? .semibold : .regular)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            Button {
+                hotkeyEditingScene = IdentifiableSceneID(id: scene.id)
+            } label: {
+                Text(scene.hotkey?.displayString ?? "Key…")
+                    .font(.caption2.monospaced())
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(scene.hotkey != nil ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.14))
+                    )
+                    .foregroundStyle(scene.hotkey != nil ? Color.primary : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(scene.hotkey.map { "Scene Hotkey: \($0.displayString) (Click to change)" } ?? "Set Scene Hotkey…")
+
+            Button {
+                appState.toggleLockScene(id: scene.id)
+            } label: {
+                Image(systemName: scene.isLocked ? "lock.fill" : "lock.open")
+                    .font(.caption)
+                    .foregroundStyle(scene.isLocked ? Color.orange : Color.secondary.opacity(0.65))
+            }
+            .buttonStyle(.borderless)
+            .help(scene.isLocked ? "Unlock Scene" : "Lock Scene")
+        }
+        .padding(.leading, indented ? 24 : 8)
+        .padding(.trailing, 8)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(isActive ? Color.accentColor.opacity(0.2) : Color.clear)
+        )
+        .opacity(isBeingDragged && !isOptionCopyDrag ? 0.4 : 1.0)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            appState.selectScene(scene)
+        }
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 5, coordinateSpace: .named("scenesList"))
+                .onChanged { value in
+                    if draggingSceneID == nil {
+                        beginSceneDrag(sceneID: scene.id, location: value.location)
+                    }
+                    dragLocation = value.location
+                    let optHeld = NSEvent.modifierFlags.contains(.option)
+                    if isOptionCopyDrag != optHeld {
+                        isOptionCopyDrag = optHeld
+                        updateDragCursor(optionHeld: optHeld)
+                    }
+                    currentDropTarget = computeDropTarget(at: value.location, draggingID: scene.id)
+                }
+                .onEnded { value in
+                    guard let draggedID = draggingSceneID else { return }
+                    let finalOption = NSEvent.modifierFlags.contains(.option) || isOptionCopyDrag
+                    let target = computeDropTarget(at: value.location, draggingID: draggedID) ?? currentDropTarget
+                    cancelSceneDrag()
+                    if let target {
+                        if finalOption {
+                            appState.copyScene(
+                                id: draggedID,
+                                toFolderID: target.folderID,
+                                beforeSceneID: target.beforeSceneID
+                            )
+                        } else {
+                            appState.moveScene(
+                                id: draggedID,
+                                toFolderID: target.folderID,
+                                beforeSceneID: target.beforeSceneID
+                            )
+                        }
+                    }
+                }
+        )
+        .contextMenu {
+            Button("Set Hotkey...") {
+                hotkeyEditingScene = IdentifiableSceneID(id: scene.id)
+            }
+            Button("Save Scene to File...") {
+                appState.exportSceneToFile(scene)
+            }
+            Divider()
+            if !appState.activeProfile.sceneFolders.isEmpty {
+                Menu("Move to Folder") {
+                    if scene.folderID != nil {
+                        Button("Top Level (No Folder)") {
+                            appState.moveScene(id: scene.id, toFolderID: nil)
+                        }
+                        Divider()
+                    }
+                    ForEach(appState.activeProfile.sceneFolders) { folder in
+                        Button(folder.name) {
+                            appState.moveScene(id: scene.id, toFolderID: folder.id)
+                        }
+                        .disabled(scene.folderID == folder.id)
+                    }
+                }
+            }
+            Button(scene.isLocked ? "Unlock Scene" : "Lock Scene") {
+                appState.toggleLockScene(id: scene.id)
+            }
+            Button("Duplicate Scene") {
+                appState.selectScene(scene)
+                appState.duplicateCurrentScene()
+            }
+            Button("Delete Scene...", role: .destructive) {
+                scenePendingDelete = scene
+            }
+            .disabled(appState.activeProfile.scenes.count <= 1)
+        }
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: SceneRowFramesPreferenceKey.self,
+                    value: [.scene(scene.id): geo.frame(in: .named("scenesList"))]
+                )
+            }
+        )
+    }
+
+    private func beginSceneDrag(sceneID: UUID, location: CGPoint) {
+        draggingSceneID = sceneID
+        dragLocation = location
+        let optHeld = NSEvent.modifierFlags.contains(.option)
+        isOptionCopyDrag = optHeld
+        updateDragCursor(optionHeld: optHeld)
+        dragModifierMonitor.install(
+            onOptionChanged: { isOpt in
+                self.isOptionCopyDrag = isOpt
+                self.updateDragCursor(optionHeld: isOpt)
+            },
+            onEscape: {
+                self.cancelSceneDrag()
+            }
+        )
+    }
+
+    private func cancelSceneDrag() {
+        dragModifierMonitor.remove()
+        draggingSceneID = nil
+        currentDropTarget = nil
+        isOptionCopyDrag = false
+        NSCursor.arrow.set()
+    }
+
+    private func updateDragCursor(optionHeld: Bool) {
+        if optionHeld {
+            NSCursor.dragCopy.set()
+        } else {
+            NSCursor.closedHand.set()
+        }
+    }
+
+    private func computeDropTarget(at point: CGPoint, draggingID: UUID) -> SceneDropTarget? {
+        // 1. Check if hovering over a folder header (drop directly into that folder)
+        for folder in appState.activeProfile.sceneFolders {
+            if let rect = rowFrames[.folderHeader(folder.id)],
+               point.y >= rect.minY && point.y <= rect.maxY {
+                return SceneDropTarget(
+                    folderID: folder.id,
+                    beforeSceneID: nil,
+                    indicatorY: nil,
+                    highlightedFolderID: folder.id
+                )
+            }
+        }
+
+        // 2. Check if hovering over the bottom top-level drop zone
+        if let footerRect = rowFrames[.topLevelFooter], point.y >= footerRect.minY {
+            return SceneDropTarget(
+                folderID: nil,
+                beforeSceneID: nil,
+                indicatorY: footerRect.minY,
+                highlightedFolderID: nil
+            )
+        }
+
+        // 3. Find the closest visible scene row
+        var visibleEntries: [(scene: Scene, rect: CGRect)] = []
+        for scene in topLevelScenes {
+            if let rect = rowFrames[.scene(scene.id)] {
+                visibleEntries.append((scene, rect))
+            }
+        }
+        for folder in appState.activeProfile.sceneFolders where folder.isExpanded || !searchQuery.isEmpty {
+            for scene in scenes(in: folder) {
+                if let rect = rowFrames[.scene(scene.id)] {
+                    visibleEntries.append((scene, rect))
+                }
+            }
+        }
+        visibleEntries.sort { $0.rect.minY < $1.rect.minY }
+
+        guard !visibleEntries.isEmpty else {
+            return SceneDropTarget(folderID: nil, beforeSceneID: nil, indicatorY: nil, highlightedFolderID: nil)
+        }
+
+        // Match row by vertical center
+        for idx in visibleEntries.indices {
+            let entry = visibleEntries[idx]
+            if point.y < entry.rect.midY {
+                return SceneDropTarget(
+                    folderID: entry.scene.folderID,
+                    beforeSceneID: entry.scene.id,
+                    indicatorY: entry.rect.minY,
+                    highlightedFolderID: nil
+                )
+            }
+            let isLastInGroup = (idx + 1 == visibleEntries.count)
+                || (visibleEntries[idx + 1].scene.folderID != entry.scene.folderID)
+            if point.y <= entry.rect.maxY + 4 {
+                let nextSceneID = isLastInGroup ? nil : visibleEntries[idx + 1].scene.id
+                return SceneDropTarget(
+                    folderID: entry.scene.folderID,
+                    beforeSceneID: nextSceneID,
+                    indicatorY: entry.rect.maxY,
+                    highlightedFolderID: nil
+                )
+            }
+        }
+
+        let last = visibleEntries.last!
+        return SceneDropTarget(
+            folderID: last.scene.folderID,
+            beforeSceneID: nil,
+            indicatorY: last.rect.maxY,
+            highlightedFolderID: nil
+        )
+    }
+
     private func iconForSourceMode(_ mode: SceneSourceMode) -> String {
         switch mode {
         case .blank: return "rectangle.dashed"
@@ -154,6 +712,184 @@ public struct ScenesWindowView: View {
         case .screenShare: return "display"
         case .videoFile: return "film"
         }
+    }
+}
+
+// MARK: - Scene Hotkey Sheet
+
+private struct SceneHotkeySheet: View {
+    @Bindable var appState: AppState
+    let sceneID: UUID
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isRecording: Bool = false
+    @State private var captureMonitor = SceneHotkeyCaptureMonitor()
+    @State private var pendingConflictHotkey: SoundEffectHotkey?
+    @State private var pendingConflict: HotkeyConflict?
+    @State private var showOverrideConfirmation: Bool = false
+
+    private var scene: Scene? {
+        appState.activeProfile.scenes.first(where: { $0.id == sceneID })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Image(systemName: "keyboard")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Scene Activation Hotkey")
+                        .font(.headline)
+                    Text(scene?.name ?? "Scene")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                Text("Current Key:")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                Text(scene?.hotkey?.displayString ?? "None")
+                    .font(.body.monospaced().weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Color.secondary.opacity(0.14))
+                    )
+
+                Spacer()
+
+                if scene?.hotkey != nil {
+                    Button("Clear") {
+                        stopRecording()
+                        clearConflict()
+                        appState.setSceneHotkey(id: sceneID, hotkey: nil)
+                    }
+                    .controlSize(.small)
+                }
+
+                Button(isRecording ? "Press Keys… (Esc to Cancel)" : "Set Key…") {
+                    if isRecording {
+                        stopRecording()
+                    } else {
+                        startRecording()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(isRecording ? .orange : .accentColor)
+            }
+
+            if let conflict = pendingConflict, let candidate = pendingConflictHotkey {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(conflict.warningMessage(for: candidate))
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if conflict.isUserAssigned {
+                        HStack {
+                            Spacer()
+                            Button("Override") {
+                                showOverrideConfirmation = true
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.orange.opacity(0.12))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Color.orange.opacity(0.4), lineWidth: 1)
+                )
+            }
+
+            Text("Tip: Use ⌘⌥ and a number or letter (for example, ⌘⌥1 or ⌘⌥A) to avoid conflicts with built-in shortcuts.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+
+            HStack {
+                Spacer()
+                Button("Done") {
+                    stopRecording()
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 440)
+        .onDisappear {
+            stopRecording()
+        }
+        .alert(
+            "Override Hotkey?",
+            isPresented: $showOverrideConfirmation
+        ) {
+            Button("Cancel", role: .cancel) {
+                showOverrideConfirmation = false
+            }
+            Button("Remove & Assign") {
+                if let candidate = pendingConflictHotkey {
+                    _ = appState.setSceneHotkey(id: sceneID, hotkey: candidate, overrideConflict: true)
+                    clearConflict()
+                }
+                showOverrideConfirmation = false
+            }
+            .keyboardShortcut(.defaultAction)
+        } message: {
+            if let conflict = pendingConflict {
+                Text("Remove hot key from \(conflict.itemName)?")
+            }
+        }
+    }
+
+    private func startRecording() {
+        clearConflict()
+        isRecording = true
+        appState.hotkeyMonitor.isCapturingCustomHotkey = true
+        captureMonitor.start(
+            onCaptured: { captured in
+                stopRecording()
+                if let conflict = appState.setSceneHotkey(id: sceneID, hotkey: captured, overrideConflict: false) {
+                    pendingConflictHotkey = captured
+                    pendingConflict = conflict
+                } else {
+                    clearConflict()
+                }
+            },
+            onCancel: {
+                stopRecording()
+            }
+        )
+    }
+
+    private func stopRecording() {
+        captureMonitor.stop()
+        isRecording = false
+        appState.hotkeyMonitor.isCapturingCustomHotkey = false
+    }
+
+    private func clearConflict() {
+        pendingConflictHotkey = nil
+        pendingConflict = nil
     }
 }
 

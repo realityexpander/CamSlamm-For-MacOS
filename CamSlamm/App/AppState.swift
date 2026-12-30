@@ -200,7 +200,11 @@ public final class AppState {
         self.hotkeyMonitor = KeyboardShortcutMonitor()
         self.soundEffectsEngine = SoundEffectsEngine(mixer: audioMixer, enableHardwareOutput: startHardware)
 
-        let defaultScene = Scene(name: "Main Camera", sourceMode: .camera)
+        let defaultScene = Scene(
+            name: "Main Camera",
+            sourceMode: .camera,
+            hotkey: SoundEffectHotkey.defaultSceneNumberHotkeys.first
+        )
         let defaultProfile = Profile(name: "Default Channel", scenes: [defaultScene])
         self.profiles = [defaultProfile]
         self.activeProfileID = defaultProfile.id
@@ -368,7 +372,7 @@ public final class AppState {
             self?.handleCanvasHotkey(action)
         }
         hotkeyMonitor.onCustomKeyDown = { [weak self] keyCode, modifierMask, isRepeat in
-            self?.handleSoundEffectHotkey(keyCode: keyCode, modifierMask: modifierMask, isRepeat: isRepeat) ?? false
+            self?.handleCustomHotkey(keyCode: keyCode, modifierMask: modifierMask, isRepeat: isRepeat) ?? false
         }
         hotkeyMonitor.onFnHoldChanged = { [weak self] held in
             self?.isFnHeld = held
@@ -438,7 +442,11 @@ public final class AppState {
         recordUndoSnapshot()
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = trimmed.isEmpty ? "Channel \(profiles.count + 1)" : trimmed
-        let scene = Scene(name: "Main Camera", sourceMode: .camera)
+        let scene = Scene(
+            name: "Main Camera",
+            sourceMode: .camera,
+            hotkey: SoundEffectHotkey.defaultSceneNumberHotkeys.first
+        )
         let profile = Profile(name: finalName, scenes: [scene])
         profiles.append(profile)
         selectProfile(id: profile.id)
@@ -672,10 +680,20 @@ public final class AppState {
         Task { await syncHardwareForActiveScene() }
     }
 
+    public func nextAvailableSceneDefaultHotkey(for profile: Profile? = nil) -> SoundEffectHotkey? {
+        let p = profile ?? activeProfile
+        let used = p.scenes.compactMap(\.hotkey) + p.soundEffects.compactMap(\.hotkey)
+        return SoundEffectHotkey.nextAvailableSceneDefaultHotkey(usedHotkeys: used)
+    }
+
     public func createEmptyScene() {
         recordUndoSnapshot()
         var profile = activeProfile
-        let scene = Scene(name: "Scene \(profile.scenes.count + 1)", sourceMode: .blank)
+        let scene = Scene(
+            name: "Scene \(profile.scenes.count + 1)",
+            sourceMode: .blank,
+            hotkey: nextAvailableSceneDefaultHotkey(for: profile)
+        )
         profile.scenes.append(scene)
         activeProfile = profile
         selectScene(scene)
@@ -683,19 +701,314 @@ public final class AppState {
 
     public func duplicateCurrentScene() {
         recordUndoSnapshot()
+        var profile = activeProfile
         var copy = editableScene
         copy.id = UUID()
         copy.name = "\(copy.name) Copy"
         copy.isLocked = false
+        copy.hotkey = nextAvailableSceneDefaultHotkey(for: profile)
         copy.layers = copy.layers.map { layer in
             var l = layer
             l.id = UUID()
             return l
         }
-        var profile = activeProfile
         profile.scenes.append(copy)
         activeProfile = profile
         selectScene(copy)
+    }
+
+    // MARK: - Scene Folders & Drag/Drop Reorder / Option-Copy
+
+    @discardableResult
+    public func createSceneFolder(name: String? = nil) -> SceneFolder {
+        recordUndoSnapshot()
+        var profile = activeProfile
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let folderName = trimmed.isEmpty ? "Folder \(profile.sceneFolders.count + 1)" : trimmed
+        let folder = SceneFolder(name: folderName, isExpanded: true)
+        profile.sceneFolders.append(folder)
+        activeProfile = profile
+        return folder
+    }
+
+    public func renameSceneFolder(id: UUID, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var profile = activeProfile
+        guard let idx = profile.sceneFolders.firstIndex(where: { $0.id == id }),
+              profile.sceneFolders[idx].name != trimmed else { return }
+        recordUndoSnapshot()
+        profile.sceneFolders[idx].name = trimmed
+        activeProfile = profile
+    }
+
+    public func toggleSceneFolderExpanded(id: UUID) {
+        var profile = activeProfile
+        guard let idx = profile.sceneFolders.firstIndex(where: { $0.id == id }) else { return }
+        profile.sceneFolders[idx].isExpanded.toggle()
+        activeProfile = profile
+    }
+
+    public func deleteSceneFolder(id: UUID) {
+        var profile = activeProfile
+        guard profile.sceneFolders.contains(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
+        for idx in profile.scenes.indices where profile.scenes[idx].folderID == id {
+            profile.scenes[idx].folderID = nil
+        }
+        profile.sceneFolders.removeAll { $0.id == id }
+        if editableScene.folderID == id {
+            _ = presentation.updateEditableScene(ignoreLock: true) { $0.folderID = nil }
+        }
+        activeProfile = profile
+    }
+
+    /// Moves a scene to a target folder (`nil` for top-level) and optional insertion position (`beforeSceneID`).
+    public func moveScene(id: UUID, toFolderID folderID: UUID?, beforeSceneID: UUID? = nil) {
+        var profile = activeProfile
+        guard let sourceIdx = profile.scenes.firstIndex(where: { $0.id == id }) else { return }
+        if let folderID, !profile.sceneFolders.contains(where: { $0.id == folderID }) { return }
+        if beforeSceneID == id && profile.scenes[sourceIdx].folderID == folderID { return }
+
+        recordUndoSnapshot()
+        var scene = profile.scenes.remove(at: sourceIdx)
+        scene.folderID = folderID
+
+        if let beforeSceneID,
+           let targetIdx = profile.scenes.firstIndex(where: { $0.id == beforeSceneID }) {
+            profile.scenes.insert(scene, at: targetIdx)
+        } else if let folderID,
+                  let lastInFolder = profile.scenes.lastIndex(where: { $0.folderID == folderID }) {
+            profile.scenes.insert(scene, at: lastInFolder + 1)
+        } else {
+            profile.scenes.append(scene)
+        }
+
+        if editableScene.id == id {
+            _ = presentation.updateEditableScene(ignoreLock: true) { $0.folderID = folderID }
+        }
+        activeProfile = profile
+    }
+
+    /// Option-drag copy: duplicates a scene into the target folder/position with fresh IDs and next available default hotkey.
+    @discardableResult
+    public func copyScene(id: UUID, toFolderID folderID: UUID?, beforeSceneID: UUID? = nil) -> Scene? {
+        var profile = activeProfile
+        guard let source = profile.scenes.first(where: { $0.id == id }) else { return nil }
+        if let folderID, !profile.sceneFolders.contains(where: { $0.id == folderID }) { return nil }
+
+        recordUndoSnapshot()
+        var copy = source
+        copy.id = UUID()
+        copy.name = "\(source.name) Copy"
+        copy.isLocked = false
+        copy.folderID = folderID
+        copy.hotkey = nextAvailableSceneDefaultHotkey(for: profile)
+        copy.layers = source.layers.map { layer in
+            var l = layer
+            l.id = UUID()
+            return l
+        }
+
+        if let beforeSceneID,
+           let targetIdx = profile.scenes.firstIndex(where: { $0.id == beforeSceneID }) {
+            profile.scenes.insert(copy, at: targetIdx)
+        } else if let folderID,
+                  let lastInFolder = profile.scenes.lastIndex(where: { $0.folderID == folderID }) {
+            profile.scenes.insert(copy, at: lastInFolder + 1)
+        } else {
+            profile.scenes.append(copy)
+        }
+
+        activeProfile = profile
+        selectScene(copy)
+        return copy
+    }
+
+    // MARK: - Scene Hotkeys & Conflict Detection
+
+    /// Returns a human-readable description if `(keyCode, modifierMask)` collides with a built-in CamSlamm or macOS command shortcut.
+    public static func builtInHotkeyConflictDescription(keyCode: UInt16, modifierMask: UInt32) -> String? {
+        let cmd = SoundEffectHotkey.commandBit
+        let opt = SoundEffectHotkey.optionBit
+        let shift = SoundEffectHotkey.shiftBit
+        let ctrl = SoundEffectHotkey.controlBit
+
+        struct BuiltInEntry {
+            let keyCode: UInt16
+            let mask: UInt32
+            let description: String
+        }
+
+        let builtIns: [BuiltInEntry] = [
+            // macOS & File menu
+            BuiltInEntry(keyCode: 12, mask: cmd, description: "Quit CamSlamm"),
+            BuiltInEntry(keyCode: 4,  mask: cmd, description: "Hide CamSlamm"),
+            BuiltInEntry(keyCode: 4,  mask: opt | cmd, description: "Hide Others"),
+            BuiltInEntry(keyCode: 46, mask: cmd, description: "Minimize Window"),
+            BuiltInEntry(keyCode: 13, mask: cmd, description: "Close Window"),
+            BuiltInEntry(keyCode: 43, mask: cmd, description: "Preferences"),
+            BuiltInEntry(keyCode: 45, mask: opt | shift | cmd, description: "Start / Stop Recording"),
+            BuiltInEntry(keyCode: 35, mask: cmd, description: "Pause / Resume Recording"),
+            BuiltInEntry(keyCode: 36, mask: cmd, description: "Enter / Publish Preview Mode"),
+            BuiltInEntry(keyCode: 53, mask: cmd, description: "Cancel Preview Edits"),
+            BuiltInEntry(keyCode: 5,  mask: shift | cmd, description: "Save Still Photo Frame"),
+            BuiltInEntry(keyCode: 32, mask: shift | cmd, description: "Open Upload Queue"),
+            // Edit menu
+            BuiltInEntry(keyCode: 6,  mask: cmd, description: "Undo"),
+            BuiltInEntry(keyCode: 6,  mask: shift | cmd, description: "Redo"),
+            BuiltInEntry(keyCode: 7,  mask: cmd, description: "Cut"),
+            BuiltInEntry(keyCode: 8,  mask: cmd, description: "Copy"),
+            BuiltInEntry(keyCode: 9,  mask: cmd, description: "Paste"),
+            BuiltInEntry(keyCode: 0,  mask: cmd, description: "Select All"),
+            BuiltInEntry(keyCode: 9,  mask: shift | cmd, description: "Paste Layer"),
+            BuiltInEntry(keyCode: 9,  mask: opt | cmd, description: "Paste Layer Settings"),
+            BuiltInEntry(keyCode: 9,  mask: ctrl | shift | cmd, description: "Paste Layer Text Style"),
+            BuiltInEntry(keyCode: 2,  mask: cmd, description: "Duplicate Selected Layer / Scene"),
+            BuiltInEntry(keyCode: 24, mask: shift | cmd, description: "Layer Bigger"),
+            BuiltInEntry(keyCode: 27, mask: cmd, description: "Layer Smaller"),
+            // Scene menu
+            BuiltInEntry(keyCode: 11, mask: cmd, description: "New Empty Scene"),
+            BuiltInEntry(keyCode: 37, mask: shift | cmd, description: "Lock / Unlock Current Scene"),
+            BuiltInEntry(keyCode: 123, mask: cmd, description: "Previous Scene"),
+            BuiltInEntry(keyCode: 124, mask: cmd, description: "Next Scene"),
+            BuiltInEntry(keyCode: 51, mask: cmd, description: "Last Used Scene"),
+            // Source menu
+            BuiltInEntry(keyCode: 11, mask: shift | cmd, description: "Blank Mode"),
+            BuiltInEntry(keyCode: 37, mask: cmd, description: "Camera Mode"),
+            BuiltInEntry(keyCode: 1,  mask: cmd, description: "Screen Share Mode"),
+            BuiltInEntry(keyCode: 31, mask: cmd, description: "Choose Video File"),
+            BuiltInEntry(keyCode: 15, mask: cmd, description: "Play Most Recent Video"),
+            BuiltInEntry(keyCode: 15, mask: opt | cmd, description: "Resume Last Video"),
+            // Camera & Mic menu
+            BuiltInEntry(keyCode: 41, mask: shift | cmd, description: "Show Camera Switcher Window"),
+            BuiltInEntry(keyCode: 0,  mask: opt | cmd, description: "Select All Cameras (Split Screen)"),
+            BuiltInEntry(keyCode: 35, mask: shift | cmd, description: "Add Camera Picture-in-Picture"),
+            BuiltInEntry(keyCode: 46, mask: shift | cmd, description: "Mute / Unmute Primary Microphone"),
+            // Window menu
+            BuiltInEntry(keyCode: 30, mask: cmd, description: "Compositing Window"),
+            BuiltInEntry(keyCode: 24, mask: cmd, description: "Sound Levels Window"),
+            BuiltInEntry(keyCode: 39, mask: cmd, description: "Sound Effects Window"),
+            BuiltInEntry(keyCode: 4,  mask: ctrl | opt, description: "Hide / Show Window Controls"),
+            // Upload Queue shortcuts
+            BuiltInEntry(keyCode: 17, mask: cmd, description: "Transcribe & Draft Metadata"),
+            BuiltInEntry(keyCode: 5,  mask: cmd, description: "Generate AI Thumbnail"),
+            BuiltInEntry(keyCode: 5,  mask: opt | cmd, description: "Auto-Generate AI Thumbnail"),
+            BuiltInEntry(keyCode: 1,  mask: opt | cmd, description: "Save Draft"),
+            // Unmodified / Shift canvas hotkeys
+            BuiltInEntry(keyCode: 49, mask: 0, description: "Toggle Video Play / Pause"),
+            BuiltInEntry(keyCode: 123, mask: shift, description: "Nudge Selected Layer Left"),
+            BuiltInEntry(keyCode: 124, mask: shift, description: "Nudge Selected Layer Right"),
+            BuiltInEntry(keyCode: 125, mask: shift, description: "Nudge Selected Layer Down"),
+            BuiltInEntry(keyCode: 126, mask: shift, description: "Nudge Selected Layer Up"),
+        ]
+
+        if let hit = builtIns.first(where: { $0.keyCode == keyCode && $0.mask == modifierMask }) {
+            return hit.description
+        }
+
+        let cameraDigitCodes: [(UInt16, String)] = [
+            (18, "1"), (19, "2"), (20, "3"), (21, "4"), (23, "5"),
+            (22, "6"), (26, "7"), (28, "8"), (25, "9")
+        ]
+        if let digit = cameraDigitCodes.first(where: { $0.0 == keyCode })?.1 {
+            if modifierMask == 0 {
+                return "Switch Camera \(digit)"
+            }
+            if modifierMask == shift {
+                return "Toggle Split-Screen Camera \(digit)"
+            }
+        }
+        return nil
+    }
+
+    /// Checks whether `candidate` conflicts with any built-in shortcut, another scene, or any sound effect.
+    public func findHotkeyConflict(_ candidate: SoundEffectHotkey, excludingSceneID: UUID? = nil) -> HotkeyConflict? {
+        if let builtIn = Self.builtInHotkeyConflictDescription(
+            keyCode: candidate.keyCode,
+            modifierMask: candidate.modifierMask
+        ) {
+            return .builtIn(description: builtIn)
+        }
+        if let scene = activeProfile.scenes.first(where: {
+            $0.id != excludingSceneID &&
+            $0.hotkey?.keyCode == candidate.keyCode &&
+            $0.hotkey?.modifierMask == candidate.modifierMask
+        }) {
+            return .scene(id: scene.id, name: scene.name)
+        }
+        if let sfx = activeProfile.soundEffects.first(where: {
+            $0.hotkey?.keyCode == candidate.keyCode &&
+            $0.hotkey?.modifierMask == candidate.modifierMask
+        }) {
+            return .soundEffect(id: sfx.id, name: sfx.name)
+        }
+        return nil
+    }
+
+    /// Assigns or clears a hotkey for a scene. Returns a `HotkeyConflict` if blocked (or not overridden), or `nil` on success.
+    @discardableResult
+    public func setSceneHotkey(id: UUID, hotkey: SoundEffectHotkey?, overrideConflict: Bool = false) -> HotkeyConflict? {
+        var profile = activeProfile
+        guard let targetIdx = profile.scenes.firstIndex(where: { $0.id == id }) else { return nil }
+
+        if let hotkey {
+            if let conflict = findHotkeyConflict(hotkey, excludingSceneID: id) {
+                switch conflict {
+                case .builtIn:
+                    return conflict
+                case .scene(let conflictID, _):
+                    guard overrideConflict else { return conflict }
+                    recordUndoSnapshot()
+                    if let cIdx = profile.scenes.firstIndex(where: { $0.id == conflictID }) {
+                        profile.scenes[cIdx].hotkey = nil
+                    }
+                    if editableScene.id == conflictID {
+                        _ = presentation.updateEditableScene(ignoreLock: true) { $0.hotkey = nil }
+                    }
+                    profile.scenes[targetIdx].hotkey = hotkey
+                    if editableScene.id == id {
+                        _ = presentation.updateEditableScene(ignoreLock: true) { $0.hotkey = hotkey }
+                    }
+                    activeProfile = profile
+                    return nil
+                case .soundEffect(let conflictID, _):
+                    guard overrideConflict else { return conflict }
+                    recordUndoSnapshot()
+                    if let sIdx = profile.soundEffects.firstIndex(where: { $0.id == conflictID }) {
+                        profile.soundEffects[sIdx].hotkey = nil
+                    }
+                    profile.scenes[targetIdx].hotkey = hotkey
+                    if editableScene.id == id {
+                        _ = presentation.updateEditableScene(ignoreLock: true) { $0.hotkey = hotkey }
+                    }
+                    activeProfile = profile
+                    return nil
+                }
+            }
+        }
+
+        recordUndoSnapshot()
+        profile.scenes[targetIdx].hotkey = hotkey
+        if editableScene.id == id {
+            _ = presentation.updateEditableScene(ignoreLock: true) { $0.hotkey = hotkey }
+        }
+        activeProfile = profile
+        return nil
+    }
+
+    /// Unified custom hotkey dispatcher: checks Scene hotkeys first, then Sound Effect hotkeys.
+    @discardableResult
+    public func handleCustomHotkey(keyCode: UInt16, modifierMask: UInt32, isRepeat: Bool) -> Bool {
+        if let matchedScene = activeProfile.scenes.first(where: {
+            $0.hotkey?.keyCode == keyCode && $0.hotkey?.modifierMask == modifierMask
+        }) {
+            if !isRepeat {
+                selectScene(matchedScene)
+            }
+            return true
+        }
+        return handleSoundEffectHotkey(keyCode: keyCode, modifierMask: modifierMask, isRepeat: isRepeat)
     }
 
     public func deleteScene(id: UUID) {

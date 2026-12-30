@@ -1144,4 +1144,85 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertGreaterThan(extremeBox.width, 0)
         XCTAssertGreaterThan(extremeBox.height, 0)
     }
+
+    // MARK: - Build 32: Scene Folders, Drag/Drop Move & Option-Copy, Default & Custom Scene Hotkeys
+
+    @MainActor
+    func testBuild32SceneFoldersOptionCopyAndSceneHotkeys() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild32Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+
+        // 1. Default Scene 1 gets ⌘⌥1, subsequent scenes increment 2..9, 0 and stop at 0
+        XCTAssertEqual(state.activeProfile.scenes.first?.hotkey?.displayString, "⌥⌘1")
+        for _ in 0..<10 {
+            state.createEmptyScene()
+        }
+        let assignedDisplays = state.activeProfile.scenes.map { $0.hotkey?.displayString }
+        XCTAssertEqual(
+            assignedDisplays,
+            ["⌥⌘1", "⌥⌘2", "⌥⌘3", "⌥⌘4", "⌥⌘5", "⌥⌘6", "⌥⌘7", "⌥⌘8", "⌥⌘9", "⌥⌘0", nil]
+        )
+
+        // 2. Folder CRUD, drag/drop move into & out of folder, reorder, and Option-drag copy
+        let folder = state.createSceneFolder(name: "Intros")
+        XCTAssertEqual(state.activeProfile.sceneFolders.map(\.name), ["Intros"])
+
+        let scene1 = state.activeProfile.scenes[0]
+        let scene2 = state.activeProfile.scenes[1]
+        state.moveScene(id: scene2.id, toFolderID: folder.id)
+        XCTAssertEqual(state.activeProfile.scenes.first(where: { $0.id == scene2.id })?.folderID, folder.id)
+
+        // Reorder scene1 before scene2 inside folder
+        state.moveScene(id: scene1.id, toFolderID: folder.id, beforeSceneID: scene2.id)
+        let folderScenes = state.activeProfile.scenes.filter { $0.folderID == folder.id }
+        XCTAssertEqual(folderScenes.map(\.id), [scene1.id, scene2.id])
+
+        // Option-drag copy into top-level
+        let copied = try XCTUnwrap(state.copyScene(id: scene1.id, toFolderID: nil, beforeSceneID: nil))
+        XCTAssertNotEqual(copied.id, scene1.id)
+        XCTAssertNil(copied.folderID)
+        XCTAssertEqual(copied.name, "\(scene1.name) Copy")
+
+        // Delete folder ungroups its scenes back to top-level
+        state.deleteSceneFolder(id: folder.id)
+        XCTAssertTrue(state.activeProfile.sceneFolders.isEmpty)
+        XCTAssertNil(state.activeProfile.scenes.first(where: { $0.id == scene1.id })?.folderID)
+        XCTAssertNil(state.activeProfile.scenes.first(where: { $0.id == scene2.id })?.folderID)
+
+        // 3. Hotkey conflict detection: built-in cannot be overridden; user-assigned can be overridden
+        let builtInCmdW = SoundEffectHotkey(
+            keyCode: 13,
+            modifierMask: SoundEffectHotkey.commandBit,
+            keyLabel: "W"
+        )
+        let builtInConflict = state.setSceneHotkey(id: scene2.id, hotkey: builtInCmdW, overrideConflict: true)
+        XCTAssertEqual(builtInConflict, .builtIn(description: "Close Window"))
+        XCTAssertEqual(state.activeProfile.scenes.first(where: { $0.id == scene2.id })?.hotkey?.displayString, "⌥⌘2")
+
+        // Conflict with another scene (scene1 holds ⌘⌥1)
+        let cmdOpt1 = try XCTUnwrap(SoundEffectHotkey.defaultSceneNumberHotkeys.first)
+        let sceneConflict = state.setSceneHotkey(id: scene2.id, hotkey: cmdOpt1, overrideConflict: false)
+        XCTAssertEqual(sceneConflict, .scene(id: scene1.id, name: scene1.name))
+
+        // Override removes hotkey from scene1 and assigns it to scene2
+        let overrideResult = state.setSceneHotkey(id: scene2.id, hotkey: cmdOpt1, overrideConflict: true)
+        XCTAssertNil(overrideResult)
+        XCTAssertNil(state.activeProfile.scenes.first(where: { $0.id == scene1.id })?.hotkey)
+        XCTAssertEqual(state.activeProfile.scenes.first(where: { $0.id == scene2.id })?.hotkey, cmdOpt1)
+
+        // 4. Unified custom hotkey activation switches to scene2
+        state.selectScene(scene1)
+        XCTAssertEqual(state.editableScene.id, scene1.id)
+        let handled = state.handleCustomHotkey(
+            keyCode: cmdOpt1.keyCode,
+            modifierMask: cmdOpt1.modifierMask,
+            isRepeat: false
+        )
+        XCTAssertTrue(handled)
+        XCTAssertEqual(state.editableScene.id, scene2.id)
+    }
 }
