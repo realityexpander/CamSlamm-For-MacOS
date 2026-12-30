@@ -149,7 +149,7 @@ public final class AudioCaptureManager {
 
         mixer.registerSource(.microphone(deviceID: deviceID), gain: gain, isMuted: isMuted)
 
-        var handle: any MicrophoneCaptureHandle
+        let handle: any MicrophoneCaptureHandle
         var didFallback = false
         if echoCancellationEnabled {
             do {
