@@ -598,6 +598,7 @@ public final class ScreenCaptureManager {
         let rawHeight = max(360, Int((filter.contentRect.height * scale).rounded()))
 
         let maxDim: (width: Int, height: Int, fps: Int32) = switch targetResolution {
+        case .fhd1080p30: (1920, 1080, 30)
         case .fhd1080p60: (1920, 1080, 60)
         case .uhd4K30: (3840, 2160, 30)
         }

@@ -1986,4 +1986,92 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertEqual(courier.familyName, "Courier")
         XCTAssertEqual(courier.pointSize, 24, accuracy: 0.1)
     }
+
+    @MainActor
+    func testBuild42GreenScreenChromaKeyBlurBackgroundAnd1080p30Cap() throws {
+        // 1. ChromaKeyConfig opaque hex sanitization (alpha disallowed) & SourceType support
+        XCTAssertEqual(ChromaKeyConfig.sanitizedOpaqueHex("#00B14080"), "#00B140")
+        XCTAssertEqual(ChromaKeyConfig.sanitizedOpaqueHex("#0047bb"), "#0047BB")
+        XCTAssertEqual(ChromaKeyConfig.sanitizedOpaqueHex("invalid"), ChromaKeyConfig.defaultGreenHex)
+
+        XCTAssertTrue(SourceType.camera(deviceID: "cam1").supportsChromaKey)
+        XCTAssertTrue(SourceType.screenShare(displayHint: nil).supportsChromaKey)
+        XCTAssertTrue(SourceType.image(bookmark: Data()).supportsChromaKey)
+        XCTAssertTrue(SourceType.video(bookmark: Data(), options: VideoPlaybackOptions()).supportsChromaKey)
+        XCTAssertFalse(SourceType.text(content: "Hi", style: TextOverlayStyle()).supportsChromaKey)
+        XCTAssertFalse(SourceType.shape(fillColorHex: "#FFFFFF").supportsChromaKey)
+
+        // 2. SceneCompositor.applyChromaKey: green becomes transparent, red stays opaque, blur mode stays opaque
+        let compositor = SceneCompositor()
+        let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+        func centerAlpha(of image: CIImage) -> UInt8 {
+            var rgba = [UInt8](repeating: 0, count: 4)
+            ciContext.render(
+                image,
+                toBitmap: &rgba,
+                rowBytes: 4,
+                bounds: CGRect(x: 16, y: 16, width: 1, height: 1),
+                format: .RGBA8,
+                colorSpace: CGColorSpace(name: CGColorSpace.sRGB)
+            )
+            return rgba[3]
+        }
+
+        let greenImage = CIImage(color: CIColor(red: 0.0, green: 0.694, blue: 0.251, alpha: 1.0))
+            .cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+        let redImage = CIImage(color: CIColor(red: 0.85, green: 0.15, blue: 0.15, alpha: 1.0))
+            .cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+
+        let transparentCfg = ChromaKeyConfig(
+            isEnabled: true,
+            mode: .transparent,
+            keyColorHex: ChromaKeyConfig.defaultGreenHex,
+            fadeLevel: 40,
+            smoothness: 15,
+            spillSuppression: 35
+        )
+        let keyedGreen = compositor.applyChromaKey(greenImage, config: transparentCfg)
+        let keyedRed = compositor.applyChromaKey(redImage, config: transparentCfg)
+        XCTAssertLessThan(centerAlpha(of: keyedGreen), 10, "Chroma green pixel should be keyed transparent")
+        XCTAssertGreaterThan(centerAlpha(of: keyedRed), 245, "Foreground red pixel should remain opaque")
+
+        let blurBgCfg = ChromaKeyConfig(
+            isEnabled: true,
+            mode: .blurBackground,
+            keyColorHex: ChromaKeyConfig.defaultGreenHex,
+            fadeLevel: 40,
+            smoothness: 15,
+            spillSuppression: 35,
+            blurAmount: 50
+        )
+        let blurredGreen = compositor.applyChromaKey(greenImage, config: blurBgCfg)
+        XCTAssertGreaterThan(centerAlpha(of: blurredGreen), 245, "Blur Background mode should remain opaque")
+
+        // 3. 1080p30 output cap on AppState.effectiveOutputResolution
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild42Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        var profile = state.activeProfile
+        profile.resolution = .uhd4K30
+        state.activeProfile = profile
+        XCTAssertEqual(state.effectiveOutputResolution, .uhd4K30)
+
+        // Adding a visible layer with Green Screen + capOutputTo1080p30 caps output to 1080p30
+        state.addCameraPiPOverlay(deviceID: "cam-gs", scope: .scene)
+        var pipLayer = try XCTUnwrap(state.editableScene.layers.first)
+        pipLayer.chromaKey = ChromaKeyConfig(isEnabled: true, mode: .transparent, capOutputTo1080p30: true)
+        state.updateLayer(pipLayer, scope: .scene)
+        XCTAssertEqual(state.effectiveOutputResolution, .fhd1080p30)
+        XCTAssertEqual(VideoResolution.fhd1080p30.pixelSize, CGSize(width: 1920, height: 1080))
+        XCTAssertEqual(VideoResolution.fhd1080p30.frameRate, 30)
+
+        // Unchecking cap restores 4K30
+        pipLayer.chromaKey.capOutputTo1080p30 = false
+        state.updateLayer(pipLayer, scope: .scene)
+        XCTAssertEqual(state.effectiveOutputResolution, .uhd4K30)
+    }
 }

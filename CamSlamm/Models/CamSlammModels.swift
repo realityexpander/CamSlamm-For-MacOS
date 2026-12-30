@@ -183,6 +183,7 @@ public struct Profile: Identifiable, Codable, Sendable {
 }
 
 public enum VideoResolution: String, Codable, CaseIterable, Sendable {
+    case fhd1080p30 = "1080p30"
     case fhd1080p60 = "1080p60"
     case uhd4K30 = "4K30"
 }
@@ -409,6 +410,102 @@ public struct AudioSourceMixConfig: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+public enum ChromaKeyMode: String, Codable, CaseIterable, Hashable, Sendable {
+    case transparent
+    case blurBackground
+
+    public var displayName: String {
+        switch self {
+        case .transparent: return "Transparent"
+        case .blurBackground: return "Blur Background"
+        }
+    }
+}
+
+/// Shared Green Screen / Chroma Key configuration used by both Camera inputs (`CameraEffectConfig`)
+/// and Compositing layers (`VideoLayer`: Camera, Movie, GIF, Static Image, Desktop).
+public struct ChromaKeyConfig: Codable, Hashable, Sendable {
+    public static let defaultGreenHex = "#00B140"
+    public static let defaultBlueHex = "#0047BB"
+
+    public var isEnabled: Bool
+    public var mode: ChromaKeyMode
+    /// Opaque RGB hex color (`#RRGGBB`, alpha disallowed).
+    public var keyColorHex: String
+    /// Cutoff / sensitivity (`0 ... 100`).
+    public var fadeLevel: CGFloat
+    /// Edge feathering / softness (`0 ... 100`).
+    public var smoothness: CGFloat
+    /// Color spill desaturation on foreground edges (`0 ... 100`).
+    public var spillSuppression: CGFloat
+    /// Background Gaussian blur strength (`0 ... 100`) when `mode == .blurBackground`.
+    public var blurAmount: CGFloat
+    /// When enabled, caps output resolution & frame rate to 1080p30 while Green Screen is active.
+    public var capOutputTo1080p30: Bool
+
+    public init(
+        isEnabled: Bool = false,
+        mode: ChromaKeyMode = .transparent,
+        keyColorHex: String = ChromaKeyConfig.defaultGreenHex,
+        fadeLevel: CGFloat = 38.0,
+        smoothness: CGFloat = 15.0,
+        spillSuppression: CGFloat = 35.0,
+        blurAmount: CGFloat = 45.0,
+        capOutputTo1080p30: Bool = true
+    ) {
+        self.isEnabled = isEnabled
+        self.mode = mode
+        self.keyColorHex = Self.sanitizedOpaqueHex(keyColorHex)
+        self.fadeLevel = max(0, min(100, fadeLevel))
+        self.smoothness = max(0, min(100, smoothness))
+        self.spillSuppression = max(0, min(100, spillSuppression))
+        self.blurAmount = max(0, min(100, blurAmount))
+        self.capOutputTo1080p30 = capOutputTo1080p30
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case isEnabled, mode, keyColorHex, fadeLevel, smoothness
+        case spillSuppression, blurAmount, capOutputTo1080p30
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+        mode = try c.decodeIfPresent(ChromaKeyMode.self, forKey: .mode) ?? .transparent
+        let rawHex = try c.decodeIfPresent(String.self, forKey: .keyColorHex) ?? Self.defaultGreenHex
+        keyColorHex = Self.sanitizedOpaqueHex(rawHex)
+        fadeLevel = max(0, min(100, try c.decodeIfPresent(CGFloat.self, forKey: .fadeLevel) ?? 38.0))
+        smoothness = max(0, min(100, try c.decodeIfPresent(CGFloat.self, forKey: .smoothness) ?? 15.0))
+        spillSuppression = max(0, min(100, try c.decodeIfPresent(CGFloat.self, forKey: .spillSuppression) ?? 35.0))
+        blurAmount = max(0, min(100, try c.decodeIfPresent(CGFloat.self, forKey: .blurAmount) ?? 45.0))
+        capOutputTo1080p30 = try c.decodeIfPresent(Bool.self, forKey: .capOutputTo1080p30) ?? true
+    }
+
+    /// Strips any alpha channel so chroma key colors are always opaque `#RRGGBB`.
+    public static func sanitizedOpaqueHex(_ hex: String) -> String {
+        let cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "#", with: "")
+            .uppercased()
+        if cleaned.count == 6, UInt64(cleaned, radix: 16) != nil {
+            return "#\(cleaned)"
+        }
+        if cleaned.count == 8, UInt64(cleaned, radix: 16) != nil {
+            return "#\(cleaned.prefix(6))"
+        }
+        return defaultGreenHex
+    }
+
+    public mutating func resetParameters() {
+        mode = .transparent
+        keyColorHex = Self.defaultGreenHex
+        fadeLevel = 38.0
+        smoothness = 15.0
+        spillSuppression = 35.0
+        blurAmount = 45.0
+        capOutputTo1080p30 = true
+    }
+}
+
 public struct CameraEffectConfig: Codable, Hashable, Sendable {
     public var isDigitalZoomEnabled: Bool
     public var zoom: CGFloat
@@ -433,6 +530,8 @@ public struct CameraEffectConfig: Codable, Hashable, Sendable {
     public var blurAmount: CGFloat
     /// Clockwise 90° turns (`0`, `1`, `2`, `3` → `0°`, `90°`, `180°`, `270°`).
     public var rotationQuarterTurns: Int
+    /// Green Screen / Chroma Key settings for this camera input.
+    public var chromaKey: ChromaKeyConfig
 
     public var rotationDegrees: Int {
         (((rotationQuarterTurns % 4) + 4) % 4) * 90
@@ -457,7 +556,8 @@ public struct CameraEffectConfig: Codable, Hashable, Sendable {
         isSepiaTone: Bool = false,
         isBlurEnabled: Bool = false,
         blurAmount: CGFloat = 20.0,
-        rotationQuarterTurns: Int = 0
+        rotationQuarterTurns: Int = 0,
+        chromaKey: ChromaKeyConfig = ChromaKeyConfig()
     ) {
         self.isDigitalZoomEnabled = isDigitalZoomEnabled
         self.zoom = zoom
@@ -478,6 +578,7 @@ public struct CameraEffectConfig: Codable, Hashable, Sendable {
         self.isBlurEnabled = isBlurEnabled
         self.blurAmount = blurAmount
         self.rotationQuarterTurns = ((rotationQuarterTurns % 4) + 4) % 4
+        self.chromaKey = chromaKey
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -485,7 +586,7 @@ public struct CameraEffectConfig: Codable, Hashable, Sendable {
         case cropTop, cropBottom, cropLeft, cropRight, isMirrored
         case brightness, temperature, tint, saturation, gamma
         case isBlackAndWhite, isSepiaTone, isBlurEnabled, blurAmount
-        case rotationQuarterTurns
+        case rotationQuarterTurns, chromaKey
     }
 
     public init(from decoder: Decoder) throws {
@@ -511,6 +612,7 @@ public struct CameraEffectConfig: Codable, Hashable, Sendable {
         blurAmount = try c.decodeIfPresent(CGFloat.self, forKey: .blurAmount) ?? 20.0
         let rawTurns = try c.decodeIfPresent(Int.self, forKey: .rotationQuarterTurns) ?? 0
         rotationQuarterTurns = ((rawTurns % 4) + 4) % 4
+        chromaKey = try c.decodeIfPresent(ChromaKeyConfig.self, forKey: .chromaKey) ?? ChromaKeyConfig()
     }
 
     public mutating func resetDigitalZoom() {
@@ -853,6 +955,8 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
     public var hotkey: SoundEffectHotkey?
     /// Shape geometry for `.shape` layers (`.rectangle` by default for backward compatibility).
     public var shapeKind: LayerShapeKind
+    /// Per-layer Green Screen / Chroma Key settings (Camera, Movie, GIF, Static Image, Desktop).
+    public var chromaKey: ChromaKeyConfig
 
     public init(
         id: UUID = UUID(),
@@ -871,7 +975,8 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         enterTransition: LayerTransition = .fade(duration: 0.25, easing: .easeOut),
         exitTransition: LayerTransition = .fade(duration: 0.25, easing: .easeIn),
         hotkey: SoundEffectHotkey? = nil,
-        shapeKind: LayerShapeKind = .rectangle
+        shapeKind: LayerShapeKind = .rectangle,
+        chromaKey: ChromaKeyConfig = ChromaKeyConfig()
     ) {
         self.id = id
         self.name = name
@@ -890,12 +995,13 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         self.exitTransition = exitTransition
         self.hotkey = hotkey
         self.shapeKind = shapeKind
+        self.chromaKey = chromaKey
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, sourceType, frame, cropInsets, zIndex, isVisible, isLocked
         case opacity, cornerRadius, rotationDegrees, borderWidth, borderColorHex
-        case enterTransition, exitTransition, hotkey, shapeKind
+        case enterTransition, exitTransition, hotkey, shapeKind, chromaKey
     }
 
     public init(from decoder: Decoder) throws {
@@ -917,6 +1023,7 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         exitTransition = try c.decode(LayerTransition.self, forKey: .exitTransition)
         hotkey = try c.decodeIfPresent(SoundEffectHotkey.self, forKey: .hotkey)
         shapeKind = try c.decodeIfPresent(LayerShapeKind.self, forKey: .shapeKind) ?? .rectangle
+        chromaKey = try c.decodeIfPresent(ChromaKeyConfig.self, forKey: .chromaKey) ?? ChromaKeyConfig()
     }
 }
 
@@ -927,6 +1034,16 @@ public enum SourceType: Codable, Hashable, Sendable {
     case video(bookmark: Data, options: VideoPlaybackOptions)
     case text(content: String, style: TextOverlayStyle)
     case shape(fillColorHex: String)
+
+    /// Returns `true` for media/video sources that support Green Screen (Chroma Key) transparency & background blur.
+    public var supportsChromaKey: Bool {
+        switch self {
+        case .camera, .screenShare, .image, .video:
+            return true
+        case .text, .shape:
+            return false
+        }
+    }
 }
 
 public struct VideoPlaybackOptions: Codable, Hashable, Sendable {

@@ -553,6 +553,8 @@ public final class RecordingEngine: Sendable {
         let codecType: AVVideoCodecType = (codec == .hevc) ? .hevc : .h264
 
         let bitrate: Int = switch (resolution, codec) {
+        case (.fhd1080p30, .h264): 10_000_000
+        case (.fhd1080p30, .hevc): 8_000_000
         case (.fhd1080p60, .h264): 15_000_000
         case (.fhd1080p60, .hevc): 11_500_000
         case (.uhd4K30, .h264): 35_000_000

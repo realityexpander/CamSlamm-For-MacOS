@@ -3698,6 +3698,7 @@ public struct PreferencesWindowView: View {
                     appState.activeProfile = p
                 }
             )) {
+                Text("1080p 30fps").tag(VideoResolution.fhd1080p30)
                 Text("1080p 60fps").tag(VideoResolution.fhd1080p60)
                 Text("4K 30fps").tag(VideoResolution.uhd4K30)
             }
@@ -4192,6 +4193,7 @@ public struct ProfileInformationWindowView: View {
                             appState.updateProfile(updated)
                         }
                     )) {
+                        Text("1080p 30fps").tag(VideoResolution.fhd1080p30)
                         Text("1080p 60fps").tag(VideoResolution.fhd1080p60)
                         Text("4K 30fps").tag(VideoResolution.uhd4K30)
                     }

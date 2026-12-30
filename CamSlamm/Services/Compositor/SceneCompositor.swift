@@ -10,6 +10,7 @@ import os
 public extension VideoResolution {
     var pixelSize: CGSize {
         switch self {
+        case .fhd1080p30: return CGSize(width: 1920, height: 1080)
         case .fhd1080p60: return CGSize(width: 1920, height: 1080)
         case .uhd4K30: return CGSize(width: 3840, height: 2160)
         }
@@ -17,6 +18,7 @@ public extension VideoResolution {
 
     var frameRate: Int32 {
         switch self {
+        case .fhd1080p30: return 30
         case .fhd1080p60: return 60
         case .uhd4K30: return 30
         }
@@ -410,26 +412,29 @@ public final class SceneCompositor: Sendable {
     }
 
     private func resolveLayerImage(_ layer: VideoLayer, input: CompositorFrameInput) -> CIImage? {
+        let base: CIImage?
         switch layer.sourceType {
         case .camera(let deviceID):
             guard let frame = input.cameraFrames[deviceID] else { return nil }
             let raw = CIImage(cvPixelBuffer: frame.pixelBuffer)
             let effect = input.cameraEffects[deviceID] ?? CameraEffectConfig()
-            return applyCameraEffects(raw, effect: effect)
+            base = applyCameraEffects(raw, effect: effect)
 
         case .screenShare(let displayHint):
             if let key = displayHint, let specific = input.screenLayerFrames[key] {
-                return CIImage(cvPixelBuffer: specific.pixelBuffer)
+                base = CIImage(cvPixelBuffer: specific.pixelBuffer)
+            } else if let frame = input.screenFrame {
+                base = CIImage(cvPixelBuffer: frame.pixelBuffer)
+            } else {
+                return nil
             }
-            guard let frame = input.screenFrame else { return nil }
-            return CIImage(cvPixelBuffer: frame.pixelBuffer)
 
         case .image:
-            return input.imageAssets[layer.id]?.image(at: input.elapsedTime)
+            base = input.imageAssets[layer.id]?.image(at: input.elapsedTime)
 
         case .video:
             guard let frame = input.videoLayerFrames[layer.id] else { return nil }
-            return CIImage(cvPixelBuffer: frame.pixelBuffer)
+            base = CIImage(cvPixelBuffer: frame.pixelBuffer)
 
         case .text(let content, let style):
             return textRenderer.render(content: content, style: style)?.image
@@ -466,6 +471,12 @@ public final class SceneCompositor: Sendable {
             }
             return CIImage(color: ciColor)
         }
+
+        guard let resolved = base else { return nil }
+        if layer.sourceType.supportsChromaKey && layer.chromaKey.isEnabled {
+            return applyChromaKey(resolved, config: layer.chromaKey)
+        }
+        return resolved
     }
 
     // MARK: - Camera Effects & Geometry Helpers
@@ -604,7 +615,149 @@ public final class SceneCompositor: Sendable {
             }
         }
 
+        // 11. Green Screen / Chroma Key (Transparent or Blur Background).
+        if effect.chromaKey.isEnabled {
+            result = applyChromaKey(result, config: effect.chromaKey)
+        }
+
         return result
+    }
+
+    // MARK: - Green Screen / Chroma Key Pipeline (GPU 3D Color Cube LUT)
+
+    private struct ChromaCubeCacheKey: Hashable, Sendable {
+        let keyColorHex: String
+        let fadeStep: Int
+        let smoothnessStep: Int
+        let spillStep: Int
+    }
+
+    private static let chromaCubeCache = OSAllocatedUnfairLock<[ChromaCubeCacheKey: Data]>(initialState: [:])
+    private static let chromaCubeDimension: Int = 32
+
+    /// Applies YCbCr chroma keying with edge smoothness, spill suppression, and optional background blur.
+    public func applyChromaKey(_ image: CIImage, config: ChromaKeyConfig) -> CIImage {
+        guard config.isEnabled else { return image }
+        let originalExtent = image.extent
+        guard originalExtent.width > 1, originalExtent.height > 1 else { return image }
+
+        let cubeData = Self.cachedChromaCubeData(for: config)
+        guard let cubeFilter = CIFilter(name: "CIColorCubeWithColorSpace") else { return image }
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        cubeFilter.setValue(Self.chromaCubeDimension, forKey: "inputCubeDimension")
+        cubeFilter.setValue(cubeData, forKey: "inputCubeData")
+        cubeFilter.setValue(srgb, forKey: "inputColorSpace")
+        cubeFilter.setValue(image, forKey: kCIInputImageKey)
+        guard let keyed = cubeFilter.outputImage?.cropped(to: originalExtent) else { return image }
+
+        switch config.mode {
+        case .transparent:
+            return keyed
+
+        case .blurBackground:
+            let clampedBlur = max(0, min(100, config.blurAmount))
+            let blurredBg: CIImage
+            if clampedBlur > 0.5, let blurFilter = CIFilter(name: "CIGaussianBlur") {
+                blurFilter.setValue(image.clampedToExtent(), forKey: kCIInputImageKey)
+                blurFilter.setValue(Double(clampedBlur) * 0.45, forKey: kCIInputRadiusKey)
+                blurredBg = blurFilter.outputImage?.cropped(to: originalExtent) ?? image
+            } else {
+                blurredBg = image
+            }
+            return keyed.composited(over: blurredBg).cropped(to: originalExtent)
+        }
+    }
+
+    private static func cachedChromaCubeData(for config: ChromaKeyConfig) -> Data {
+        let key = ChromaCubeCacheKey(
+            keyColorHex: ChromaKeyConfig.sanitizedOpaqueHex(config.keyColorHex),
+            fadeStep: Int(max(0, min(100, config.fadeLevel)).rounded()),
+            smoothnessStep: Int(max(0, min(100, config.smoothness)).rounded()),
+            spillStep: Int(max(0, min(100, config.spillSuppression)).rounded())
+        )
+        if let cached = chromaCubeCache.withLock({ $0[key] }) {
+            return cached
+        }
+        let generated = buildChromaCubeData(
+            keyColorHex: key.keyColorHex,
+            fadeLevel: Float(key.fadeStep),
+            smoothness: Float(key.smoothnessStep),
+            spillSuppression: Float(key.spillStep)
+        )
+        chromaCubeCache.withLock { map in
+            if map.count > 24 {
+                map.removeAll(keepingCapacity: true)
+            }
+            map[key] = generated
+        }
+        return generated
+    }
+
+    private static func buildChromaCubeData(
+        keyColorHex: String,
+        fadeLevel: Float,
+        smoothness: Float,
+        spillSuppression: Float
+    ) -> Data {
+        let nsColor = TextLayerRenderer.parseHexColor(keyColorHex) ?? NSColor(srgbRed: 0, green: 0.694, blue: 0.251, alpha: 1)
+        let srgbColor = nsColor.usingColorSpace(.sRGB) ?? nsColor
+        let kr = Float(srgbColor.redComponent)
+        let kg = Float(srgbColor.greenComponent)
+        let kb = Float(srgbColor.blueComponent)
+
+        let keyCb: Float = -0.168736 * kr - 0.331264 * kg + 0.5 * kb
+        let keyCr: Float = 0.5 * kr - 0.418688 * kg - 0.081312 * kb
+
+        // Map 0...100 UI ranges to practical YCbCr chroma radii.
+        let threshold: Float = 0.02 + (fadeLevel / 100.0) * 0.48
+        let feather: Float = max(0.015, (smoothness / 100.0) * 0.26)
+        let spillStrength: Float = spillSuppression / 100.0
+        let spillBand: Float = threshold + feather + 0.18
+
+        let dim = chromaCubeDimension
+        let denom = Float(dim - 1)
+        var cube = [Float](repeating: 0, count: dim * dim * dim * 4)
+        var offset = 0
+
+        for bIdx in 0..<dim {
+            let b = Float(bIdx) / denom
+            for gIdx in 0..<dim {
+                let g = Float(gIdx) / denom
+                for rIdx in 0..<dim {
+                    let r = Float(rIdx) / denom
+                    let cb: Float = -0.168736 * r - 0.331264 * g + 0.5 * b
+                    let cr: Float = 0.5 * r - 0.418688 * g - 0.081312 * b
+                    let dist = hypotf(cb - keyCb, cr - keyCr)
+
+                    // Smoothstep alpha from threshold -> threshold + feather.
+                    let t = max(0.0, min(1.0, (dist - threshold) / feather))
+                    let alpha = t * t * (3.0 - 2.0 * t)
+
+                    var outR = r
+                    var outG = g
+                    var outB = b
+
+                    // Desaturate green/blue spill near the key chroma boundary.
+                    if spillStrength > 0.001 && dist < spillBand && alpha > 0.001 {
+                        let spillFactor = max(0.0, min(1.0, 1.0 - (dist - threshold) / max(0.001, spillBand - threshold)))
+                        let mixAmt = spillStrength * spillFactor * 0.85
+                        let luma = 0.299 * r + 0.587 * g + 0.114 * b
+                        outR = r + (luma - r) * mixAmt
+                        outG = g + (luma - g) * mixAmt
+                        outB = b + (luma - b) * mixAmt
+                    }
+
+                    // CIColorCube expects premultiplied RGBA floats.
+                    cube[offset] = outR * alpha
+                    cube[offset + 1] = outG * alpha
+                    cube[offset + 2] = outB * alpha
+                    cube[offset + 3] = alpha
+                    offset += 4
+                }
+            }
+        }
+
+        return cube.withUnsafeBufferPointer { Data(buffer: $0) }
     }
 
     private func scaleAspectFill(_ image: CIImage, into rect: CGRect) -> CIImage {

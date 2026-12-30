@@ -3596,6 +3596,60 @@ private struct OverlayInspectorSection: View {
                     }
                 }
 
+                if layer.sourceType.supportsChromaKey {
+                    let ck = layer.chromaKey
+                    let keyNSColor = TextLayerRenderer.parseHexColor(ck.keyColorHex) ?? NSColor(srgbRed: 0, green: 0.694, blue: 0.251, alpha: 1)
+                    HStack(spacing: 6) {
+                        Toggle("Green Screen", isOn: Binding(
+                            get: { ck.isEnabled },
+                            set: { enabled in
+                                var copy = layer
+                                copy.chromaKey.isEnabled = enabled
+                                onUpdate(copy)
+                            }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .font(.caption)
+
+                        ColorPicker("", selection: Binding(
+                            get: { Color(nsColor: keyNSColor) },
+                            set: { newColor in
+                                let resolved = newColor.resolve(in: environment)
+                                let hex = ChromaKeyConfig.sanitizedOpaqueHex(TextLayerRenderer.hexString(
+                                    red: CGFloat(resolved.red),
+                                    green: CGFloat(resolved.green),
+                                    blue: CGFloat(resolved.blue),
+                                    alpha: 1.0
+                                ))
+                                var copy = layer
+                                copy.chromaKey.keyColorHex = hex
+                                onUpdate(copy)
+                            }
+                        ), supportsOpacity: false)
+                        .labelsHidden()
+                        .help("Key Color (no transparency allowed)")
+
+                        Slider(
+                            value: Binding(
+                                get: { Double(ck.fadeLevel) },
+                                set: { val in
+                                    var copy = layer
+                                    copy.chromaKey.fadeLevel = CGFloat(val.rounded())
+                                    onUpdate(copy)
+                                }
+                            ),
+                            in: 0...100
+                        )
+                        .disabled(!ck.isEnabled)
+                        .help("Fade Level (Chroma Key cutoff)")
+
+                        Button("Settings…") {
+                            presentChromaKeyDialog()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
                 if case .screenShare(let displayHint) = layer.sourceType {
                     HStack(spacing: 8) {
                         Image(systemName: (displayHint?.hasPrefix(ScreenCaptureManager.windowKeyPrefix) ?? false) ? "macwindow" : "display")
@@ -3616,6 +3670,40 @@ private struct OverlayInspectorSection: View {
             .opacity(layer.isLocked ? 0.55 : 1.0)
         }
         .padding(10)
+    }
+
+    private func presentChromaKeyDialog() {
+        let initialLayer = layer
+        let targetScope = scope
+        appState.recordUndoSnapshot()
+
+        DraggableModalPanelPresenter.present(
+            title: "Green Screen Settings — \(initialLayer.name)",
+            contentSize: NSSize(width: 440, height: 420),
+            onCancelClose: {
+                appState.updateLayer(initialLayer, scope: targetScope, persist: true)
+            }
+        ) { dismiss, shortcuts in
+            ChromaKeySettingsDialogView(
+                initialConfig: initialLayer.chromaKey,
+                shortcuts: shortcuts,
+                onLiveChange: { newConfig in
+                    var updated = initialLayer
+                    updated.chromaKey = newConfig
+                    appState.updateLayer(updated, scope: targetScope, persist: false)
+                },
+                onOK: { finalConfig in
+                    var updated = initialLayer
+                    updated.chromaKey = finalConfig
+                    appState.updateLayer(updated, scope: targetScope, persist: true)
+                    dismiss(true)
+                },
+                onCancel: {
+                    appState.updateLayer(initialLayer, scope: targetScope, persist: true)
+                    dismiss(false)
+                }
+            )
+        }
     }
 
     private func inlinePixelField(
@@ -5893,6 +5981,7 @@ public struct CameraEffectsWindowView: View {
     @State private var selectedCameraID: String = ""
     @State private var isDigitalZoomExpanded: Bool = true
     @State private var isPictureSettingsExpanded: Bool = true
+    @State private var isGreenScreenExpanded: Bool = false
     @State private var zoomApplyMode: DigitalZoomApplyMode = .immediate
     @State private var stagedZoomEnabled: Bool = false
     @State private var stagedZoom: CGFloat = 1.0
@@ -5976,6 +6065,8 @@ public struct CameraEffectsWindowView: View {
                     digitalZoomSection
                     Divider()
                     pictureSettingsSection
+                    Divider()
+                    greenScreenSection
                     Divider()
                     effectsAndOrientationSection
                 }
@@ -6364,6 +6455,63 @@ public struct CameraEffectsWindowView: View {
         }
     }
 
+    // MARK: - Green Screen (Chroma Key) Section
+
+    private var greenScreenSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        isGreenScreenExpanded.toggle()
+                    }
+                } label: {
+                    Image(systemName: isGreenScreenExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 14, height: 14)
+                }
+                .buttonStyle(.plain)
+
+                Toggle("", isOn: Binding(
+                    get: { committedEffect.chromaKey.isEnabled },
+                    set: { enabled in
+                        var e = committedEffect
+                        e.chromaKey.isEnabled = enabled
+                        if enabled { isGreenScreenExpanded = true }
+                        appState.updateCameraEffect(e, for: effectiveCameraID, recordUndo: true)
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.checkbox)
+
+                Text("Green Screen")
+                    .font(.headline)
+
+                Spacer()
+
+                Button("Reset") {
+                    var e = committedEffect
+                    e.chromaKey.resetParameters()
+                    appState.updateCameraEffect(e, for: effectiveCameraID, recordUndo: true)
+                }
+                .controlSize(.small)
+            }
+
+            if isGreenScreenExpanded {
+                ChromaKeyControlsView(
+                    config: Binding(
+                        get: { committedEffect.chromaKey },
+                        set: { newCK in
+                            var e = committedEffect
+                            e.chromaKey = newCK
+                            appState.updateCameraEffect(e, for: effectiveCameraID)
+                        }
+                    )
+                )
+            }
+        }
+    }
+
     // MARK: - Effects & Orientation Section
 
     private var effectsAndOrientationSection: some View {
@@ -6548,5 +6696,205 @@ public struct CameraEffectsWindowView: View {
         let outExt = scaled.extent
         guard let cgImage = Self.previewCIContext.createCGImage(scaled, from: outExt) else { return }
         previewImage = NSImage(cgImage: cgImage, size: NSSize(width: outExt.width, height: outExt.height))
+    }
+}
+
+// MARK: - Shared Green Screen (Chroma Key) Controls & Settings Modal
+
+private struct ChromaKeyControlsView: View {
+    @Binding var config: ChromaKeyConfig
+    @Environment(\.self) private var environment
+
+    private var currentKeyNSColor: NSColor {
+        TextLayerRenderer.parseHexColor(config.keyColorHex)
+            ?? NSColor(srgbRed: 0, green: 0.694, blue: 0.251, alpha: 1.0)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Mode: Transparent vs. Blur Background
+            Picker("", selection: $config.mode) {
+                ForEach(ChromaKeyMode.allCases, id: \.self) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .disabled(!config.isEnabled)
+
+            // Key Color (no alpha) + Green / Blue defaults + Eyedropper
+            HStack(spacing: 6) {
+                Text("Key Color")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                ColorPicker("", selection: Binding(
+                    get: { Color(nsColor: currentKeyNSColor) },
+                    set: { newColor in
+                        let resolved = newColor.resolve(in: environment)
+                        config.keyColorHex = ChromaKeyConfig.sanitizedOpaqueHex(TextLayerRenderer.hexString(
+                            red: CGFloat(resolved.red),
+                            green: CGFloat(resolved.green),
+                            blue: CGFloat(resolved.blue),
+                            alpha: 1.0
+                        ))
+                    }
+                ), supportsOpacity: false)
+                .labelsHidden()
+
+                Button {
+                    config.keyColorHex = ChromaKeyConfig.defaultGreenHex
+                } label: {
+                    HStack(spacing: 3) {
+                        Circle().fill(Color(red: 0, green: 0.694, blue: 0.251)).frame(width: 8, height: 8)
+                        Text("Green")
+                    }
+                }
+                .controlSize(.small)
+
+                Button {
+                    config.keyColorHex = ChromaKeyConfig.defaultBlueHex
+                } label: {
+                    HStack(spacing: 3) {
+                        Circle().fill(Color(red: 0, green: 0.278, blue: 0.733)).frame(width: 8, height: 8)
+                        Text("Blue")
+                    }
+                }
+                .controlSize(.small)
+
+                Spacer(minLength: 2)
+
+                Button {
+                    sampleKeyColorWithEyedropper()
+                } label: {
+                    Image(systemName: "eyedropper")
+                }
+                .controlSize(.small)
+                .help("Pick key color from screen")
+            }
+            .disabled(!config.isEnabled)
+
+            chromaSliderRow(title: "Fade Level", value: $config.fadeLevel)
+            chromaSliderRow(title: "Smoothness", value: $config.smoothness)
+            chromaSliderRow(title: "Spill Supp.", value: $config.spillSuppression)
+
+            if config.mode == .blurBackground {
+                chromaSliderRow(title: "Blur Level", value: $config.blurAmount)
+            }
+
+            Toggle("Cap output to 1080p30 while active", isOn: $config.capOutputTo1080p30)
+                .toggleStyle(.checkbox)
+                .font(.caption)
+                .disabled(!config.isEnabled)
+        }
+    }
+
+    private func chromaSliderRow(title: String, value: Binding<CGFloat>) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(width: 68, alignment: .leading)
+
+            Slider(
+                value: Binding(
+                    get: { Double(value.wrappedValue) },
+                    set: { value.wrappedValue = CGFloat($0.rounded()) }
+                ),
+                in: 0...100
+            )
+            .disabled(!config.isEnabled)
+
+            PixelStepperTextField(
+                value: Int(value.wrappedValue.rounded()),
+                range: 0...100,
+                onChange: { newVal in
+                    value.wrappedValue = CGFloat(newVal)
+                }
+            )
+            .frame(width: 46, height: 22)
+            .disabled(!config.isEnabled)
+        }
+    }
+
+    private func sampleKeyColorWithEyedropper() {
+        let sampler = NSColorSampler()
+        sampler.show { sampled in
+            guard let sampled else { return }
+            let srgb = sampled.usingColorSpace(.sRGB) ?? sampled
+            config.keyColorHex = ChromaKeyConfig.sanitizedOpaqueHex(TextLayerRenderer.hexString(
+                red: srgb.redComponent,
+                green: srgb.greenComponent,
+                blue: srgb.blueComponent,
+                alpha: 1.0
+            ))
+        }
+    }
+}
+
+private struct ChromaKeySettingsDialogView: View {
+    let initialConfig: ChromaKeyConfig
+    let shortcuts: ModalShortcutBridge
+    let onLiveChange: (ChromaKeyConfig) -> Void
+    let onOK: (ChromaKeyConfig) -> Void
+    let onCancel: () -> Void
+
+    @State private var draft: ChromaKeyConfig
+
+    init(
+        initialConfig: ChromaKeyConfig,
+        shortcuts: ModalShortcutBridge,
+        onLiveChange: @escaping (ChromaKeyConfig) -> Void,
+        onOK: @escaping (ChromaKeyConfig) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.initialConfig = initialConfig
+        self.shortcuts = shortcuts
+        self.onLiveChange = onLiveChange
+        self.onOK = onOK
+        self.onCancel = onCancel
+        _draft = State(initialValue: initialConfig)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle("Enable Green Screen", isOn: $draft.isEnabled)
+                .toggleStyle(.checkbox)
+                .font(.headline)
+
+            Divider()
+
+            ChromaKeyControlsView(config: $draft)
+
+            Spacer(minLength: 4)
+            Divider()
+
+            HStack {
+                Button("Reset ⌘R") {
+                    draft = initialConfig
+                    onLiveChange(draft)
+                }
+                Spacer()
+                Button("Cancel - esc") {
+                    onCancel()
+                }
+                Button("OK ⏎") {
+                    onOK(draft)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(14)
+        .onChange(of: draft) { _, newValue in
+            onLiveChange(newValue)
+        }
+        .onAppear {
+            shortcuts.onCancel = { onCancel() }
+            shortcuts.onOK = { onOK(draft) }
+            shortcuts.onReset = {
+                draft = initialConfig
+                onLiveChange(draft)
+            }
+        }
     }
 }

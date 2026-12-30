@@ -2431,7 +2431,9 @@ public final class AppState {
         }
 
         do {
-            let url = try recordingEngine.startRecording(profile: activeProfile)
+            var recordingProfile = activeProfile
+            recordingProfile.resolution = effectiveOutputResolution
+            let url = try recordingEngine.startRecording(profile: recordingProfile)
             if let primaryCam = presentation.liveScene.primaryCameraDeviceIDs.first,
                let camFrame = cameraManager.latestFrame(for: primaryCam) {
                 recordingEngine.captureThumbnailCameraFrameIfNeeded(camFrame)
@@ -2872,6 +2874,34 @@ public final class AppState {
         }
     }
 
+    /// Returns `.fhd1080p30` whenever any active camera or visible layer has Green Screen enabled
+    /// with `capOutputTo1080p30 == true`; otherwise returns `activeProfile.resolution`.
+    public var effectiveOutputResolution: VideoResolution {
+        let liveEffects = mergedCameraEffects(for: presentation.liveScene)
+        let primaryCamCapped = presentation.liveScene.primaryCameraDeviceIDs.contains { deviceID in
+            if let ck = liveEffects[deviceID]?.chromaKey, ck.isEnabled && ck.capOutputTo1080p30 {
+                return true
+            }
+            return false
+        }
+        if primaryCamCapped {
+            return .fhd1080p30
+        }
+        let visibleLayers = (presentation.liveScene.layers + activeProfile.globalLayers).filter(\.isVisible)
+        let layerCapped = visibleLayers.contains { layer in
+            if layer.sourceType.supportsChromaKey, layer.chromaKey.isEnabled && layer.chromaKey.capOutputTo1080p30 {
+                return true
+            }
+            if case .camera(let deviceID) = layer.sourceType,
+               let ck = liveEffects[deviceID]?.chromaKey,
+               ck.isEnabled && ck.capOutputTo1080p30 {
+                return true
+            }
+            return false
+        }
+        return layerCapped ? .fhd1080p30 : activeProfile.resolution
+    }
+
     public func syncRenderPlan() {
         let liveGlobals = presentation.isPreviewMode
             ? (previewLiveGlobalLayers ?? activeProfile.globalLayers)
@@ -2885,7 +2915,7 @@ public final class AppState {
             isPreviewMode: presentation.isPreviewMode,
             globalLayers: liveGlobals,
             stagedGlobalLayers: stagedGlobals,
-            resolution: activeProfile.resolution,
+            resolution: effectiveOutputResolution,
             cameraEffects: mergedCameraEffects(for: presentation.liveScene),
             stagedCameraEffects: presentation.stagedScene.map { mergedCameraEffects(for: $0) },
             crossDissolve: presentation.activeCrossDissolve
@@ -2941,7 +2971,7 @@ public final class AppState {
             systemAudioGain: presentation.liveScene.systemAudioGain
         )
         await screenCaptureManager.updateCaptureSettings(
-            resolution: activeProfile.resolution,
+            resolution: effectiveOutputResolution,
             captureSystemAudio: presentation.liveScene.includeSystemAudio,
             systemAudioGain: presentation.liveScene.systemAudioGain
         )
