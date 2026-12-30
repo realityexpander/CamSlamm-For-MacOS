@@ -1326,8 +1326,11 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertEqual(frame.width, 1920)
         XCTAssertEqual(frame.height, 1080)
 
-        // Undo reverts sceneB's transition back to .none
+        // Undo reverts sceneB's transition back to SceneTransitionConfig.none
         state.undo()
-        XCTAssertEqual(state.activeProfile.scenes.first(where: { $0.id == sceneB.id })?.inTransition, .none)
+        XCTAssertEqual(
+            state.activeProfile.scenes.first(where: { $0.id == sceneB.id })?.inTransition,
+            SceneTransitionConfig.none
+        )
     }
 }
