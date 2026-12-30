@@ -1094,7 +1094,7 @@ public final class AppState {
             $0.hotkey?.keyCode == keyCode && $0.hotkey?.modifierMask == modifierMask
         }) {
             if !isRepeat {
-                toggleLayerVisibility(id: matchedSceneLayer.id, scope: .scene)
+                triggerLayerHotkeyAction(matchedSceneLayer, scope: .scene)
             }
             return true
         }
@@ -1102,11 +1102,26 @@ public final class AppState {
             $0.hotkey?.keyCode == keyCode && $0.hotkey?.modifierMask == modifierMask
         }) {
             if !isRepeat {
-                toggleLayerVisibility(id: matchedGlobalLayer.id, scope: .global)
+                triggerLayerHotkeyAction(matchedGlobalLayer, scope: .global)
             }
             return true
         }
         return handleSoundEffectHotkey(keyCode: keyCode, modifierMask: modifierMask, isRepeat: isRepeat)
+    }
+
+    public func triggerLayerHotkeyAction(_ layer: VideoLayer, scope: OverlayScope) {
+        switch layer.sourceType {
+        case .video:
+            videoLoader.togglePlayPause(layerID: layer.id)
+        case .image:
+            if imageLoader.cachedAsset(for: layer.id)?.isAnimatedGIF == true {
+                imageLoader.startOrRestartGIF(layerID: layer.id)
+            } else {
+                toggleLayerVisibility(id: layer.id, scope: scope)
+            }
+        default:
+            toggleLayerVisibility(id: layer.id, scope: scope)
+        }
     }
 
     // MARK: - Scene Transitions
@@ -1557,17 +1572,25 @@ public final class AppState {
         Task { await syncHardwareForActiveScene() }
     }
 
-    public func addShapeOverlay(scope: OverlayScope = .scene, fillColorHex: String = "#2563EBFF") {
+    public func addShapeOverlay(
+        scope: OverlayScope = .scene,
+        fillColorHex: String = "#2563EBFF",
+        shapeKind: LayerShapeKind = .rectangle
+    ) {
         recordUndoSnapshot()
+        let isCircle = shapeKind == .circle
         let layer = VideoLayer(
-            name: "Rectangle",
+            name: isCircle ? "Circle" : "Rectangle",
             sourceType: .shape(fillColorHex: fillColorHex),
-            frame: CGRect(x: 0.30, y: 0.30, width: 0.40, height: 0.30),
+            frame: isCircle
+                ? CGRect(x: 0.38, y: 0.28, width: 0.24, height: 0.42)
+                : CGRect(x: 0.30, y: 0.30, width: 0.40, height: 0.30),
             zIndex: nextZIndex(in: scope),
             opacity: 0.9,
             cornerRadius: 0,
             borderWidth: 0,
-            borderColorHex: "#FFFFFFFF"
+            borderColorHex: "#FFFFFFFF",
+            shapeKind: shapeKind
         )
         appendLayer(layer, scope: scope)
     }
@@ -2092,6 +2115,40 @@ public final class AppState {
         } else {
             let primary = layersInDisplayOrder(scope: selectedLayerScope).first(where: { remaining.contains($0.id) })?.id
             setLayerSelection(ids: remaining, primaryID: primary, anchorID: primary, scope: selectedLayerScope)
+        }
+        syncRenderPlan()
+        Task { await syncHardwareForActiveScene() }
+    }
+
+    /// Deletes specific unlocked layers in `scope` immediately (undoable, no confirmation — used by drag-to-trash).
+    public func deleteLayers(ids: Set<UUID>, scope: OverlayScope) {
+        let source = scope == .global ? activeProfile.globalLayers : editableScene.layers
+        let unlockedIDs = Set(source.filter { ids.contains($0.id) && !$0.isLocked }.map(\.id))
+        guard !unlockedIDs.isEmpty else { return }
+        recordUndoSnapshot()
+        switch scope {
+        case .global:
+            var profile = activeProfile
+            profile.globalLayers.removeAll { unlockedIDs.contains($0.id) }
+            activeProfile = profile
+        case .scene:
+            _ = presentation.updateEditableScene { scene in
+                scene.layers.removeAll { unlockedIDs.contains($0.id) }
+            }
+            commitEditableSceneIntoProfileIfLive()
+        }
+        for id in unlockedIDs {
+            imageLoader.evict(layerID: id)
+            videoLoader.unload(layerID: id)
+        }
+        if selectedLayerScope == scope {
+            let remaining = selectedLayerIDs.subtracting(unlockedIDs)
+            if remaining.isEmpty {
+                clearLayerSelection()
+            } else {
+                let primary = layersInDisplayOrder(scope: scope).first(where: { remaining.contains($0.id) })?.id
+                setLayerSelection(ids: remaining, primaryID: primary, anchorID: primary, scope: scope)
+            }
         }
         syncRenderPlan()
         Task { await syncHardwareForActiveScene() }

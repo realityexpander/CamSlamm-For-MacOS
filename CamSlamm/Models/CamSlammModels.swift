@@ -828,6 +828,11 @@ public enum LayerGeometryMath {
     }
 }
 
+public enum LayerShapeKind: String, Codable, CaseIterable, Hashable, Sendable {
+    case rectangle
+    case circle
+}
+
 public struct VideoLayer: Identifiable, Codable, Sendable {
     public var id: UUID
     public var name: String
@@ -844,8 +849,10 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
     public var borderColorHex: String?
     public var enterTransition: LayerTransition
     public var exitTransition: LayerTransition
-    /// Optional user-definable visibility toggle hotkey.
+    /// Optional user-definable hotkey (visibility toggle, or playback control for Movies/GIFs).
     public var hotkey: SoundEffectHotkey?
+    /// Shape geometry for `.shape` layers (`.rectangle` by default for backward compatibility).
+    public var shapeKind: LayerShapeKind
 
     public init(
         id: UUID = UUID(),
@@ -863,7 +870,8 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         borderColorHex: String? = nil,
         enterTransition: LayerTransition = .fade(duration: 0.25, easing: .easeOut),
         exitTransition: LayerTransition = .fade(duration: 0.25, easing: .easeIn),
-        hotkey: SoundEffectHotkey? = nil
+        hotkey: SoundEffectHotkey? = nil,
+        shapeKind: LayerShapeKind = .rectangle
     ) {
         self.id = id
         self.name = name
@@ -881,12 +889,13 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         self.enterTransition = enterTransition
         self.exitTransition = exitTransition
         self.hotkey = hotkey
+        self.shapeKind = shapeKind
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, sourceType, frame, cropInsets, zIndex, isVisible, isLocked
         case opacity, cornerRadius, rotationDegrees, borderWidth, borderColorHex
-        case enterTransition, exitTransition, hotkey
+        case enterTransition, exitTransition, hotkey, shapeKind
     }
 
     public init(from decoder: Decoder) throws {
@@ -907,6 +916,7 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         enterTransition = try c.decode(LayerTransition.self, forKey: .enterTransition)
         exitTransition = try c.decode(LayerTransition.self, forKey: .exitTransition)
         hotkey = try c.decodeIfPresent(SoundEffectHotkey.self, forKey: .hotkey)
+        shapeKind = try c.decodeIfPresent(LayerShapeKind.self, forKey: .shapeKind) ?? .rectangle
     }
 }
 

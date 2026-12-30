@@ -437,12 +437,34 @@ public final class SceneCompositor: Sendable {
         case .shape(let fillColorHex):
             let nsColor = TextLayerRenderer.parseHexColor(fillColorHex) ?? NSColor.systemBlue
             let srgb = nsColor.usingColorSpace(.sRGB) ?? nsColor
-            return CIImage(color: CIColor(
+            let ciColor = CIColor(
                 red: srgb.redComponent,
                 green: srgb.greenComponent,
                 blue: srgb.blueComponent,
                 alpha: srgb.alphaComponent
-            ))
+            )
+            if layer.shapeKind == .circle {
+                let w = max(2, Int((layer.frame.width * 512).rounded()))
+                let h = max(2, Int((layer.frame.height * 512).rounded()))
+                let rect = CGRect(x: 0, y: 0, width: w, height: h)
+                let colorSpace = CGColorSpaceCreateDeviceRGB()
+                if let ctx = CGContext(
+                    data: nil,
+                    width: w,
+                    height: h,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: colorSpace,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) {
+                    ctx.setFillColor(red: srgb.redComponent, green: srgb.greenComponent, blue: srgb.blueComponent, alpha: srgb.alphaComponent)
+                    ctx.fillEllipse(in: rect)
+                    if let cg = ctx.makeImage() {
+                        return CIImage(cgImage: cg)
+                    }
+                }
+            }
+            return CIImage(color: ciColor)
         }
     }
 

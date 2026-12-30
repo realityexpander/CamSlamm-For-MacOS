@@ -1577,6 +1577,8 @@ public struct OverlaysWindowView: View {
     @State private var isDragCancelled: Bool = false
     @State private var isPointerOutsideWindow: Bool = false
     @State private var isOptionCopyActive: Bool = false
+    @State private var trashButtonFrame: CGRect = .zero
+    @State private var isHoveringTrashDuringDrag: Bool = false
     @State private var externalDropTargetScope: OverlayScope?
     @State private var escapeMonitor = DragEscapeMonitor()
     @State private var desktopPickerRequest: DesktopPickerRequest?
@@ -1687,6 +1689,12 @@ public struct OverlaysWindowView: View {
                                     retargetLayerID: selected.id,
                                     retargetScope: appState.selectedLayerScope
                                 )
+                            },
+                            onOpenTextSettings: {
+                                settingsEditingLayer = LayerTargetRequest(
+                                    layerID: selected.id,
+                                    scope: appState.selectedLayerScope
+                                )
                             }
                         )
                     }
@@ -1712,15 +1720,22 @@ public struct OverlaysWindowView: View {
 
                         Menu {
                             Button("Add Rectangle Shape (Current Scene)") {
-                                appState.addShapeOverlay(scope: .scene)
+                                appState.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
                             }
                             Button("Add Rectangle Shape (All Scenes)") {
-                                appState.addShapeOverlay(scope: .global)
+                                appState.addShapeOverlay(scope: .global, shapeKind: .rectangle)
+                            }
+                            Divider()
+                            Button("Add Circle / Oval Shape (Current Scene)") {
+                                appState.addShapeOverlay(scope: .scene, shapeKind: .circle)
+                            }
+                            Button("Add Circle / Oval Shape (All Scenes)") {
+                                appState.addShapeOverlay(scope: .global, shapeKind: .circle)
                             }
                         } label: {
                             Image(systemName: "rectangle.fill")
                         }
-                        .help("Add Rectangle Shape Layer")
+                        .help("Add Rectangle or Circle / Oval Shape Layer")
 
                         Menu {
                             if appState.cameraManager.availableCameras.isEmpty {
@@ -1782,10 +1797,26 @@ public struct OverlaysWindowView: View {
                         Button(role: .destructive) {
                             appState.deleteSelectedLayer()
                         } label: {
-                            Image(systemName: "trash")
+                            Image(systemName: isHoveringTrashDuringDrag ? "trash.fill" : "trash")
+                                .foregroundStyle(isHoveringTrashDuringDrag ? Color.red : Color.primary)
                         }
-                        .disabled(!canDeleteSelection)
-                        .help("Delete Selected Layer(s) (⌦)")
+                        .background(
+                            GeometryReader { trashGeo in
+                                Color.clear
+                                    .onAppear {
+                                        trashButtonFrame = trashGeo.frame(in: .named("compositingWindow"))
+                                    }
+                                    .onChange(of: trashGeo.frame(in: .named("compositingWindow"))) { _, newFrame in
+                                        trashButtonFrame = newFrame
+                                    }
+                            }
+                        )
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(isHoveringTrashDuringDrag ? Color.red.opacity(0.22) : Color.clear)
+                        )
+                        .disabled(!canDeleteSelection && dragSession == nil)
+                        .help("Delete Selected Layer(s) (⌦) or Drag a Layer Here")
                     }
                     .padding(8)
                 }
@@ -2148,6 +2179,9 @@ public struct OverlaysWindowView: View {
                     }
             )
 
+            // 4b. Inline Play / Pause / Stop for Movie & Animated GIF layers
+            mediaPlaybackControls(for: layer)
+
             // 5. Lock / Unlock icon (strictly B&W monochrome, fixed width 20)
             Button {
                 appState.toggleLayerLock(id: layer.id, scope: scope)
@@ -2356,6 +2390,7 @@ public struct OverlaysWindowView: View {
             isDragCancelled = false
             isPointerOutsideWindow = false
             isOptionCopyActive = false
+            isHoveringTrashDuringDrag = false
         }
 
         guard let session = dragSession else { return }
@@ -2373,6 +2408,11 @@ public struct OverlaysWindowView: View {
             break
 
         case .reordering(let draggedIDs, let sourceScope, _):
+            let droppedOnTrash = !trashButtonFrame.isEmpty && trashButtonFrame.insetBy(dx: -8, dy: -8).contains(value.location)
+            if droppedOnTrash && !isDragCancelled {
+                appState.deleteLayers(ids: draggedIDs, scope: sourceScope)
+                return
+            }
             let inside = windowBounds.contains(value.location)
             guard !isDragCancelled, inside, let indicator = dropIndicator else {
                 return
@@ -2388,6 +2428,13 @@ public struct OverlaysWindowView: View {
     }
 
     private func updateDropIndicator(at location: CGPoint, sourceScope: OverlayScope, windowBounds: CGRect) {
+        let overTrash = !trashButtonFrame.isEmpty && trashButtonFrame.insetBy(dx: -8, dy: -8).contains(location)
+        isHoveringTrashDuringDrag = overTrash
+        if overTrash {
+            dropIndicator = nil
+            isPointerOutsideWindow = false
+            return
+        }
         let inside = windowBounds.contains(location)
         isPointerOutsideWindow = !inside
         guard inside else {
@@ -2513,16 +2560,155 @@ public struct OverlaysWindowView: View {
     }
 
     @ViewBuilder
+    private func mediaPlaybackControls(for layer: VideoLayer) -> some View {
+        switch layer.sourceType {
+        case .video:
+            let status = appState.videoLoader.playbackStatus(for: layer.id)
+            HStack(spacing: 3) {
+                switch status {
+                case .stopped:
+                    Button {
+                        appState.videoLoader.play(layerID: layer.id)
+                    } label: {
+                        Image(systemName: "play.fill")
+                            .symbolRenderingMode(.monochrome)
+                            .font(.caption2)
+                            .frame(width: 16, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Play Movie")
+                case .playing:
+                    Button {
+                        appState.videoLoader.pause(layerID: layer.id)
+                    } label: {
+                        Image(systemName: "pause.fill")
+                            .symbolRenderingMode(.monochrome)
+                            .font(.caption2)
+                            .frame(width: 16, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Pause Movie")
+                    Button {
+                        appState.videoLoader.stop(layerID: layer.id)
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .symbolRenderingMode(.monochrome)
+                            .font(.caption2)
+                            .frame(width: 16, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Stop Movie")
+                case .paused:
+                    Button {
+                        appState.videoLoader.play(layerID: layer.id)
+                    } label: {
+                        Image(systemName: "play.fill")
+                            .symbolRenderingMode(.monochrome)
+                            .font(.caption2)
+                            .frame(width: 16, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Resume Movie")
+                    Button {
+                        appState.videoLoader.stop(layerID: layer.id)
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .symbolRenderingMode(.monochrome)
+                            .font(.caption2)
+                            .frame(width: 16, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Stop Movie")
+                }
+            }
+
+        case .image:
+            if appState.imageLoader.cachedAsset(for: layer.id)?.isAnimatedGIF == true {
+                let status = appState.imageLoader.gifPlaybackStatus(for: layer.id)
+                HStack(spacing: 3) {
+                    switch status {
+                    case .stopped:
+                        Button {
+                            appState.imageLoader.playOrResumeGIF(layerID: layer.id)
+                        } label: {
+                            Image(systemName: "play.fill")
+                                .symbolRenderingMode(.monochrome)
+                                .font(.caption2)
+                                .frame(width: 16, height: 18)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Play GIF")
+                    case .playing:
+                        Button {
+                            appState.imageLoader.pauseGIF(layerID: layer.id)
+                        } label: {
+                            Image(systemName: "pause.fill")
+                                .symbolRenderingMode(.monochrome)
+                                .font(.caption2)
+                                .frame(width: 16, height: 18)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Pause GIF")
+                        Button {
+                            appState.imageLoader.stopGIF(layerID: layer.id)
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .symbolRenderingMode(.monochrome)
+                                .font(.caption2)
+                                .frame(width: 16, height: 18)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Stop / Restart GIF")
+                    case .paused:
+                        Button {
+                            appState.imageLoader.playOrResumeGIF(layerID: layer.id)
+                        } label: {
+                            Image(systemName: "play.fill")
+                                .symbolRenderingMode(.monochrome)
+                                .font(.caption2)
+                                .frame(width: 16, height: 18)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Resume GIF")
+                        Button {
+                            appState.imageLoader.stopGIF(layerID: layer.id)
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .symbolRenderingMode(.monochrome)
+                                .font(.caption2)
+                                .frame(width: 16, height: 18)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Restart GIF")
+                    }
+                }
+            }
+
+        default:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
     private func miniPreviewView(for layer: VideoLayer) -> some View {
         switch layer.sourceType {
         case .shape(let fillColorHex):
             let fillNSColor = TextLayerRenderer.parseHexColor(fillColorHex) ?? .systemBlue
-            RoundedRectangle(cornerRadius: 3)
-                .fill(Color(nsColor: fillNSColor))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 3)
-                        .strokeBorder(Color.primary.opacity(0.35), lineWidth: 0.75)
-                )
+            if layer.shapeKind == .circle {
+                Ellipse()
+                    .fill(Color(nsColor: fillNSColor))
+                    .overlay(
+                        Ellipse()
+                            .strokeBorder(Color.primary.opacity(0.35), lineWidth: 0.75)
+                    )
+            } else {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color(nsColor: fillNSColor))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 3)
+                            .strokeBorder(Color.primary.opacity(0.35), lineWidth: 0.75)
+                    )
+            }
 
         case .screenShare(let displayHint):
             let isWindow = displayHint?.hasPrefix(ScreenCaptureManager.windowKeyPrefix) ?? false
@@ -2811,6 +2997,87 @@ private struct LayerHotkeySheet: View {
 
 // MARK: - Layer Object Settings Sheet (Video Playback & Text Style)
 
+private struct MovieTransportControlsView: View {
+    let videoLoader: VideoLayerLoader
+    let layerID: UUID
+
+    @State private var currentSeconds: TimeInterval = 0
+    @State private var durationSeconds: TimeInterval = 0
+    @State private var isPlaying: Bool = false
+
+    private func formatTime(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite && seconds >= 0 else { return "0:00" }
+        let total = Int(seconds.rounded(.down))
+        let mins = total / 60
+        let secs = total % 60
+        return String(format: "%d:%02d", mins, secs)
+    }
+
+    private func syncFromLoader() {
+        durationSeconds = videoLoader.durationSeconds(for: layerID)
+        currentSeconds = videoLoader.currentPositionSeconds(for: layerID)
+        isPlaying = videoLoader.playbackStatus(for: layerID) == .playing
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Playback")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("\(formatTime(currentSeconds)) / \(formatTime(durationSeconds))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Slider(
+                value: Binding(
+                    get: { min(max(0, currentSeconds), max(1, durationSeconds)) },
+                    set: { newPos in
+                        currentSeconds = newPos
+                        videoLoader.seek(layerID: layerID, to: newPos)
+                    }
+                ),
+                in: 0...max(1, durationSeconds)
+            )
+            .disabled(durationSeconds <= 0.05)
+
+            HStack(spacing: 8) {
+                Button {
+                    videoLoader.rewind(layerID: layerID)
+                    syncFromLoader()
+                } label: {
+                    Label("Rewind", systemImage: "backward.end.fill")
+                }
+                .controlSize(.small)
+
+                Button {
+                    videoLoader.togglePlayPause(layerID: layerID)
+                    syncFromLoader()
+                } label: {
+                    Label(isPlaying ? "Pause" : "Play", systemImage: isPlaying ? "pause.fill" : "play.fill")
+                }
+                .controlSize(.small)
+
+                Button {
+                    videoLoader.stop(layerID: layerID)
+                    syncFromLoader()
+                } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                }
+                .controlSize(.small)
+            }
+        }
+        .onAppear { syncFromLoader() }
+        .task(id: layerID) {
+            while !Task.isCancelled {
+                syncFromLoader()
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+}
+
 private struct LayerObjectSettingsSheet: View {
     @Bindable var appState: AppState
     let layerID: UUID
@@ -2845,6 +3112,8 @@ private struct LayerObjectSettingsSheet: View {
                 switch layer.sourceType {
                 case .video(let bookmark, let options):
                     VStack(alignment: .leading, spacing: 10) {
+                        MovieTransportControlsView(videoLoader: appState.videoLoader, layerID: layer.id)
+                        Divider()
                         Toggle("Auto-Play When Visible", isOn: videoOptionBinding(layer: layer, bookmark: bookmark, options: options, keyPath: \.autoPlay))
                         Toggle("Loop Playback", isOn: videoOptionBinding(layer: layer, bookmark: bookmark, options: options, keyPath: \.loop))
                         Toggle("Hide When Finished", isOn: videoOptionBinding(layer: layer, bookmark: bookmark, options: options, keyPath: \.hideOnFinish))
@@ -3076,6 +3345,7 @@ private struct OverlayInspectorSection: View {
     let scope: OverlayScope
     let onUpdate: (VideoLayer) -> Void
     let onChangeDesktopSource: () -> Void
+    var onOpenTextSettings: (() -> Void)? = nil
 
     @Environment(\.self) private var environment
 
@@ -3292,15 +3562,29 @@ private struct OverlayInspectorSection: View {
                 )
 
                 if case .text(let content, let style) = layer.sourceType {
-                    TextField("Overlay Text", text: Binding(
-                        get: { content },
-                        set: { newText in
-                            var copy = layer
-                            copy.sourceType = .text(content: newText, style: style)
-                            onUpdate(copy)
+                    HStack(spacing: 6) {
+                        TextField("Overlay Text", text: Binding(
+                            get: { content },
+                            set: { newText in
+                                var copy = layer
+                                copy.sourceType = .text(content: newText, style: style)
+                                onUpdate(copy)
+                            }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+
+                        Button {
+                            onOpenTextSettings?()
+                        } label: {
+                            Image(systemName: "gearshape")
+                                .symbolRenderingMode(.monochrome)
+                                .font(.body)
+                                .foregroundStyle(Color.primary.opacity(0.85))
+                                .frame(width: 24, height: 22)
                         }
-                    ))
-                    .textFieldStyle(.roundedBorder)
+                        .buttonStyle(.borderless)
+                        .help("Text Style Settings…")
+                    }
                 }
 
                 if case .screenShare(let displayHint) = layer.sourceType {

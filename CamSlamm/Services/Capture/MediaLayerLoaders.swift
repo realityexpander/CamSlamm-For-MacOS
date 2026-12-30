@@ -162,6 +162,12 @@ public enum AnimatedGIFLoader {
     }
 }
 
+public enum MediaPlaybackStatus: String, Sendable, Equatable {
+    case stopped
+    case playing
+    case paused
+}
+
 /// Loads and caches static images (PNG/JPEG/WebP with alpha) and animated GIFs in memory,
 /// keyed by layer ID + bookmark data so edits automatically refresh.
 public final class ImageLayerLoader: Sendable {
@@ -170,9 +176,75 @@ public final class ImageLayerLoader: Sendable {
         let asset: MediaImageAsset
     }
 
+    private struct GIFPlaybackEntry: Sendable {
+        var status: MediaPlaybackStatus = .playing
+        var startTime: TimeInterval = Date().timeIntervalSinceReferenceDate
+        var pausedElapsed: TimeInterval = 0
+    }
+
     private let cache = OSAllocatedUnfairLock<[UUID: CacheEntry]>(initialState: [:])
+    private let gifStates = OSAllocatedUnfairLock<[UUID: GIFPlaybackEntry]>(initialState: [:])
 
     public init() {}
+
+    public func gifPlaybackStatus(for layerID: UUID) -> MediaPlaybackStatus {
+        gifStates.withLock { $0[layerID]?.status ?? .playing }
+    }
+
+    public func playOrResumeGIF(layerID: UUID, now: TimeInterval = Date().timeIntervalSinceReferenceDate) {
+        gifStates.withLock { map in
+            var entry = map[layerID] ?? GIFPlaybackEntry(status: .stopped, startTime: now, pausedElapsed: 0)
+            switch entry.status {
+            case .paused:
+                entry.startTime = now - entry.pausedElapsed
+            case .stopped:
+                entry.startTime = now
+                entry.pausedElapsed = 0
+            case .playing:
+                return
+            }
+            entry.status = .playing
+            map[layerID] = entry
+        }
+    }
+
+    public func pauseGIF(layerID: UUID, now: TimeInterval = Date().timeIntervalSinceReferenceDate) {
+        gifStates.withLock { map in
+            var entry = map[layerID] ?? GIFPlaybackEntry(status: .playing, startTime: now, pausedElapsed: 0)
+            if entry.status == .playing {
+                entry.pausedElapsed = max(0, now - entry.startTime)
+                entry.status = .paused
+                map[layerID] = entry
+            }
+        }
+    }
+
+    public func stopGIF(layerID: UUID, now: TimeInterval = Date().timeIntervalSinceReferenceDate) {
+        gifStates.withLock { map in
+            map[layerID] = GIFPlaybackEntry(status: .stopped, startTime: now, pausedElapsed: 0)
+        }
+    }
+
+    /// Starts or restarts a GIF animation from frame 0 (used by GIF layer hotkeys).
+    public func startOrRestartGIF(layerID: UUID, now: TimeInterval = Date().timeIntervalSinceReferenceDate) {
+        gifStates.withLock { map in
+            map[layerID] = GIFPlaybackEntry(status: .playing, startTime: now, pausedElapsed: 0)
+        }
+    }
+
+    public func effectiveGIFElapsedTime(for layerID: UUID, now: TimeInterval = Date().timeIntervalSinceReferenceDate) -> TimeInterval {
+        gifStates.withLock { map in
+            guard let entry = map[layerID] else { return now }
+            switch entry.status {
+            case .playing:
+                return max(0, now - entry.startTime)
+            case .paused:
+                return entry.pausedElapsed
+            case .stopped:
+                return 0
+            }
+        }
+    }
 
     /// Loads or returns cached `MediaImageAsset` for a security-scoped image bookmark.
     /// Returns optional refreshed bookmark data if macOS flagged the bookmark as stale.
@@ -210,10 +282,12 @@ public final class ImageLayerLoader: Sendable {
 
     public func evict(layerID: UUID) {
         cache.withLock { _ = $0.removeValue(forKey: layerID) }
+        gifStates.withLock { _ = $0.removeValue(forKey: layerID) }
     }
 
     public func evictAll() {
         cache.withLock { $0.removeAll() }
+        gifStates.withLock { $0.removeAll() }
     }
 
     private static func decodeImageFile(at url: URL) throws -> MediaImageAsset {
@@ -516,6 +590,52 @@ public final class VideoLayerLoader: Sendable {
         } else {
             play(layerID: layerID)
         }
+    }
+
+    public func playbackStatus(for layerID: UUID) -> MediaPlaybackStatus {
+        guard let entry = entries.withLock({ $0[layerID] }) else { return .stopped }
+        if entry.player.rate > 0 {
+            return .playing
+        }
+        let secs = entry.player.currentTime().seconds
+        if entry.isFinished || !secs.isFinite || secs <= 0.05 {
+            return .stopped
+        }
+        return .paused
+    }
+
+    public func stop(layerID: UUID) {
+        guard let entry = entries.withLock({ $0[layerID] }) else { return }
+        entry.player.pause()
+        entry.isFinished = false
+        entry.player.seek(to: .zero)
+    }
+
+    public func rewind(layerID: UUID) {
+        guard let entry = entries.withLock({ $0[layerID] }) else { return }
+        entry.isFinished = false
+        entry.player.seek(to: .zero)
+    }
+
+    public func seek(layerID: UUID, to seconds: TimeInterval) {
+        guard let entry = entries.withLock({ $0[layerID] }) else { return }
+        let clamped = max(0, seconds)
+        entry.isFinished = false
+        let target = CMTime(seconds: clamped, preferredTimescale: 600)
+        entry.player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    public func currentPositionSeconds(for layerID: UUID) -> TimeInterval {
+        guard let entry = entries.withLock({ $0[layerID] }) else { return 0 }
+        let secs = entry.player.currentTime().seconds
+        return secs.isFinite && secs >= 0 ? secs : 0
+    }
+
+    public func durationSeconds(for layerID: UUID) -> TimeInterval {
+        guard let entry = entries.withLock({ $0[layerID] }),
+              let item = entry.player.currentItem else { return 0 }
+        let secs = item.duration.seconds
+        return secs.isFinite && secs > 0 ? secs : 0
     }
 
     public func shouldRender(layerID: UUID) -> Bool {

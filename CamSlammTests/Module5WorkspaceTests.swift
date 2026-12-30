@@ -1864,4 +1864,46 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertEqual(state.masterMixGain, 0.85, accuracy: 0.001)
         XCTAssertFalse(state.isMasterMixMuted)
     }
+
+    @MainActor
+    func testBuild39CircleShapeDragToTrashAndGIFPlayback() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild39Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+
+        // 1. Circle / Oval shape creation & backward-compatible Codable
+        state.addShapeOverlay(scope: .scene, fillColorHex: "#FF0000FF", shapeKind: .circle)
+        let circleLayer = try XCTUnwrap(state.editableScene.layers.first(where: { $0.shapeKind == .circle }))
+        XCTAssertEqual(circleLayer.name, "Circle")
+        let encoded = try JSONEncoder().encode(circleLayer)
+        let decoded = try JSONDecoder().decode(VideoLayer.self, from: encoded)
+        XCTAssertEqual(decoded.shapeKind, .circle)
+
+        // 2. deleteLayers(ids:scope:) removes layer without confirmation & supports Undo
+        state.deleteLayers(ids: [circleLayer.id], scope: .scene)
+        XCTAssertFalse(state.editableScene.layers.contains(where: { $0.id == circleLayer.id }))
+        state.undo()
+        XCTAssertTrue(state.editableScene.layers.contains(where: { $0.id == circleLayer.id }))
+
+        // 3. GIF playback controls: pause, resume, stop, and startOrRestartGIF
+        let gifID = UUID()
+        let loader = state.imageLoader
+        loader.playOrResumeGIF(layerID: gifID, now: 100.0)
+        XCTAssertEqual(loader.gifPlaybackStatus(for: gifID), .playing)
+        loader.pauseGIF(layerID: gifID, now: 102.5)
+        XCTAssertEqual(loader.gifPlaybackStatus(for: gifID), .paused)
+        XCTAssertEqual(loader.effectiveGIFElapsedTime(for: gifID, now: 110.0), 2.5, accuracy: 0.001)
+        loader.playOrResumeGIF(layerID: gifID, now: 110.0)
+        XCTAssertEqual(loader.gifPlaybackStatus(for: gifID), .playing)
+        XCTAssertEqual(loader.effectiveGIFElapsedTime(for: gifID, now: 111.0), 3.5, accuracy: 0.001)
+        loader.stopGIF(layerID: gifID, now: 120.0)
+        XCTAssertEqual(loader.gifPlaybackStatus(for: gifID), .stopped)
+        XCTAssertEqual(loader.effectiveGIFElapsedTime(for: gifID, now: 125.0), 0.0, accuracy: 0.001)
+        loader.startOrRestartGIF(layerID: gifID, now: 130.0)
+        XCTAssertEqual(loader.gifPlaybackStatus(for: gifID), .playing)
+        XCTAssertEqual(loader.effectiveGIFElapsedTime(for: gifID, now: 130.5), 0.5, accuracy: 0.001)
+    }
 }
