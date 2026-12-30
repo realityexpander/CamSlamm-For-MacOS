@@ -202,8 +202,8 @@ public final class AppState {
 
         let defaultScene = Scene(
             name: "Main Camera",
-            sourceMode: .camera,
-            hotkey: SoundEffectHotkey.defaultSceneNumberHotkeys.first
+            hotkey: SoundEffectHotkey.defaultSceneNumberHotkeys.first,
+            sourceMode: .camera
         )
         let defaultProfile = Profile(name: "Default Channel", scenes: [defaultScene])
         self.profiles = [defaultProfile]
@@ -444,8 +444,8 @@ public final class AppState {
         let finalName = trimmed.isEmpty ? "Channel \(profiles.count + 1)" : trimmed
         let scene = Scene(
             name: "Main Camera",
-            sourceMode: .camera,
-            hotkey: SoundEffectHotkey.defaultSceneNumberHotkeys.first
+            hotkey: SoundEffectHotkey.defaultSceneNumberHotkeys.first,
+            sourceMode: .camera
         )
         let profile = Profile(name: finalName, scenes: [scene])
         profiles.append(profile)
@@ -691,8 +691,8 @@ public final class AppState {
         var profile = activeProfile
         let scene = Scene(
             name: "Scene \(profile.scenes.count + 1)",
-            sourceMode: .blank,
-            hotkey: nextAvailableSceneDefaultHotkey(for: profile)
+            hotkey: nextAvailableSceneDefaultHotkey(for: profile),
+            sourceMode: .blank
         )
         profile.scenes.append(scene)
         activeProfile = profile
