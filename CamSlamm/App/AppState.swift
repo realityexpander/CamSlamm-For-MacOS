@@ -2135,6 +2135,36 @@ public final class AppState {
         activeProfile = profile
     }
 
+    public func isEchoCancellationEnabled(for deviceID: String) -> Bool {
+        activeProfile.isEchoCancellationEnabled(for: deviceID)
+    }
+
+    public func setMicrophoneEchoCancellation(deviceID: String, enabled: Bool) {
+        guard activeProfile.isEchoCancellationEnabled(for: deviceID) != enabled else { return }
+        recordUndoSnapshot()
+        var profile = activeProfile
+        if enabled {
+            profile.microphoneEchoCancellation[deviceID] = true
+        } else {
+            profile.microphoneEchoCancellation.removeValue(forKey: deviceID)
+        }
+        activeProfile = profile
+        Task { await syncHardwareForActiveScene() }
+    }
+
+    public func enableEchoCancellationForActiveMicrophones() {
+        let micIDs = editableScene.audioMix.map(\.id)
+        let missing = micIDs.filter { !activeProfile.isEchoCancellationEnabled(for: $0) }
+        guard !missing.isEmpty else { return }
+        recordUndoSnapshot()
+        var profile = activeProfile
+        for id in missing {
+            profile.microphoneEchoCancellation[id] = true
+        }
+        activeProfile = profile
+        Task { await syncHardwareForActiveScene() }
+    }
+
     // MARK: - Preferences Navigation & Subscription Gating
 
     public func openPreferences(tab: PreferencesTab? = nil) {
@@ -2695,7 +2725,10 @@ public final class AppState {
             requiredCams.formUnion(cameraManager.availableCameras.map(\.id))
         }
         await cameraManager.syncActiveCameras(requiredDeviceIDs: requiredCams)
-        await audioCaptureManager.syncMicrophones(configs: presentation.liveScene.audioMix)
+        await audioCaptureManager.syncMicrophones(
+            configs: presentation.liveScene.audioMix,
+            echoCancellationByDeviceID: activeProfile.microphoneEchoCancellation
+        )
         audioMixer.applySceneAudioConfig(
             micConfigs: presentation.liveScene.audioMix,
             includeSystemAudio: presentation.liveScene.includeSystemAudio,

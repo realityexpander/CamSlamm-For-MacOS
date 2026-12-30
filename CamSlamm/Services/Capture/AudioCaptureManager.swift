@@ -1,4 +1,6 @@
 import AVFoundation
+import AudioToolbox
+import CoreAudio
 import CoreMedia
 import Foundation
 import Observation
@@ -9,36 +11,55 @@ public enum AudioCaptureError: Error, Sendable {
     case permissionDenied
     case cannotAddInput(String)
     case cannotAddOutput(String)
+    case voiceProcessingUnavailable(String)
+}
+
+public protocol MicrophoneCaptureHandle: AnyObject, Sendable {
+    var echoCancellationEnabled: Bool { get }
+    func start()
+    func stop()
 }
 
 /// Captures audio simultaneously from multiple independent USB microphones/interfaces
-/// using one `AVCaptureSession` + `AVCaptureAudioDataOutput` per mic (no Aggregate Device needed)
-/// and forwards sample buffers into `AudioMixerEngine`.
+/// using either `AVCaptureSession` (default raw fidelity) or Apple `VoiceProcessingIO`
+/// (per-microphone hardware/OS Echo Cancellation) and forwards samples into `AudioMixerEngine`.
 @Observable
 @MainActor
 public final class AudioCaptureManager {
+    public typealias CaptureHandleFactory = @MainActor (
+        _ deviceID: String,
+        _ echoCancellationEnabled: Bool,
+        _ mixer: AudioMixerEngine
+    ) throws -> any MicrophoneCaptureHandle
+
     public private(set) var availableMicrophones: [AudioDeviceInfo] = []
     public private(set) var activeMicrophoneIDs: Set<String> = []
+    /// Device IDs currently running with active Apple `VoiceProcessingIO` Echo Cancellation.
+    public private(set) var activeEchoCancellationDeviceIDs: Set<String> = []
+    /// Device IDs where Echo Cancellation was requested but fell back to standard capture.
+    public private(set) var echoCancellationFallbackDeviceIDs: Set<String> = []
     public private(set) var authorizationStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .audio)
     public private(set) var lastErrorMessage: String?
 
     @ObservationIgnored public let mixer: AudioMixerEngine
+    @ObservationIgnored private let customHandleFactory: CaptureHandleFactory?
 
     private struct RuntimeResources: @unchecked Sendable {
-        var sessions: [String: MicrophoneSessionHandle] = [:]
+        var sessions: [String: any MicrophoneCaptureHandle] = [:]
         var observers: [NSObjectProtocol] = []
     }
 
     @ObservationIgnored private nonisolated let resources = OSAllocatedUnfairLock(initialState: RuntimeResources())
 
-    public init(mixer: AudioMixerEngine) {
+    public init(mixer: AudioMixerEngine, handleFactory: CaptureHandleFactory? = nil) {
         self.mixer = mixer
+        self.customHandleFactory = handleFactory
         refreshDevices()
         installDeviceObservers()
     }
 
     deinit {
-        let (observers, sessions) = resources.withLockUnchecked { res -> ([NSObjectProtocol], [MicrophoneSessionHandle]) in
+        let (observers, sessions) = resources.withLockUnchecked { res -> ([NSObjectProtocol], [any MicrophoneCaptureHandle]) in
             let obs = res.observers
             let sess = Array(res.sessions.values)
             res.observers.removeAll()
@@ -97,28 +118,67 @@ public final class AudioCaptureManager {
         }
     }
 
-    public func startMicrophone(deviceID: String, gain: Float = 1.0, isMuted: Bool = false) async throws {
-        let alreadyRunning = resources.withLock { $0.sessions[deviceID] != nil }
-        guard !alreadyRunning else {
-            mixer.updateGain(gain, isMuted: isMuted, for: .microphone(deviceID: deviceID))
-            return
+    public func startMicrophone(
+        deviceID: String,
+        gain: Float = 1.0,
+        isMuted: Bool = false,
+        echoCancellationEnabled: Bool = false
+    ) async throws {
+        let existingHandle = resources.withLock { $0.sessions[deviceID] }
+        if let existingHandle {
+            let alreadySatisfiesMode = (existingHandle.echoCancellationEnabled == echoCancellationEnabled)
+                || (echoCancellationEnabled && echoCancellationFallbackDeviceIDs.contains(deviceID))
+            if alreadySatisfiesMode {
+                mixer.updateGain(gain, isMuted: isMuted, for: .microphone(deviceID: deviceID))
+                return
+            }
+            // Hot-swap capture backend when Echo Cancellation is toggled on an active mic.
+            if let removed = resources.withLock({ $0.sessions.removeValue(forKey: deviceID) }) {
+                removed.stop()
+            }
+            activeEchoCancellationDeviceIDs.remove(deviceID)
+            echoCancellationFallbackDeviceIDs.remove(deviceID)
         }
 
-        guard await Self.requestPermissionIfNeeded() else {
-            lastErrorMessage = "Microphone permission is denied."
-            throw AudioCaptureError.permissionDenied
-        }
-
-        guard let device = findAudioDevice(uniqueID: deviceID) else {
-            lastErrorMessage = "Microphone \(deviceID) was not found."
-            throw AudioCaptureError.deviceNotFound(deviceID)
+        if customHandleFactory == nil {
+            guard await Self.requestPermissionIfNeeded() else {
+                lastErrorMessage = "Microphone permission is denied."
+                throw AudioCaptureError.permissionDenied
+            }
         }
 
         mixer.registerSource(.microphone(deviceID: deviceID), gain: gain, isMuted: isMuted)
-        let handle = try MicrophoneSessionHandle(device: device, mixer: mixer)
+
+        var handle: any MicrophoneCaptureHandle
+        var didFallback = false
+        if echoCancellationEnabled {
+            do {
+                handle = try makeCaptureHandle(deviceID: deviceID, echoCancellationEnabled: true)
+            } catch {
+                // Safe fallback to raw AVCaptureSession so audio is never silently dropped.
+                didFallback = true
+                handle = try makeCaptureHandle(deviceID: deviceID, echoCancellationEnabled: false)
+                lastErrorMessage = "Echo Cancellation unavailable on this microphone; using standard capture."
+            }
+        } else {
+            handle = try makeCaptureHandle(deviceID: deviceID, echoCancellationEnabled: false)
+            lastErrorMessage = nil
+        }
+
         resources.withLock { $0.sessions[deviceID] = handle }
         activeMicrophoneIDs.insert(deviceID)
-        lastErrorMessage = nil
+        if handle.echoCancellationEnabled {
+            activeEchoCancellationDeviceIDs.insert(deviceID)
+            echoCancellationFallbackDeviceIDs.remove(deviceID)
+            lastErrorMessage = nil
+        } else {
+            activeEchoCancellationDeviceIDs.remove(deviceID)
+            if didFallback {
+                echoCancellationFallbackDeviceIDs.insert(deviceID)
+            } else {
+                echoCancellationFallbackDeviceIDs.remove(deviceID)
+            }
+        }
         handle.start()
     }
 
@@ -126,6 +186,8 @@ public final class AudioCaptureManager {
         guard let handle = resources.withLock({ $0.sessions.removeValue(forKey: deviceID) }) else { return }
         handle.stop()
         activeMicrophoneIDs.remove(deviceID)
+        activeEchoCancellationDeviceIDs.remove(deviceID)
+        echoCancellationFallbackDeviceIDs.remove(deviceID)
         mixer.unregisterSource(.microphone(deviceID: deviceID))
     }
 
@@ -136,8 +198,11 @@ public final class AudioCaptureManager {
         }
     }
 
-    /// Synchronizes active USB microphones and mixer gain/mute settings with a scene's `audioMix`.
-    public func syncMicrophones(configs: [AudioSourceMixConfig]) async {
+    /// Synchronizes active USB microphones, mixer gain/mute, and per-mic Echo Cancellation settings.
+    public func syncMicrophones(
+        configs: [AudioSourceMixConfig],
+        echoCancellationByDeviceID: [String: Bool] = [:]
+    ) async {
         let desiredIDs = Set(configs.map(\.id))
         let toStop = activeMicrophoneIDs.subtracting(desiredIDs)
         for id in toStop {
@@ -145,15 +210,90 @@ public final class AudioCaptureManager {
         }
 
         for config in configs {
+            let aecEnabled = echoCancellationByDeviceID[config.id] ?? false
             do {
-                try await startMicrophone(deviceID: config.id, gain: config.gain, isMuted: config.isMuted)
+                try await startMicrophone(
+                    deviceID: config.id,
+                    gain: config.gain,
+                    isMuted: config.isMuted,
+                    echoCancellationEnabled: aecEnabled
+                )
             } catch {
                 lastErrorMessage = error.localizedDescription
             }
         }
     }
 
+    /// Converts an `AVAudioPCMBuffer` (mono or stereo, Float32, arbitrary sample rate)
+    /// into CamSlamm's canonical 48 kHz interleaved stereo Float32 samples.
+    public nonisolated static func extractCanonicalStereoFloat32(from buffer: AVAudioPCMBuffer) -> [Float]? {
+        let frameCount = Int(buffer.frameLength)
+        guard frameCount > 0 else { return nil }
+        let format = buffer.format
+        let channels = Int(format.channelCount)
+        guard channels > 0, format.commonFormat == .pcmFormatFloat32 else { return nil }
+
+        var stereo = [Float](repeating: 0, count: frameCount * 2)
+        if format.isInterleaved {
+            let abl = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+            guard let data = abl.first?.mData else { return nil }
+            let ptr = data.assumingMemoryBound(to: Float.self)
+            for i in 0..<frameCount {
+                let l = ptr[i * channels]
+                let r = channels > 1 ? ptr[i * channels + 1] : l
+                stereo[i * 2] = l
+                stereo[i * 2 + 1] = r
+            }
+        } else if let channelData = buffer.floatChannelData {
+            let left = channelData[0]
+            let right = channels > 1 ? channelData[1] : channelData[0]
+            for i in 0..<frameCount {
+                stereo[i * 2] = left[i]
+                stereo[i * 2 + 1] = right[i]
+            }
+        } else {
+            return nil
+        }
+
+        let sourceRate = format.sampleRate
+        if abs(sourceRate - AudioCanonicalFormat.sampleRate) < 1.0 || sourceRate <= 0 {
+            return stereo
+        }
+
+        let ratio = sourceRate / AudioCanonicalFormat.sampleRate
+        let outFrames = max(1, Int(round(Double(frameCount) / ratio)))
+        var resampled = [Float](repeating: 0, count: outFrames * 2)
+        for i in 0..<outFrames {
+            let pos = Double(i) * ratio
+            let idx0 = min(Int(pos), frameCount - 1)
+            let idx1 = min(idx0 + 1, frameCount - 1)
+            let frac = Float(pos - Double(idx0))
+            let l0 = stereo[idx0 * 2]
+            let r0 = stereo[idx0 * 2 + 1]
+            let l1 = stereo[idx1 * 2]
+            let r1 = stereo[idx1 * 2 + 1]
+            resampled[i * 2] = l0 + (l1 - l0) * frac
+            resampled[i * 2 + 1] = r0 + (r1 - r0) * frac
+        }
+        return resampled
+    }
+
     // MARK: - Private
+
+    private func makeCaptureHandle(deviceID: String, echoCancellationEnabled: Bool) throws -> any MicrophoneCaptureHandle {
+        if let factory = customHandleFactory {
+            return try factory(deviceID, echoCancellationEnabled, mixer)
+        }
+        guard let device = findAudioDevice(uniqueID: deviceID) else {
+            lastErrorMessage = "Microphone \(deviceID) was not found."
+            throw AudioCaptureError.deviceNotFound(deviceID)
+        }
+        if echoCancellationEnabled {
+            return try VoiceProcessingMicrophoneHandle(device: device, mixer: mixer)
+        } else {
+            return try MicrophoneSessionHandle(device: device, mixer: mixer)
+        }
+    }
 
     private func findAudioDevice(uniqueID: String) -> AVCaptureDevice? {
         let discovery = AVCaptureDevice.DiscoverySession(
@@ -188,7 +328,9 @@ public final class AudioCaptureManager {
 }
 
 /// Encapsulates a single microphone's `AVCaptureSession` and `AVCaptureAudioDataOutput` delegate.
-private final class MicrophoneSessionHandle: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
+private final class MicrophoneSessionHandle: NSObject, MicrophoneCaptureHandle, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
+    let echoCancellationEnabled: Bool = false
+
     private let source: AudioSourceKind
     private let session: AVCaptureSession
     private let sessionQueue: DispatchQueue
@@ -251,5 +393,127 @@ private final class MicrophoneSessionHandle: NSObject, AVCaptureAudioDataOutputS
         from connection: AVCaptureConnection
     ) {
         mixer.ingestSampleBuffer(sampleBuffer, source: source)
+    }
+}
+
+/// Captures a specific microphone through Apple's native `VoiceProcessingIO` (`AVAudioEngine`)
+/// for system-wide acoustic echo cancellation, with AGC off and minimal ducking of other audio.
+private final class VoiceProcessingMicrophoneHandle: MicrophoneCaptureHandle, @unchecked Sendable {
+    let echoCancellationEnabled: Bool = true
+
+    private let source: AudioSourceKind
+    private let engine: AVAudioEngine
+    private let mixer: AudioMixerEngine
+    private let lifecycleLock = OSAllocatedUnfairLock(initialState: false)
+
+    init(device: AVCaptureDevice, mixer: AudioMixerEngine) throws {
+        self.source = .microphone(deviceID: device.uniqueID)
+        self.engine = AVAudioEngine()
+        self.mixer = mixer
+
+        let inputNode = engine.inputNode
+        do {
+            try inputNode.setVoiceProcessingEnabled(true)
+        } catch {
+            throw AudioCaptureError.voiceProcessingUnavailable(device.uniqueID)
+        }
+
+        // Keep Sound Levels gain slider predictable and avoid ducking System Audio / Sound Effects.
+        inputNode.isVoiceProcessingAGCEnabled = false
+        inputNode.voiceProcessingOtherAudioDuckingConfiguration = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
+            enableAdvancedDucking: false,
+            duckingLevel: .min
+        )
+
+        // Bind the exact Core Audio input device matching AVCaptureDevice.uniqueID.
+        if let audioUnit = inputNode.audioUnit,
+           var audioDeviceID = Self.resolveAudioDeviceID(forUID: device.uniqueID) {
+            let setStatus = AudioUnitSetProperty(
+                audioUnit,
+                kAudioOutputUnitProperty_CurrentDevice,
+                kAudioUnitScope_Global,
+                0,
+                &audioDeviceID,
+                UInt32(MemoryLayout<AudioDeviceID>.size)
+            )
+            if setStatus != noErr {
+                throw AudioCaptureError.voiceProcessingUnavailable(device.uniqueID)
+            }
+        }
+
+        // Keep main mixer silent so VPIO never loops mic audio back to speakers.
+        engine.mainMixerNode.outputVolume = 0.0
+
+        let tapFormat = inputNode.outputFormat(forBus: 0)
+        guard tapFormat.sampleRate > 0, tapFormat.channelCount > 0 else {
+            throw AudioCaptureError.voiceProcessingUnavailable(device.uniqueID)
+        }
+
+        let capturedSource = self.source
+        let capturedMixer = self.mixer
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+            guard let stereo = AudioCaptureManager.extractCanonicalStereoFloat32(from: buffer) else {
+                return
+            }
+            let hostTime = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+            capturedMixer.ingestInterleavedStereo(stereo, source: capturedSource, hostTimeSeconds: hostTime)
+        }
+
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            throw AudioCaptureError.voiceProcessingUnavailable(device.uniqueID)
+        }
+        lifecycleLock.withLock { $0 = true }
+    }
+
+    func start() {
+        let shouldStart = lifecycleLock.withLock { running -> Bool in
+            if running { return false }
+            running = true
+            return true
+        }
+        guard shouldStart else { return }
+        try? engine.start()
+    }
+
+    func stop() {
+        let shouldStop = lifecycleLock.withLock { running -> Bool in
+            if !running { return false }
+            running = false
+            return true
+        }
+        guard shouldStop else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+    }
+
+    deinit {
+        stop()
+    }
+
+    private static func resolveAudioDeviceID(forUID uid: String) -> AudioDeviceID? {
+        var cfUID: CFString = uid as CFString
+        var deviceID: AudioDeviceID = kAudioObjectUnknown
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let status = withUnsafePointer(to: &cfUID) { uidPtr in
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                UInt32(MemoryLayout<CFString>.size),
+                uidPtr,
+                &size,
+                &deviceID
+            )
+        }
+        guard status == noErr, deviceID != kAudioObjectUnknown else { return nil }
+        return deviceID
     }
 }

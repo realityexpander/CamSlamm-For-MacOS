@@ -3523,10 +3523,22 @@ public struct SoundLevelsWindowView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if appState.audioSnapshot.feedbackStatus.isFeedbackDetected {
-                HStack(spacing: 8) {
-                    Text("⚠️")
-                    Text("Feedback / echo detected between system audio and mic. Use headphones or mute mic.")
-                        .font(.caption)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text("⚠️")
+                        Text("Feedback / echo detected between system audio and mic. Use headphones, enable Echo Cancellation, or mute mic.")
+                            .font(.caption)
+                    }
+                    let hasMicWithoutAEC = appState.editableScene.audioMix.contains {
+                        !appState.isEchoCancellationEnabled(for: $0.id)
+                    }
+                    if hasMicWithoutAEC {
+                        Button("Enable Echo Cancellation") {
+                            appState.enableEchoCancellationForActiveMicrophones()
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent)
+                    }
                 }
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -3563,6 +3575,8 @@ public struct SoundLevelsWindowView: View {
                         ?? AudioSourceMixConfig(id: mic.id)
                     let meter = appState.audioSnapshot.sourceLevels[AudioSourceKind.microphone(deviceID: mic.id).key]
                         ?? .silence
+                    let aecEnabled = appState.isEchoCancellationEnabled(for: mic.id)
+                    let aecFellBack = appState.audioCaptureManager.echoCancellationFallbackDeviceIDs.contains(mic.id)
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -3590,6 +3604,22 @@ public struct SoundLevelsWindowView: View {
                                 get: { Double(mixCfg.gain) },
                                 set: { updateMic(mic.id, gain: Float($0), isMuted: mixCfg.isMuted) }
                             ), in: 0...2.0)
+
+                            Toggle("Echo Cancellation", isOn: Binding(
+                                get: { aecEnabled },
+                                set: { enabled in
+                                    appState.setMicrophoneEchoCancellation(deviceID: mic.id, enabled: enabled)
+                                }
+                            ))
+                            .controlSize(.small)
+                            .font(.caption)
+                            .help("Use macOS Voice Processing to cancel speaker echo on this microphone (saved per microphone in this profile).")
+
+                            if aecEnabled && aecFellBack {
+                                Text("Voice Processing unavailable on this mic — using standard capture.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                            }
                         }
                     }
                 }

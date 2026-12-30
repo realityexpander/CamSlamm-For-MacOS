@@ -12,6 +12,7 @@ public struct Profile: Identifiable, Codable, Sendable {
     public var scenes: [Scene]
     public var globalLayers: [VideoLayer] // "Show in All Scenes" overlays
     public var cameraEffects: [String: CameraEffectConfig] // Keyed by AVCaptureDevice.uniqueID
+    public var microphoneEchoCancellation: [String: Bool] // Keyed by AVCaptureDevice.uniqueID
     public var outputFolderBookmark: Data?
     public var youtubeChannel: YouTubeChannelConfig?
     public var autoTranscribeAfterRecording: Bool
@@ -27,6 +28,10 @@ public struct Profile: Identifiable, Codable, Sendable {
     public var sceneFolders: [SceneFolder]
     public var soundEffectFolders: [SoundEffectFolder]
     public var soundEffects: [SoundEffectItem]
+
+    public func isEchoCancellationEnabled(for deviceID: String) -> Bool {
+        microphoneEchoCancellation[deviceID] ?? false
+    }
 
     public var effectiveDefaultCategoryID: String {
         if let explicit = defaultCategoryID, !explicit.isEmpty {
@@ -70,6 +75,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         scenes: [Scene] = [],
         globalLayers: [VideoLayer] = [],
         cameraEffects: [String: CameraEffectConfig] = [:],
+        microphoneEchoCancellation: [String: Bool] = [:],
         outputFolderBookmark: Data? = nil,
         youtubeChannel: YouTubeChannelConfig? = nil,
         autoTranscribeAfterRecording: Bool = false,
@@ -94,6 +100,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         self.scenes = scenes
         self.globalLayers = globalLayers
         self.cameraEffects = cameraEffects
+        self.microphoneEchoCancellation = microphoneEchoCancellation
         self.outputFolderBookmark = outputFolderBookmark
         self.youtubeChannel = youtubeChannel
         self.autoTranscribeAfterRecording = autoTranscribeAfterRecording
@@ -120,6 +127,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         case scenes
         case globalLayers
         case cameraEffects
+        case microphoneEchoCancellation
         case outputFolderBookmark
         case youtubeChannel
         case autoTranscribeAfterRecording
@@ -147,6 +155,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         scenes = try c.decode([Scene].self, forKey: .scenes)
         globalLayers = try c.decodeIfPresent([VideoLayer].self, forKey: .globalLayers) ?? []
         cameraEffects = try c.decodeIfPresent([String: CameraEffectConfig].self, forKey: .cameraEffects) ?? [:]
+        microphoneEchoCancellation = try c.decodeIfPresent([String: Bool].self, forKey: .microphoneEchoCancellation) ?? [:]
         outputFolderBookmark = try c.decodeIfPresent(Data.self, forKey: .outputFolderBookmark)
         youtubeChannel = try c.decodeIfPresent(YouTubeChannelConfig.self, forKey: .youtubeChannel)
         autoTranscribeAfterRecording = try c.decodeIfPresent(Bool.self, forKey: .autoTranscribeAfterRecording) ?? false

@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import os
 import XCTest
 @testable import CamSlamm
@@ -1332,5 +1333,128 @@ final class Module5WorkspaceTests: XCTestCase {
             state.activeProfile.scenes.first(where: { $0.id == sceneB.id })?.inTransition,
             SceneTransitionConfig.none
         )
+    }
+
+    // MARK: - Build 34: Per-Mic Per-Profile Echo Cancellation (VPIO), Live Hot-Swap & Fallback
+
+    @MainActor
+    func testBuild34PerMicEchoCancellationHotSwapFallbackAndPersistence() async throws {
+        final class FakeMicHandle: MicrophoneCaptureHandle, @unchecked Sendable {
+            let echoCancellationEnabled: Bool
+            private let lock = OSAllocatedUnfairLock(initialState: (started: 0, stopped: 0))
+
+            init(echoCancellationEnabled: Bool) {
+                self.echoCancellationEnabled = echoCancellationEnabled
+            }
+
+            var startCount: Int { lock.withLock { $0.started } }
+            var stopCount: Int { lock.withLock { $0.stopped } }
+
+            func start() { lock.withLock { $0.started += 1 } }
+            func stop() { lock.withLock { $0.stopped += 1 } }
+        }
+
+        // 1. AudioCaptureManager live hot-swap & automatic fallback when VPIO fails
+        let mixer = AudioMixerEngine()
+        var createdHandles: [(id: String, aec: Bool, handle: FakeMicHandle)] = []
+        let failingVPIODeviceID = "mic-virtual-no-vpio"
+
+        let captureManager = AudioCaptureManager(mixer: mixer) { deviceID, aec, _ in
+            if deviceID == failingVPIODeviceID && aec {
+                throw AudioCaptureError.voiceProcessingUnavailable(deviceID)
+            }
+            let handle = FakeMicHandle(echoCancellationEnabled: aec)
+            createdHandles.append((deviceID, aec, handle))
+            return handle
+        }
+
+        // Start mic1 with AEC off
+        try await captureManager.startMicrophone(deviceID: "mic-usb-1", gain: 1.0, isMuted: false, echoCancellationEnabled: false)
+        XCTAssertTrue(captureManager.activeMicrophoneIDs.contains("mic-usb-1"))
+        XCTAssertFalse(captureManager.activeEchoCancellationDeviceIDs.contains("mic-usb-1"))
+        XCTAssertEqual(createdHandles.count, 1)
+        XCTAssertEqual(createdHandles[0].handle.startCount, 1)
+
+        // Hot-swap mic1 to AEC on -> stops raw handle, starts VPIO handle
+        try await captureManager.startMicrophone(deviceID: "mic-usb-1", gain: 1.0, isMuted: false, echoCancellationEnabled: true)
+        XCTAssertEqual(createdHandles[0].handle.stopCount, 1)
+        XCTAssertEqual(createdHandles.count, 2)
+        XCTAssertTrue(createdHandles[1].aec)
+        XCTAssertEqual(createdHandles[1].handle.startCount, 1)
+        XCTAssertTrue(captureManager.activeEchoCancellationDeviceIDs.contains("mic-usb-1"))
+        XCTAssertFalse(captureManager.echoCancellationFallbackDeviceIDs.contains("mic-usb-1"))
+
+        // Start failing VPIO mic -> falls back cleanly to standard capture without throwing
+        try await captureManager.startMicrophone(deviceID: failingVPIODeviceID, gain: 1.0, isMuted: false, echoCancellationEnabled: true)
+        XCTAssertTrue(captureManager.activeMicrophoneIDs.contains(failingVPIODeviceID))
+        XCTAssertFalse(captureManager.activeEchoCancellationDeviceIDs.contains(failingVPIODeviceID))
+        XCTAssertTrue(captureManager.echoCancellationFallbackDeviceIDs.contains(failingVPIODeviceID))
+
+        // Calling syncMicrophones with same AEC map does not redundantly recreate fallback mic
+        let countBeforeSync = createdHandles.count
+        await captureManager.syncMicrophones(
+            configs: [AudioSourceMixConfig(id: "mic-usb-1"), AudioSourceMixConfig(id: failingVPIODeviceID)],
+            echoCancellationByDeviceID: ["mic-usb-1": true, failingVPIODeviceID: true]
+        )
+        XCTAssertEqual(createdHandles.count, countBeforeSync)
+
+        captureManager.stopAllMicrophones()
+        XCTAssertTrue(captureManager.activeMicrophoneIDs.isEmpty)
+        XCTAssertTrue(captureManager.activeEchoCancellationDeviceIDs.isEmpty)
+        XCTAssertTrue(captureManager.echoCancellationFallbackDeviceIDs.isEmpty)
+
+        // 2. AVAudioPCMBuffer mono 24 kHz -> canonical 48 kHz interleaved stereo conversion
+        let mono24kFormat = try XCTUnwrap(AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: 24_000,
+            channels: 1,
+            interleaved: false
+        ))
+        let pcmBuffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: mono24kFormat, frameCapacity: 240))
+        pcmBuffer.frameLength = 240
+        if let ch0 = pcmBuffer.floatChannelData?[0] {
+            for i in 0..<240 {
+                ch0[i] = 0.5
+            }
+        }
+        let stereo48k = try XCTUnwrap(AudioCaptureManager.extractCanonicalStereoFloat32(from: pcmBuffer))
+        // 240 frames @ 24 kHz -> 480 frames @ 48 kHz -> 960 stereo Float32 samples
+        XCTAssertEqual(stereo48k.count, 960)
+        XCTAssertEqual(stereo48k[0], 0.5, accuracy: 0.001)
+        XCTAssertEqual(stereo48k[1], 0.5, accuracy: 0.001)
+
+        // 3. Per-profile persistence, scene-switch preservation, Undo, and 1-click enable helper
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild34Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        XCTAssertFalse(state.isEchoCancellationEnabled(for: "mic-usb-1"))
+
+        state.setMicrophoneEchoCancellation(deviceID: "mic-usb-1", enabled: true)
+        XCTAssertTrue(state.isEchoCancellationEnabled(for: "mic-usb-1"))
+
+        // Persists across scene switches within the profile
+        state.createEmptyScene()
+        XCTAssertTrue(state.isEchoCancellationEnabled(for: "mic-usb-1"))
+
+        // Round-trip Codable preserves microphoneEchoCancellation
+        let encoded = try JSONEncoder().encode(state.activeProfile)
+        let decoded = try JSONDecoder().decode(Profile.self, from: encoded)
+        XCTAssertTrue(decoded.isEchoCancellationEnabled(for: "mic-usb-1"))
+        XCTAssertFalse(decoded.isEchoCancellationEnabled(for: "mic-other"))
+
+        // 1-click enable for active scene microphones + Undo
+        _ = state.presentation.updateEditableScene(ignoreLock: true) { scene in
+            scene.audioMix = [AudioSourceMixConfig(id: "mic-a"), AudioSourceMixConfig(id: "mic-b")]
+        }
+        state.enableEchoCancellationForActiveMicrophones()
+        XCTAssertTrue(state.isEchoCancellationEnabled(for: "mic-a"))
+        XCTAssertTrue(state.isEchoCancellationEnabled(for: "mic-b"))
+
+        state.undo()
+        XCTAssertFalse(state.isEchoCancellationEnabled(for: "mic-a"))
+        XCTAssertFalse(state.isEchoCancellationEnabled(for: "mic-b"))
     }
 }
