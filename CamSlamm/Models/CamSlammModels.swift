@@ -964,6 +964,12 @@ public struct TextOverlayStyle: Codable, Hashable, Sendable {
     public var verticalPadding: CGFloat
     public var alignment: TextAlignmentOption
     public var isLowerThird: Bool
+    /// Optional RTF-encoded `NSAttributedString` supporting mixed fonts, sizes, styles, and colors.
+    public var richTextRTFData: Data?
+    /// Line-height multiplier (`0.8 ... 2.5`, default `1.15`).
+    public var lineHeightMultiple: CGFloat
+    /// Whether to draw a subtle drop shadow behind the text.
+    public var hasDropShadow: Bool
 
     public init(
         fontName: String = "HelveticaNeue-Bold",
@@ -973,7 +979,10 @@ public struct TextOverlayStyle: Codable, Hashable, Sendable {
         horizontalPadding: CGFloat = 20,
         verticalPadding: CGFloat = 10,
         alignment: TextAlignmentOption = .leading,
-        isLowerThird: Bool = false
+        isLowerThird: Bool = false,
+        richTextRTFData: Data? = nil,
+        lineHeightMultiple: CGFloat = 1.15,
+        hasDropShadow: Bool = true
     ) {
         self.fontName = fontName
         self.fontSize = fontSize
@@ -983,6 +992,30 @@ public struct TextOverlayStyle: Codable, Hashable, Sendable {
         self.verticalPadding = verticalPadding
         self.alignment = alignment
         self.isLowerThird = isLowerThird
+        self.richTextRTFData = richTextRTFData
+        self.lineHeightMultiple = lineHeightMultiple
+        self.hasDropShadow = hasDropShadow
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case fontName, fontSize, textColorHex, backgroundColorHex
+        case horizontalPadding, verticalPadding, alignment, isLowerThird
+        case richTextRTFData, lineHeightMultiple, hasDropShadow
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fontName = try c.decodeIfPresent(String.self, forKey: .fontName) ?? "HelveticaNeue-Bold"
+        fontSize = try c.decodeIfPresent(CGFloat.self, forKey: .fontSize) ?? 48
+        textColorHex = try c.decodeIfPresent(String.self, forKey: .textColorHex) ?? "#FFFFFF"
+        backgroundColorHex = try c.decodeIfPresent(String.self, forKey: .backgroundColorHex)
+        horizontalPadding = try c.decodeIfPresent(CGFloat.self, forKey: .horizontalPadding) ?? 20
+        verticalPadding = try c.decodeIfPresent(CGFloat.self, forKey: .verticalPadding) ?? 10
+        alignment = try c.decodeIfPresent(TextAlignmentOption.self, forKey: .alignment) ?? .leading
+        isLowerThird = try c.decodeIfPresent(Bool.self, forKey: .isLowerThird) ?? false
+        richTextRTFData = try c.decodeIfPresent(Data.self, forKey: .richTextRTFData)
+        lineHeightMultiple = try c.decodeIfPresent(CGFloat.self, forKey: .lineHeightMultiple) ?? 1.15
+        hasDropShadow = try c.decodeIfPresent(Bool.self, forKey: .hasDropShadow) ?? true
     }
 }
 

@@ -779,13 +779,22 @@ public final class TextLayerRenderer: Sendable {
         return String(format: "#%02X%02X%02X%02X", r, g, b, a)
     }
 
-    private static func renderImage(
+    public static func encodeRTF(from attributedString: NSAttributedString) -> Data? {
+        guard attributedString.length > 0 else { return nil }
+        let range = NSRange(location: 0, length: attributedString.length)
+        return try? attributedString.data(
+            from: range,
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+        )
+    }
+
+    public static func makeAttributedString(
         content: String,
         style: TextOverlayStyle,
-        maxWidth: CGFloat
-    ) -> CIImage? {
+        includeShadow: Bool = true
+    ) -> NSMutableAttributedString {
         let displayText = content.isEmpty ? " " : content
-        let font = NSFont(name: style.fontName, size: style.fontSize)
+        let baseFont = NSFont(name: style.fontName, size: style.fontSize)
             ?? NSFont.boldSystemFont(ofSize: style.fontSize)
         let textColor = parseHexColor(style.textColorHex) ?? .white
 
@@ -795,13 +804,46 @@ public final class TextLayerRenderer: Sendable {
         case .center: paragraphStyle.alignment = .center
         case .trailing: paragraphStyle.alignment = .right
         }
+        paragraphStyle.lineHeightMultiple = max(0.8, min(2.5, style.lineHeightMultiple))
 
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: textColor,
-            .paragraphStyle: paragraphStyle
-        ]
-        let attrString = NSAttributedString(string: displayText, attributes: attributes)
+        let mutable: NSMutableAttributedString
+        if let rtfData = style.richTextRTFData,
+           let decoded = NSAttributedString(rtf: rtfData, documentAttributes: nil),
+           decoded.length > 0 {
+            mutable = NSMutableAttributedString(attributedString: decoded)
+        } else {
+            mutable = NSMutableAttributedString(
+                string: displayText,
+                attributes: [
+                    .font: baseFont,
+                    .foregroundColor: textColor
+                ]
+            )
+        }
+
+        let fullRange = NSRange(location: 0, length: mutable.length)
+        mutable.addAttribute(.paragraphStyle, value: paragraphStyle, range: fullRange)
+
+        if includeShadow && style.hasDropShadow {
+            let shadow = NSShadow()
+            shadow.shadowOffset = NSSize(width: 0, height: -2)
+            shadow.shadowBlurRadius = 6
+            shadow.shadowColor = NSColor.black.withAlphaComponent(0.75)
+            mutable.addAttribute(.shadow, value: shadow, range: fullRange)
+        } else {
+            mutable.removeAttribute(.shadow, range: fullRange)
+        }
+
+        return mutable
+    }
+
+    private static func renderImage(
+        content: String,
+        style: TextOverlayStyle,
+        maxWidth: CGFloat
+    ) -> CIImage? {
+        let textColor = parseHexColor(style.textColorHex) ?? .white
+        let attrString = makeAttributedString(content: content, style: style, includeShadow: true)
 
         let horizontalPad = max(0, style.horizontalPadding)
         let verticalPad = max(0, style.verticalPadding)

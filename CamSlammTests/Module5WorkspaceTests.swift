@@ -1906,4 +1906,67 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertEqual(loader.gifPlaybackStatus(for: gifID), .playing)
         XCTAssertEqual(loader.effectiveGIFElapsedTime(for: gifID, now: 130.5), 0.5, accuracy: 0.001)
     }
+
+    @MainActor
+    func testBuild40RichTextOverlayStyleRTFRoundTripAndRendering() throws {
+        // 1. Legacy TextOverlayStyle JSON decodes cleanly with backward-compatible defaults
+        let legacyJSON = """
+        {
+            "fontName": "HelveticaNeue-Bold",
+            "fontSize": 42,
+            "textColorHex": "#FFFFFF",
+            "backgroundColorHex": "#000000AA",
+            "horizontalPadding": 20,
+            "verticalPadding": 10,
+            "alignment": "center",
+            "isLowerThird": false
+        }
+        """.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(TextOverlayStyle.self, from: legacyJSON)
+        XCTAssertNil(decodedLegacy.richTextRTFData)
+        XCTAssertEqual(decodedLegacy.lineHeightMultiple, 1.15, accuracy: 0.001)
+        XCTAssertTrue(decodedLegacy.hasDropShadow)
+
+        // 2. Multi-font, mixed-size, mixed-style NSAttributedString encodes to RTF and renders cleanly
+        let rich = NSMutableAttributedString(
+            string: "LIVE ",
+            attributes: [
+                .font: NSFont.boldSystemFont(ofSize: 48),
+                .foregroundColor: NSColor.white
+            ]
+        )
+        rich.append(NSAttributedString(
+            string: "CamSlamm",
+            attributes: [
+                .font: NSFont(name: "Georgia", size: 28) ?? NSFont.systemFont(ofSize: 28),
+                .foregroundColor: NSColor.systemYellow,
+                .underlineStyle: NSUnderlineStyle.single.rawValue
+            ]
+        ))
+        let rtfData = try XCTUnwrap(TextLayerRenderer.encodeRTF(from: rich))
+
+        let styled = TextOverlayStyle(
+            fontName: "Helvetica Neue",
+            fontSize: 48,
+            textColorHex: "#FFFFFFFF",
+            backgroundColorHex: "#00000099",
+            alignment: .center,
+            richTextRTFData: rtfData,
+            lineHeightMultiple: 1.35,
+            hasDropShadow: true
+        )
+
+        // Round-trip Codable preserves richTextRTFData, lineHeightMultiple, hasDropShadow
+        let encoded = try JSONEncoder().encode(styled)
+        let decoded = try JSONDecoder().decode(TextOverlayStyle.self, from: encoded)
+        XCTAssertEqual(decoded.richTextRTFData, rtfData)
+        XCTAssertEqual(decoded.lineHeightMultiple, 1.35, accuracy: 0.001)
+        XCTAssertTrue(decoded.hasDropShadow)
+
+        // TextLayerRenderer renders non-empty CIImage from RTF rich text
+        let renderer = TextLayerRenderer()
+        let rendered = try XCTUnwrap(renderer.render(content: "LIVE CamSlamm", style: decoded))
+        XCTAssertGreaterThan(rendered.image.extent.width, 40)
+        XCTAssertGreaterThan(rendered.image.extent.height, 20)
+    }
 }
