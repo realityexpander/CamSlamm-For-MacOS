@@ -216,16 +216,29 @@ public final class AudioMixerEngine: Sendable {
         let kind: AudioSourceKind
         let ringBuffer: AudioRingBuffer
         let resampler: AudioDriftResampler
+        let echoCanceller: SoftwareEchoCanceller?
         var gain: Float
         var isMuted: Bool
+        var softwareEchoCancellationEnabled: Bool
         var scratch: [Float] = []
 
-        init(kind: AudioSourceKind, gain: Float = 1.0, isMuted: Bool = false) {
+        init(
+            kind: AudioSourceKind,
+            gain: Float = 1.0,
+            isMuted: Bool = false,
+            softwareEchoCancellationEnabled: Bool = false
+        ) {
             self.kind = kind
             self.ringBuffer = AudioRingBuffer()
             self.resampler = AudioDriftResampler()
+            if case .microphone = kind {
+                self.echoCanceller = SoftwareEchoCanceller()
+            } else {
+                self.echoCanceller = nil
+            }
             self.gain = gain
             self.isMuted = isMuted
+            self.softwareEchoCancellationEnabled = softwareEchoCancellationEnabled
         }
     }
 
@@ -286,6 +299,31 @@ public final class AudioMixerEngine: Sendable {
             guard let slot = st.channels[kind.key] else { return }
             slot.gain = max(0.0, min(2.0, gain))
             slot.isMuted = isMuted
+        }
+    }
+
+    /// Enables or disables full-48 kHz software reference AEC on a microphone channel
+    /// (used automatically for Bluetooth mics, multi-mic setups, and VPIO fallbacks).
+    public func setSoftwareEchoCancellation(enabled: Bool, for kind: AudioSourceKind) {
+        state.withLock { st in
+            let slot: ChannelSlot
+            if let existing = st.channels[kind.key] {
+                slot = existing
+            } else {
+                let created = ChannelSlot(kind: kind)
+                st.channels[kind.key] = created
+                slot = created
+            }
+            if slot.softwareEchoCancellationEnabled != enabled {
+                slot.softwareEchoCancellationEnabled = enabled
+                slot.echoCanceller?.reset()
+            }
+        }
+    }
+
+    public func isSoftwareEchoCancellationEnabled(for kind: AudioSourceKind) -> Bool {
+        state.withLock { st in
+            st.channels[kind.key]?.softwareEchoCancellationEnabled ?? false
         }
     }
 
@@ -350,6 +388,7 @@ public final class AudioMixerEngine: Sendable {
         let channels = AudioCanonicalFormat.channelCount
         let sampleCount = frameCount * channels
         var master = [Float](repeating: 0, count: sampleCount)
+        var farEndReference = [Float](repeating: 0, count: sampleCount)
         var sourceLevels: [String: AudioMeterLevel] = [:]
 
         var systemEnergySum: Float = 0
@@ -357,12 +396,54 @@ public final class AudioMixerEngine: Sendable {
         var unmutedMicEnergySum: Float = 0
         var hasUnmutedMic = false
 
-        let slots: [ChannelSlot] = state.withLock { Array($0.channels.values) }
+        let slotSnapshots: [(slot: ChannelSlot, gain: Float, isMuted: Bool, useSoftwareAEC: Bool)] = state.withLock { st in
+            st.channels.values.map { ($0, $0.gain, $0.isMuted, $0.softwareEchoCancellationEnabled) }
+        }
 
-        for slot in slots {
+        // Pass 1: Mix non-microphone playback sources (System Audio, Video Layers, Sound Effects)
+        // and build the digital far-end reference signal for Software Reference AEC.
+        for item in slotSnapshots {
+            if case .microphone = item.slot.kind { continue }
+            let slot = item.slot
             slot.resampler.pullResampled(from: slot.ringBuffer, outputFrameCount: frameCount, into: &slot.scratch)
 
-            let effectiveGain: Float = slot.isMuted ? 0.0 : slot.gain
+            let effectiveGain: Float = item.isMuted ? 0.0 : item.gain
+            var sumSquares: Float = 0
+            var peakAbs: Float = 0
+
+            for i in 0..<sampleCount {
+                let sample = slot.scratch[i] * effectiveGain
+                let absVal = abs(sample)
+                if absVal > peakAbs { peakAbs = absVal }
+                sumSquares += sample * sample
+                master[i] += sample
+                farEndReference[i] += sample
+            }
+
+            let rms = sqrtf(sumSquares / Float(max(1, sampleCount)))
+            sourceLevels[slot.kind.key] = AudioMeterLevel.fromLinear(rms: rms, peak: peakAbs)
+
+            if case .systemAudio = slot.kind, !item.isMuted {
+                systemActive = true
+                systemEnergySum += sumSquares
+            }
+        }
+
+        // Pass 2: Mix microphone sources, running full-48 kHz Software Reference AEC when enabled.
+        for item in slotSnapshots {
+            guard case .microphone = item.slot.kind else { continue }
+            let slot = item.slot
+            slot.resampler.pullResampled(from: slot.ringBuffer, outputFrameCount: frameCount, into: &slot.scratch)
+
+            if item.useSoftwareAEC, let echoCanceller = slot.echoCanceller {
+                echoCanceller.process(
+                    micInterleavedStereo: &slot.scratch,
+                    referenceInterleavedStereo: farEndReference,
+                    frameCount: frameCount
+                )
+            }
+
+            let effectiveGain: Float = item.isMuted ? 0.0 : item.gain
             var sumSquares: Float = 0
             var peakAbs: Float = 0
 
@@ -377,19 +458,9 @@ public final class AudioMixerEngine: Sendable {
             let rms = sqrtf(sumSquares / Float(max(1, sampleCount)))
             sourceLevels[slot.kind.key] = AudioMeterLevel.fromLinear(rms: rms, peak: peakAbs)
 
-            switch slot.kind {
-            case .systemAudio:
-                if !slot.isMuted {
-                    systemActive = true
-                    systemEnergySum += sumSquares
-                }
-            case .microphone:
-                if !slot.isMuted {
-                    hasUnmutedMic = true
-                    unmutedMicEnergySum += sumSquares
-                }
-            case .videoLayer, .soundEffects:
-                break
+            if !item.isMuted {
+                hasUnmutedMic = true
+                unmutedMicEnergySum += sumSquares
             }
         }
 

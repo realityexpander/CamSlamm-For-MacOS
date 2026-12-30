@@ -3576,7 +3576,7 @@ public struct SoundLevelsWindowView: View {
                     let meter = appState.audioSnapshot.sourceLevels[AudioSourceKind.microphone(deviceID: mic.id).key]
                         ?? .silence
                     let aecEnabled = appState.isEchoCancellationEnabled(for: mic.id)
-                    let aecFellBack = appState.audioCaptureManager.echoCancellationFallbackDeviceIDs.contains(mic.id)
+                    let aecMode = appState.audioCaptureManager.echoCancellationModes[mic.id] ?? .off
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -3605,20 +3605,22 @@ public struct SoundLevelsWindowView: View {
                                 set: { updateMic(mic.id, gain: Float($0), isMuted: mixCfg.isMuted) }
                             ), in: 0...2.0)
 
-                            Toggle("Echo Cancellation", isOn: Binding(
-                                get: { aecEnabled },
-                                set: { enabled in
-                                    appState.setMicrophoneEchoCancellation(deviceID: mic.id, enabled: enabled)
-                                }
-                            ))
-                            .controlSize(.small)
-                            .font(.caption)
-                            .help("Use macOS Voice Processing to cancel speaker echo on this microphone (saved per microphone in this profile).")
+                            HStack(spacing: 6) {
+                                Toggle("Echo Cancellation", isOn: Binding(
+                                    get: { aecEnabled },
+                                    set: { enabled in
+                                        appState.setMicrophoneEchoCancellation(deviceID: mic.id, enabled: enabled)
+                                    }
+                                ))
+                                .controlSize(.small)
+                                .font(.caption)
+                                .help("Cancel speaker echo on this microphone (saved per microphone in this profile). Automatically uses 48 kHz Bluetooth/multi-mic safe AEC when needed.")
 
-                            if aecEnabled && aecFellBack {
-                                Text("Voice Processing unavailable on this mic — using standard capture.")
-                                    .font(.caption2)
-                                    .foregroundStyle(.orange)
+                                if aecEnabled && aecMode == .softwareReference {
+                                    Text("48 kHz Safe")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }

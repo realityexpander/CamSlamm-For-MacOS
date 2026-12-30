@@ -20,9 +20,17 @@ public protocol MicrophoneCaptureHandle: AnyObject, Sendable {
     func stop()
 }
 
-/// Captures audio simultaneously from multiple independent USB microphones/interfaces
-/// using either `AVCaptureSession` (default raw fidelity) or Apple `VoiceProcessingIO`
-/// (per-microphone hardware/OS Echo Cancellation) and forwards samples into `AudioMixerEngine`.
+public enum MicrophoneEchoCancellationMode: String, Equatable, Sendable {
+    case off
+    /// Apple native `VoiceProcessingIO` (cancels all macOS speaker output).
+    case nativeVoiceProcessing
+    /// Full-48 kHz multi-mic & Bluetooth-safe Software Reference AEC in `AudioMixerEngine`.
+    case softwareReference
+}
+
+/// Captures audio simultaneously from multiple independent USB/Bluetooth microphones/interfaces
+/// using `AVCaptureSession` (raw fidelity + optional 48 kHz Software Reference AEC for Bluetooth
+/// and multi-mic setups) or Apple `VoiceProcessingIO` and forwards samples into `AudioMixerEngine`.
 @Observable
 @MainActor
 public final class AudioCaptureManager {
@@ -32,17 +40,22 @@ public final class AudioCaptureManager {
         _ mixer: AudioMixerEngine
     ) throws -> any MicrophoneCaptureHandle
 
+    public typealias BluetoothDetector = @MainActor (_ deviceID: String) -> Bool
+
     public private(set) var availableMicrophones: [AudioDeviceInfo] = []
     public private(set) var activeMicrophoneIDs: Set<String> = []
     /// Device IDs currently running with active Apple `VoiceProcessingIO` Echo Cancellation.
     public private(set) var activeEchoCancellationDeviceIDs: Set<String> = []
-    /// Device IDs where Echo Cancellation was requested but fell back to standard capture.
+    /// Device IDs where Echo Cancellation was requested via VPIO but fell back to 48 kHz Software Reference AEC.
     public private(set) var echoCancellationFallbackDeviceIDs: Set<String> = []
+    /// Active echo cancellation backend mode per microphone device ID.
+    public private(set) var echoCancellationModes: [String: MicrophoneEchoCancellationMode] = [:]
     public private(set) var authorizationStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .audio)
     public private(set) var lastErrorMessage: String?
 
     @ObservationIgnored public let mixer: AudioMixerEngine
     @ObservationIgnored private let customHandleFactory: CaptureHandleFactory?
+    @ObservationIgnored private let customBluetoothDetector: BluetoothDetector?
 
     private struct RuntimeResources: @unchecked Sendable {
         var sessions: [String: any MicrophoneCaptureHandle] = [:]
@@ -51,9 +64,14 @@ public final class AudioCaptureManager {
 
     @ObservationIgnored private nonisolated let resources = OSAllocatedUnfairLock(initialState: RuntimeResources())
 
-    public init(mixer: AudioMixerEngine, handleFactory: CaptureHandleFactory? = nil) {
+    public init(
+        mixer: AudioMixerEngine,
+        handleFactory: CaptureHandleFactory? = nil,
+        bluetoothDetector: BluetoothDetector? = nil
+    ) {
         self.mixer = mixer
         self.customHandleFactory = handleFactory
+        self.customBluetoothDetector = bluetoothDetector
         refreshDevices()
         installDeviceObservers()
     }
@@ -118,21 +136,66 @@ public final class AudioCaptureManager {
         }
     }
 
+    public func isBluetoothMicrophone(deviceID: String) -> Bool {
+        if let detector = customBluetoothDetector {
+            return detector(deviceID)
+        }
+        return Self.isBluetoothCoreAudioDevice(uid: deviceID)
+    }
+
     public func startMicrophone(
         deviceID: String,
         gain: Float = 1.0,
         isMuted: Bool = false,
         echoCancellationEnabled: Bool = false
     ) async throws {
+        let sourceKind = AudioSourceKind.microphone(deviceID: deviceID)
+        let desiredMode: MicrophoneEchoCancellationMode
+        if !echoCancellationEnabled {
+            desiredMode = .off
+        } else if isBluetoothMicrophone(deviceID: deviceID) {
+            // Bluetooth-safe: never engage VPIO (which downgrades Bluetooth headsets to 8/16 kHz HFP SCO).
+            desiredMode = .softwareReference
+        } else if activeEchoCancellationDeviceIDs.contains(where: { $0 != deviceID }) {
+            // Multi-mic safe: avoid simultaneous macOS VPIO contention across multiple USB mics.
+            desiredMode = .softwareReference
+        } else {
+            desiredMode = .nativeVoiceProcessing
+        }
+
         let existingHandle = resources.withLock { $0.sessions[deviceID] }
+        let currentMode = echoCancellationModes[deviceID] ?? .off
         if let existingHandle {
-            let alreadySatisfiesMode = (existingHandle.echoCancellationEnabled == echoCancellationEnabled)
-                || (echoCancellationEnabled && echoCancellationFallbackDeviceIDs.contains(deviceID))
+            let alreadySatisfiesMode: Bool
+            switch desiredMode {
+            case .off:
+                alreadySatisfiesMode = (currentMode == .off && !existingHandle.echoCancellationEnabled)
+            case .softwareReference:
+                alreadySatisfiesMode = (currentMode == .softwareReference && !existingHandle.echoCancellationEnabled)
+            case .nativeVoiceProcessing:
+                alreadySatisfiesMode = (currentMode == .nativeVoiceProcessing && existingHandle.echoCancellationEnabled)
+                    || (currentMode == .softwareReference && echoCancellationFallbackDeviceIDs.contains(deviceID))
+            }
+
             if alreadySatisfiesMode {
-                mixer.updateGain(gain, isMuted: isMuted, for: .microphone(deviceID: deviceID))
+                mixer.updateGain(gain, isMuted: isMuted, for: sourceKind)
                 return
             }
-            // Hot-swap capture backend when Echo Cancellation is toggled on an active mic.
+
+            // Zero-dropout fast path: toggle Software Reference AEC in-place on an existing raw AVCaptureSession handle.
+            if !existingHandle.echoCancellationEnabled && (desiredMode == .softwareReference || desiredMode == .off) {
+                let useSoftware = (desiredMode == .softwareReference)
+                mixer.setSoftwareEchoCancellation(enabled: useSoftware, for: sourceKind)
+                mixer.updateGain(gain, isMuted: isMuted, for: sourceKind)
+                echoCancellationModes[deviceID] = desiredMode
+                if !useSoftware {
+                    echoCancellationFallbackDeviceIDs.remove(deviceID)
+                }
+                lastErrorMessage = nil
+                return
+            }
+
+            // Hot-swap capture backend when transitioning to/from native VPIO.
             if let removed = resources.withLock({ $0.sessions.removeValue(forKey: deviceID) }) {
                 removed.stop()
             }
@@ -147,30 +210,46 @@ public final class AudioCaptureManager {
             }
         }
 
-        mixer.registerSource(.microphone(deviceID: deviceID), gain: gain, isMuted: isMuted)
+        mixer.registerSource(sourceKind, gain: gain, isMuted: isMuted)
 
         let handle: any MicrophoneCaptureHandle
+        let resolvedMode: MicrophoneEchoCancellationMode
         var didFallback = false
-        if echoCancellationEnabled {
+
+        switch desiredMode {
+        case .off:
+            handle = try makeCaptureHandle(deviceID: deviceID, echoCancellationEnabled: false)
+            resolvedMode = .off
+            lastErrorMessage = nil
+
+        case .softwareReference:
+            handle = try makeCaptureHandle(deviceID: deviceID, echoCancellationEnabled: false)
+            resolvedMode = .softwareReference
+            lastErrorMessage = nil
+
+        case .nativeVoiceProcessing:
             do {
                 handle = try makeCaptureHandle(deviceID: deviceID, echoCancellationEnabled: true)
+                resolvedMode = .nativeVoiceProcessing
+                lastErrorMessage = nil
             } catch {
-                // Safe fallback to raw AVCaptureSession so audio is never silently dropped.
+                // Safe fallback: capture at full 48 kHz and engage Software Reference AEC automatically.
                 didFallback = true
                 handle = try makeCaptureHandle(deviceID: deviceID, echoCancellationEnabled: false)
-                lastErrorMessage = "Echo Cancellation unavailable on this microphone; using standard capture."
+                resolvedMode = .softwareReference
+                lastErrorMessage = nil
             }
-        } else {
-            handle = try makeCaptureHandle(deviceID: deviceID, echoCancellationEnabled: false)
-            lastErrorMessage = nil
         }
+
+        mixer.setSoftwareEchoCancellation(enabled: resolvedMode == .softwareReference, for: sourceKind)
 
         resources.withLock { $0.sessions[deviceID] = handle }
         activeMicrophoneIDs.insert(deviceID)
-        if handle.echoCancellationEnabled {
+        echoCancellationModes[deviceID] = resolvedMode
+
+        if resolvedMode == .nativeVoiceProcessing {
             activeEchoCancellationDeviceIDs.insert(deviceID)
             echoCancellationFallbackDeviceIDs.remove(deviceID)
-            lastErrorMessage = nil
         } else {
             activeEchoCancellationDeviceIDs.remove(deviceID)
             if didFallback {
@@ -188,6 +267,7 @@ public final class AudioCaptureManager {
         activeMicrophoneIDs.remove(deviceID)
         activeEchoCancellationDeviceIDs.remove(deviceID)
         echoCancellationFallbackDeviceIDs.remove(deviceID)
+        echoCancellationModes.removeValue(forKey: deviceID)
         mixer.unregisterSource(.microphone(deviceID: deviceID))
     }
 
@@ -276,6 +356,47 @@ public final class AudioCaptureManager {
             resampled[i * 2 + 1] = r0 + (r1 - r0) * frac
         }
         return resampled
+    }
+
+    /// Resolves an `AVCaptureDevice.uniqueID` into its Core Audio `AudioDeviceID`.
+    public nonisolated static func resolveCoreAudioDeviceID(forUID uid: String) -> AudioDeviceID? {
+        var cfUID: CFString = uid as CFString
+        var deviceID: AudioDeviceID = kAudioObjectUnknown
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let status = withUnsafePointer(to: &cfUID) { uidPtr in
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                UInt32(MemoryLayout<CFString>.size),
+                uidPtr,
+                &size,
+                &deviceID
+            )
+        }
+        guard status == noErr, deviceID != kAudioObjectUnknown else { return nil }
+        return deviceID
+    }
+
+    /// Returns `true` when the Core Audio device uses Bluetooth or Bluetooth LE transport
+    /// (so CamSlamm automatically routes it to 48 kHz Software Reference AEC instead of HFP-downgrading VPIO).
+    public nonisolated static func isBluetoothCoreAudioDevice(uid: String) -> Bool {
+        guard let deviceID = resolveCoreAudioDeviceID(forUID: uid) else { return false }
+        var transportType: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &transportType)
+        guard status == noErr else { return false }
+        return transportType == kAudioDeviceTransportTypeBluetooth
+            || transportType == kAudioDeviceTransportTypeBluetoothLE
     }
 
     // MARK: - Private

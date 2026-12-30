@@ -1384,17 +1384,20 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertTrue(captureManager.activeEchoCancellationDeviceIDs.contains("mic-usb-1"))
         XCTAssertFalse(captureManager.echoCancellationFallbackDeviceIDs.contains("mic-usb-1"))
 
-        // Start failing VPIO mic -> falls back cleanly to standard capture without throwing
+        // Stop mic1 so failingVPIODeviceID attempts VPIO directly -> falls back cleanly to 48 kHz Software Reference AEC
+        captureManager.stopMicrophone(deviceID: "mic-usb-1")
         try await captureManager.startMicrophone(deviceID: failingVPIODeviceID, gain: 1.0, isMuted: false, echoCancellationEnabled: true)
         XCTAssertTrue(captureManager.activeMicrophoneIDs.contains(failingVPIODeviceID))
         XCTAssertFalse(captureManager.activeEchoCancellationDeviceIDs.contains(failingVPIODeviceID))
         XCTAssertTrue(captureManager.echoCancellationFallbackDeviceIDs.contains(failingVPIODeviceID))
+        XCTAssertEqual(captureManager.echoCancellationModes[failingVPIODeviceID], .softwareReference)
+        XCTAssertTrue(mixer.isSoftwareEchoCancellationEnabled(for: .microphone(deviceID: failingVPIODeviceID)))
 
         // Calling syncMicrophones with same AEC map does not redundantly recreate fallback mic
         let countBeforeSync = createdHandles.count
         await captureManager.syncMicrophones(
-            configs: [AudioSourceMixConfig(id: "mic-usb-1"), AudioSourceMixConfig(id: failingVPIODeviceID)],
-            echoCancellationByDeviceID: ["mic-usb-1": true, failingVPIODeviceID: true]
+            configs: [AudioSourceMixConfig(id: failingVPIODeviceID)],
+            echoCancellationByDeviceID: [failingVPIODeviceID: true]
         )
         XCTAssertEqual(createdHandles.count, countBeforeSync)
 
@@ -1456,5 +1459,152 @@ final class Module5WorkspaceTests: XCTestCase {
         state.undo()
         XCTAssertFalse(state.isEchoCancellationEnabled(for: "mic-a"))
         XCTAssertFalse(state.isEchoCancellationEnabled(for: "mic-b"))
+    }
+
+    // MARK: - Build 35: Multi-Mic 48 kHz Bluetooth-Safe Software Reference AEC
+
+    @MainActor
+    func testBuild35SoftwareReferenceAECBluetoothAndMultiMicSafety() async throws {
+        // 1. SoftwareEchoCanceller cancels delayed multi-tap speaker echo by >= 15 dB at 48 kHz
+        let canceller = SoftwareEchoCanceller()
+        let blockFrames = 480 // 10 ms @ 48 kHz
+        let totalBlocks = 80  // 800 ms
+        let totalFrames = blockFrames * totalBlocks
+
+        // Deterministic broadband pseudo-random far-end reference
+        var seed: UInt64 = 0x1234_5678_9ABC_DEF0
+        var refMono = [Float](repeating: 0, count: totalFrames)
+        for i in 0..<totalFrames {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            let norm = Float(Int32(truncatingIfNeeded: seed >> 33)) / Float(Int32.max)
+            refMono[i] = norm * 0.45
+        }
+
+        // Simulated room acoustic path: 5.0 ms (240 samples) primary + 11.0 ms (528 samples) reflection
+        var micMono = [Float](repeating: 0, count: totalFrames)
+        for i in 0..<totalFrames {
+            var echo: Float = 0
+            if i >= 240 { echo += 0.50 * refMono[i - 240] }
+            if i >= 528 { echo += 0.18 * refMono[i - 528] }
+            micMono[i] = echo
+        }
+
+        var inputEchoEnergySecondHalf: Double = 0
+        var outputResidualEnergySecondHalf: Double = 0
+
+        for b in 0..<totalBlocks {
+            let base = b * blockFrames
+            var micStereo = [Float](repeating: 0, count: blockFrames * 2)
+            var refStereo = [Float](repeating: 0, count: blockFrames * 2)
+            for i in 0..<blockFrames {
+                let m = micMono[base + i]
+                let r = refMono[base + i]
+                micStereo[i * 2] = m
+                micStereo[i * 2 + 1] = m
+                refStereo[i * 2] = r
+                refStereo[i * 2 + 1] = r
+            }
+
+            canceller.process(
+                micInterleavedStereo: &micStereo,
+                referenceInterleavedStereo: refStereo,
+                frameCount: blockFrames
+            )
+
+            if b >= totalBlocks / 2 {
+                for i in 0..<blockFrames {
+                    let orig = Double(micMono[base + i])
+                    let res = Double(micStereo[i * 2])
+                    XCTAssertTrue(res.isFinite)
+                    inputEchoEnergySecondHalf += orig * orig
+                    outputResidualEnergySecondHalf += res * res
+                }
+            }
+        }
+
+        let erleDB = 10.0 * log10(max(1e-12, inputEchoEnergySecondHalf) / max(1e-12, outputResidualEnergySecondHalf))
+        XCTAssertGreaterThan(erleDB, 15.0, "Expected SoftwareEchoCanceller ERLE > 15 dB, got \(erleDB) dB")
+
+        // 2. Pure near-end speech with silent far-end passes through unattenuated
+        canceller.reset()
+        let silenceRef = [Float](repeating: 0, count: blockFrames * 2)
+        var nearInEnergy: Double = 0
+        var nearOutEnergy: Double = 0
+        for b in 0..<10 {
+            var nearStereo = [Float](repeating: 0, count: blockFrames * 2)
+            for i in 0..<blockFrames {
+                let t = Double(b * blockFrames + i) / 48_000.0
+                let s = Float(sin(2.0 * .pi * 440.0 * t) * 0.4)
+                nearStereo[i * 2] = s
+                nearStereo[i * 2 + 1] = s
+                if b >= 2 { nearInEnergy += Double(s * s) }
+            }
+            canceller.process(
+                micInterleavedStereo: &nearStereo,
+                referenceInterleavedStereo: silenceRef,
+                frameCount: blockFrames
+            )
+            if b >= 2 {
+                for i in 0..<blockFrames {
+                    let out = Double(nearStereo[i * 2])
+                    nearOutEnergy += out * out
+                }
+            }
+        }
+        let preservationRatio = sqrt(nearOutEnergy / max(1e-12, nearInEnergy))
+        XCTAssertGreaterThan(preservationRatio, 0.95)
+        XCTAssertLessThan(preservationRatio, 1.05)
+
+        // 3. Bluetooth & Multi-Mic automatic routing in AudioCaptureManager
+        final class RoutingFakeHandle: MicrophoneCaptureHandle, @unchecked Sendable {
+            let echoCancellationEnabled: Bool
+            private let lock = OSAllocatedUnfairLock(initialState: 0)
+            init(echoCancellationEnabled: Bool) { self.echoCancellationEnabled = echoCancellationEnabled }
+            func start() { lock.withLock { $0 += 1 } }
+            func stop() { lock.withLock { $0 -= 1 } }
+        }
+
+        let mixer = AudioMixerEngine()
+        var factoryCalls: [(id: String, vpioRequested: Bool)] = []
+        let capture = AudioCaptureManager(
+            mixer: mixer,
+            handleFactory: { deviceID, aec, _ in
+                factoryCalls.append((deviceID, aec))
+                return RoutingFakeHandle(echoCancellationEnabled: aec)
+            },
+            bluetoothDetector: { deviceID in
+                deviceID == "mic-airpods"
+            }
+        )
+
+        // Bluetooth mic -> NEVER requests VPIO; uses 48 kHz Software Reference AEC
+        try await capture.startMicrophone(deviceID: "mic-airpods", gain: 1.0, isMuted: false, echoCancellationEnabled: true)
+        XCTAssertEqual(capture.echoCancellationModes["mic-airpods"], .softwareReference)
+        XCTAssertFalse(capture.activeEchoCancellationDeviceIDs.contains("mic-airpods"))
+        XCTAssertEqual(factoryCalls.last?.vpioRequested, false)
+        XCTAssertTrue(mixer.isSoftwareEchoCancellationEnabled(for: .microphone(deviceID: "mic-airpods")))
+
+        // 1st wired USB mic -> uses Native VPIO
+        try await capture.startMicrophone(deviceID: "mic-usb-1", gain: 1.0, isMuted: false, echoCancellationEnabled: true)
+        XCTAssertEqual(capture.echoCancellationModes["mic-usb-1"], .nativeVoiceProcessing)
+        XCTAssertTrue(capture.activeEchoCancellationDeviceIDs.contains("mic-usb-1"))
+        XCTAssertFalse(mixer.isSoftwareEchoCancellationEnabled(for: .microphone(deviceID: "mic-usb-1")))
+
+        // 2nd simultaneous USB mic -> automatically routes to 48 kHz Software Reference AEC (no VPIO contention)
+        try await capture.startMicrophone(deviceID: "mic-usb-2", gain: 1.0, isMuted: false, echoCancellationEnabled: true)
+        XCTAssertEqual(capture.echoCancellationModes["mic-usb-2"], .softwareReference)
+        XCTAssertFalse(capture.activeEchoCancellationDeviceIDs.contains("mic-usb-2"))
+        XCTAssertEqual(factoryCalls.last?.vpioRequested, false)
+        XCTAssertTrue(mixer.isSoftwareEchoCancellationEnabled(for: .microphone(deviceID: "mic-usb-2")))
+
+        // Zero-dropout in-place toggle off for Bluetooth mic (does not recreate hardware capture handle)
+        let callsBeforeToggle = factoryCalls.count
+        try await capture.startMicrophone(deviceID: "mic-airpods", gain: 1.0, isMuted: false, echoCancellationEnabled: false)
+        XCTAssertEqual(factoryCalls.count, callsBeforeToggle)
+        XCTAssertEqual(capture.echoCancellationModes["mic-airpods"], .off)
+        XCTAssertFalse(mixer.isSoftwareEchoCancellationEnabled(for: .microphone(deviceID: "mic-airpods")))
+
+        capture.stopAllMicrophones()
+        XCTAssertTrue(capture.echoCancellationModes.isEmpty)
     }
 }
