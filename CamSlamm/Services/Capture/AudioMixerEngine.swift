@@ -244,6 +244,8 @@ public final class AudioMixerEngine: Sendable {
 
     private struct MixerState: @unchecked Sendable {
         var channels: [String: ChannelSlot] = [:]
+        var masterGain: Float = 1.0
+        var isMasterMuted: Bool = false
         var isRunning: Bool = false
         var mixTimer: DispatchSourceTimer?
         var monitorEngine: AVAudioEngine?
@@ -257,6 +259,14 @@ public final class AudioMixerEngine: Sendable {
     private let state = OSAllocatedUnfairLock(initialState: MixerState())
     private let mixQueue = DispatchQueue(label: "com.camslamm.audio.mixer", qos: .userInteractive)
     public let feedbackDetector: FeedbackDetector
+
+    public func updateMasterMix(gain: Float, isMuted: Bool) {
+        let clamped = max(0.0, min(2.0, gain))
+        state.withLock { st in
+            st.masterGain = clamped
+            st.isMasterMuted = isMuted
+        }
+    }
 
     public init(feedbackDetector: FeedbackDetector = FeedbackDetector()) {
         self.feedbackDetector = feedbackDetector
@@ -464,11 +474,15 @@ public final class AudioMixerEngine: Sendable {
             }
         }
 
-        // Apply gentle soft-clipping limiter above 0.90 linear (~ -0.9 dBFS) and compute master meter.
+        // Apply master gain / mute, gentle soft-clipping limiter above 0.90 linear (~ -0.9 dBFS), and compute master meter.
+        let masterScale: Float = state.withLock { st in
+            st.isMasterMuted ? 0.0 : max(0.0, min(2.0, st.masterGain))
+        }
         var masterSumSquares: Float = 0
         var masterPeak: Float = 0
         for i in 0..<sampleCount {
-            let limited = softLimit(master[i])
+            let scaled = master[i] * masterScale
+            let limited = softLimit(scaled)
             master[i] = limited
             let absVal = abs(limited)
             if absVal > masterPeak { masterPeak = absVal }

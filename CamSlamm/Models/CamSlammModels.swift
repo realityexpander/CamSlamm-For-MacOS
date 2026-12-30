@@ -226,6 +226,7 @@ public enum SceneTransitionPhase: String, Codable, Hashable, Sendable {
 
 public enum SceneTransitionKind: String, Codable, CaseIterable, Hashable, Sendable {
     case none
+    case crossDissolve
     case fade
     case slideLeft
     case slideRight
@@ -235,6 +236,7 @@ public enum SceneTransitionKind: String, Codable, CaseIterable, Hashable, Sendab
     public func displayName(for phase: SceneTransitionPhase) -> String {
         switch self {
         case .none: return "None (Cut)"
+        case .crossDissolve: return "Cross Dissolve"
         case .fade: return phase == .in ? "Fade In" : "Fade Out"
         case .slideLeft: return "Slide Left"
         case .slideRight: return "Slide Right"
@@ -246,6 +248,7 @@ public enum SceneTransitionKind: String, Codable, CaseIterable, Hashable, Sendab
     public var shortLabel: String {
         switch self {
         case .none: return "None"
+        case .crossDissolve: return "Cross Dissolve"
         case .fade: return "Fade"
         case .slideLeft: return "Slide Left"
         case .slideRight: return "Slide Right"

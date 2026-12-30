@@ -26,6 +26,7 @@ public struct SoundEffectPlaybackSnapshot: Sendable, Equatable {
 @MainActor
 public final class SoundEffectsEngine {
     public private(set) var playbackStates: [UUID: SoundEffectPlaybackSnapshot] = [:]
+    public private(set) var mostRecentSoundEffectID: UUID?
     public private(set) var lastErrorMessage: String?
 
     @ObservationIgnored public let mixer: AudioMixerEngine
@@ -130,6 +131,7 @@ public final class SoundEffectsEngine {
     }
 
     public func play(item: SoundEffectItem, resumeFromPaused: Bool = false) {
+        mostRecentSoundEffectID = item.id
         guard enableHardwareOutput else {
             // In headless unit tests (`startHardware: false`), update logical state deterministically.
             let startPos: TimeInterval
@@ -241,7 +243,46 @@ public final class SoundEffectsEngine {
         stopProgressTimerIfIdle()
     }
 
+    /// Stops the most recently played sound effect (if any is currently playing or paused).
+    @discardableResult
+    public func stopMostRecent(in items: [SoundEffectItem]) -> Bool {
+        let targetID: UUID? = {
+            if let recent = mostRecentSoundEffectID,
+               let st = playbackStates[recent],
+               st.status != .stopped {
+                return recent
+            }
+            return playbackStates.first(where: { $0.value.status != .stopped })?.key
+        }()
+        guard let id = targetID else { return false }
+        let resetPos = items.first(where: { $0.id == id })?.trimStartSeconds ?? 0
+        stop(itemID: id, resetPosition: resetPos)
+        return true
+    }
+
+    /// Pauses or resumes the most recently played sound effect.
+    @discardableResult
+    public func togglePauseMostRecent(in items: [SoundEffectItem]) -> Bool {
+        let targetItem: SoundEffectItem? = {
+            if let recent = mostRecentSoundEffectID,
+               let matched = items.first(where: { $0.id == recent }) {
+                return matched
+            }
+            if let activeID = playbackStates.first(where: { $0.value.status != .stopped })?.key,
+               let matched = items.first(where: { $0.id == activeID }) {
+                return matched
+            }
+            return nil
+        }()
+        guard let item = targetItem else { return false }
+        togglePlayPause(for: item)
+        return true
+    }
+
     public func removeSound(itemID: UUID) {
+        if mostRecentSoundEffectID == itemID {
+            mostRecentSoundEffectID = nil
+        }
         if let slot = slots.removeValue(forKey: itemID) {
             slot.generation &+= 1
             slot.playerNode.stop()

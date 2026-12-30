@@ -9,6 +9,8 @@ public enum CanvasHotkeyAction: Equatable, Sendable {
     case publishPreviewMode                  // ⌘⏎ (menu command)
     case cancelPreviewMode                   // ⌘-esc
     case nudgeOverlay(dx: CGFloat, dy: CGFloat) // Shift + Arrow keys
+    case stopRecentSoundEffect               // ⌘.
+    case togglePauseRecentSoundEffect        // ⌘⌥.
 }
 
 /// Local AppKit key-event monitor for unmodified Ecamm-parity hotkeys and `fn`-hold chrome hiding,
@@ -55,6 +57,14 @@ public final class KeyboardShortcutMonitor {
             let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if event.keyCode == 53 && cleanMods == .command && NSApp.keyWindow?.attachedSheet == nil {
                 self.onAction?(.cancelPreviewMode)
+                return nil
+            }
+            if event.keyCode == 47 && cleanMods == .command && NSApp.keyWindow?.attachedSheet == nil {
+                self.onAction?(.stopRecentSoundEffect)
+                return nil
+            }
+            if event.keyCode == 47 && cleanMods == [.command, .option] && NSApp.keyWindow?.attachedSheet == nil {
+                self.onAction?(.togglePauseRecentSoundEffect)
                 return nil
             }
             if !Self.shouldIgnoreCustomSoundHotkeys(in: NSApp.keyWindow) {
@@ -198,6 +208,16 @@ public final class KeyboardShortcutMonitor {
         // Command-Escape (⌘-esc, keyCode 53) -> Cancel Preview Mode.
         if relevant == .command && keyCode == 53 {
             return .cancelPreviewMode
+        }
+
+        // Command-. (⌘., keyCode 47) -> Stop recent sound effect.
+        if relevant == .command && keyCode == 47 {
+            return .stopRecentSoundEffect
+        }
+
+        // Command-Option-. (⌘⌥., keyCode 47) -> Pause / Continue recent sound effect.
+        if relevant == [.command, .option] && keyCode == 47 {
+            return .togglePauseRecentSoundEffect
         }
 
         // Reject if Command, Option, or Control is held (those are handled by SwiftUI .commands menu items).

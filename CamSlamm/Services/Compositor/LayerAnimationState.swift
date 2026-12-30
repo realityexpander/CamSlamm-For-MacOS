@@ -295,9 +295,9 @@ public struct SceneTransitionTransform: Equatable, Sendable {
         case (.none, _):
             return SceneTransitionTransform(offsetX: 0, offsetY: 0, opacity: 1)
 
-        case (.fade, .in):
+        case (.fade, .in), (.crossDissolve, .in):
             return SceneTransitionTransform(offsetX: 0, offsetY: 0, opacity: p)
-        case (.fade, .out):
+        case (.fade, .out), (.crossDissolve, .out):
             return SceneTransitionTransform(offsetX: 0, offsetY: 0, opacity: 1.0 - p)
 
         // Slide Left: moves leftward (-X)

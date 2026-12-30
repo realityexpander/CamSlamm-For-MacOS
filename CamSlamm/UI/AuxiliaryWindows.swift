@@ -4318,17 +4318,42 @@ public struct SoundLevelsWindowView: View {
                 .background(Color.yellow.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
             }
 
-            // Master Output Meter
-            VStack(alignment: .leading, spacing: 4) {
+            // Master Output Meter + Master Mix Gain/Mute
+            VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("Master Mix")
                         .font(.headline)
                     Spacer()
-                    Text(String(format: "%.1f dB", appState.audioSnapshot.masterLevel.rmsDB))
+                    Text(appState.isMasterMixMuted ? "MUTED" : String(format: "%.1f dB", appState.audioSnapshot.masterLevel.rmsDB))
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                 }
-                AudioMeterBar(level: appState.audioSnapshot.masterLevel)
+
+                MasterMixMeterBar(level: appState.audioSnapshot.masterLevel)
+
+                HStack(spacing: 8) {
+                    SquareMuteButton(isMuted: appState.isMasterMixMuted) {
+                        appState.setMasterMix(gain: appState.masterMixGain, isMuted: !appState.isMasterMixMuted)
+                    }
+
+                    Slider(value: Binding(
+                        get: { Double(appState.masterMixGain * 100.0) },
+                        set: { appState.setMasterMix(gain: Float($0 / 100.0), isMuted: appState.isMasterMixMuted) }
+                    ), in: 0...200)
+
+                    PixelStepperTextField(
+                        value: Int((appState.masterMixGain * 100.0).rounded()),
+                        range: 0...200,
+                        onChange: { pct in
+                            appState.setMasterMix(gain: Float(pct) / 100.0, isMuted: appState.isMasterMixMuted)
+                        }
+                    )
+                    .frame(width: 46, height: 22)
+
+                    Text("%")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Divider()
@@ -4351,32 +4376,40 @@ public struct SoundLevelsWindowView: View {
                     let aecEnabled = appState.isEchoCancellationEnabled(for: mic.id)
                     let aecMode = appState.audioCaptureManager.echoCancellationModes[mic.id] ?? .off
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Toggle(mic.name, isOn: Binding(
-                                get: { isEnabled },
-                                set: { enabled in
-                                    toggleMic(mic.id, enabled: enabled)
-                                }
-                            ))
-                            Spacer()
-                            if isEnabled {
-                                Button {
-                                    updateMic(mic.id, gain: mixCfg.gain, isMuted: !mixCfg.isMuted)
-                                } label: {
-                                    Image(systemName: mixCfg.isMuted ? "mic.slash.fill" : "mic.fill")
-                                        .foregroundStyle(mixCfg.isMuted ? .red : .primary)
-                                }
-                                .buttonStyle(.plain)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle(mic.name, isOn: Binding(
+                            get: { isEnabled },
+                            set: { enabled in
+                                toggleMic(mic.id, enabled: enabled)
                             }
-                        }
+                        ))
 
                         if isEnabled {
                             AudioMeterBar(level: meter)
-                            Slider(value: Binding(
-                                get: { Double(mixCfg.gain) },
-                                set: { updateMic(mic.id, gain: Float($0), isMuted: mixCfg.isMuted) }
-                            ), in: 0...2.0)
+
+                            HStack(spacing: 8) {
+                                SquareMuteButton(isMuted: mixCfg.isMuted) {
+                                    updateMic(mic.id, gain: mixCfg.gain, isMuted: !mixCfg.isMuted)
+                                }
+
+                                Slider(value: Binding(
+                                    get: { Double(mixCfg.gain * 100.0) },
+                                    set: { updateMic(mic.id, gain: Float($0 / 100.0), isMuted: mixCfg.isMuted) }
+                                ), in: 0...200)
+
+                                PixelStepperTextField(
+                                    value: Int((mixCfg.gain * 100.0).rounded()),
+                                    range: 0...200,
+                                    onChange: { pct in
+                                        updateMic(mic.id, gain: Float(pct) / 100.0, isMuted: mixCfg.isMuted)
+                                    }
+                                )
+                                .frame(width: 46, height: 22)
+
+                                Text("%")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
 
                             HStack(spacing: 6) {
                                 Toggle("Echo Cancellation", isOn: Binding(
@@ -4413,13 +4446,29 @@ public struct SoundLevelsWindowView: View {
                 ))
                 let sysMeter = appState.audioSnapshot.sourceLevels[AudioSourceKind.systemAudio.key] ?? .silence
                 AudioMeterBar(level: sysMeter)
-                Slider(value: Binding(
-                    get: { Double(appState.editableScene.systemAudioGain) },
-                    set: { val in
-                        _ = appState.presentation.updateEditableScene(ignoreLock: true) { $0.systemAudioGain = Float(val) }
-                        Task { await appState.syncHardwareForActiveScene() }
-                    }
-                ), in: 0...2.0)
+                HStack(spacing: 8) {
+                    Slider(value: Binding(
+                        get: { Double(appState.editableScene.systemAudioGain * 100.0) },
+                        set: { val in
+                            _ = appState.presentation.updateEditableScene(ignoreLock: true) { $0.systemAudioGain = Float(val / 100.0) }
+                            Task { await appState.syncHardwareForActiveScene() }
+                        }
+                    ), in: 0...200)
+
+                    PixelStepperTextField(
+                        value: Int((appState.editableScene.systemAudioGain * 100.0).rounded()),
+                        range: 0...200,
+                        onChange: { pct in
+                            _ = appState.presentation.updateEditableScene(ignoreLock: true) { $0.systemAudioGain = Float(pct) / 100.0 }
+                            Task { await appState.syncHardwareForActiveScene() }
+                        }
+                    )
+                    .frame(width: 46, height: 22)
+
+                    Text("%")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Spacer()
@@ -4430,7 +4479,7 @@ public struct SoundLevelsWindowView: View {
             ))
         }
         .padding(12)
-        .frame(minWidth: 300, minHeight: 380)
+        .frame(minWidth: 340, minHeight: 420)
     }
 
     private func toggleMic(_ id: String, enabled: Bool) {
@@ -4454,6 +4503,80 @@ public struct SoundLevelsWindowView: View {
             }
         }
         appState.audioMixer.updateGain(gain, isMuted: isMuted, for: .microphone(deviceID: id))
+    }
+}
+
+/// Square custom MUTE toggle: background fill when unmuted, inverted primary foreground fill when muted.
+private struct SquareMuteButton: View {
+    let isMuted: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text("MUTE")
+                .font(.system(size: 9, weight: .bold, design: .rounded))
+                .foregroundStyle(isMuted ? Color(nsColor: .windowBackgroundColor) : Color.primary)
+                .frame(width: 36, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(isMuted ? Color.primary : Color(nsColor: .windowBackgroundColor))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 3)
+                        .strokeBorder(Color.primary.opacity(isMuted ? 1.0 : 0.45), lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(isMuted ? "Unmute" : "Mute")
+    }
+}
+
+/// Segmented Master Mix meter showing Green (0–70%), Yellow (70–85%), and Red (85–100%) zones with vertical dividers.
+private struct MasterMixMeterBar: View {
+    let level: AudioMeterLevel
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let activeWidth = max(0, min(w, w * CGFloat(level.normalizedRMS)))
+            ZStack(alignment: .leading) {
+                // Dimmed zone track (0–70% Green, 70–85% Yellow, 85–100% Red)
+                HStack(spacing: 0) {
+                    Rectangle().fill(Color.green.opacity(0.22)).frame(width: w * 0.70)
+                    Rectangle().fill(Color.yellow.opacity(0.25)).frame(width: w * 0.15)
+                    Rectangle().fill(Color.red.opacity(0.25)).frame(width: w * 0.15)
+                }
+
+                // Active level fill clipped to current RMS level
+                HStack(spacing: 0) {
+                    Rectangle().fill(Color.green).frame(width: w * 0.70)
+                    Rectangle().fill(Color.yellow).frame(width: w * 0.15)
+                    Rectangle().fill(Color.red).frame(width: w * 0.15)
+                }
+                .mask(
+                    HStack(spacing: 0) {
+                        Rectangle().frame(width: activeWidth)
+                        Spacer(minLength: 0)
+                    }
+                )
+
+                // Vertical section divider lines at 70% and 85%
+                Rectangle()
+                    .fill(Color.primary.opacity(0.55))
+                    .frame(width: 1)
+                    .offset(x: w * 0.70)
+                Rectangle()
+                    .fill(Color.primary.opacity(0.55))
+                    .frame(width: 1)
+                    .offset(x: w * 0.85)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 3))
+            .overlay(
+                RoundedRectangle(cornerRadius: 3)
+                    .strokeBorder(Color.primary.opacity(0.2), lineWidth: 0.5)
+            )
+        }
+        .frame(height: 12)
     }
 }
 

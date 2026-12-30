@@ -646,6 +646,22 @@ public final class SceneCompositor: Sendable {
         let hasOut = state.outTransition.isActive
         let hasIn = state.inTransition.isActive
 
+        // True cross-dissolve directly blends outgoing -> incoming without dipping through black.
+        if (hasIn && state.inTransition.kind == .crossDissolve) || (hasOut && !hasIn && state.outTransition.kind == .crossDissolve) {
+            let p = hasIn ? state.inProgress(at: now) : state.outProgress(at: now)
+            if p >= 0.9999 {
+                return incoming.cropped(to: canvasRect)
+            }
+            if let dissolve = CIFilter(name: "CIDissolveTransition") {
+                dissolve.setValue(outgoing.cropped(to: canvasRect), forKey: kCIInputImageKey)
+                dissolve.setValue(incoming.cropped(to: canvasRect), forKey: kCIInputTargetImageKey)
+                dissolve.setValue(p, forKey: kCIInputTimeKey)
+                if let blended = dissolve.outputImage {
+                    return blended.cropped(to: canvasRect)
+                }
+            }
+        }
+
         if hasIn {
             var composite = CIImage(color: .black).cropped(to: canvasRect)
             let outP = state.outProgress(at: now)

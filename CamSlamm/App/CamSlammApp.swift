@@ -347,6 +347,7 @@ private struct CamSlammCommands: Commands {
             Button("Show Camera Effects Window") {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.cameraEffects, appState: appState)
             }
+                .keyboardShortcut(";", modifiers: [.command])
 
             Button("Select All Cameras (Split Screen)") { appState.selectAllCamerasSplitScreen() }
                 .keyboardShortcut("a", modifiers: [.option, .command])
@@ -358,6 +359,12 @@ private struct CamSlammCommands: Commands {
 
             Button("Mute / Unmute Primary Microphone") { appState.toggleMutePrimaryMic() }
                 .keyboardShortcut("m", modifiers: [.shift, .command])
+
+            Button("Stop Recent Sound Effect") { appState.stopMostRecentSoundEffect() }
+                .keyboardShortcut(".", modifiers: [.command])
+
+            Button("Pause / Continue Recent Sound Effect") { appState.togglePauseMostRecentSoundEffect() }
+                .keyboardShortcut(".", modifiers: [.option, .command])
         }
 
         // Window Panels, Window Layout & Move All Windows To
@@ -367,6 +374,7 @@ private struct CamSlammCommands: Commands {
             Button("Scenes Window") {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.scenes, appState: appState)
             }
+                .keyboardShortcut("[", modifiers: [.command])
 
             Button("Compositing Window") {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.overlays, appState: appState)

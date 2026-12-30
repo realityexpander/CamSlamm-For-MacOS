@@ -107,6 +107,8 @@ public final class AppState {
     public var isCameraSwitcherVisible: Bool = false
     public var isCameraEffectsVisible: Bool = false
     public var selectedCameraEffectsDeviceID: String? = nil
+    public var masterMixGain: Float = 1.0
+    public var isMasterMixMuted: Bool = false
     public private(set) var configuredAIProviders: [AIImageProvider] = []
     public private(set) var thumbnailPromptPresets: [ThumbnailPromptPreset] = []
 
@@ -884,10 +886,14 @@ public final class AppState {
             BuiltInEntry(keyCode: 15, mask: opt | cmd, description: "Resume Last Video"),
             // Camera & Mic menu
             BuiltInEntry(keyCode: 41, mask: shift | cmd, description: "Show Camera Switcher Window"),
+            BuiltInEntry(keyCode: 41, mask: cmd, description: "Show Camera Effects Window"),
             BuiltInEntry(keyCode: 0,  mask: opt | cmd, description: "Select All Cameras (Split Screen)"),
             BuiltInEntry(keyCode: 35, mask: shift | cmd, description: "Add Camera Picture-in-Picture"),
             BuiltInEntry(keyCode: 46, mask: shift | cmd, description: "Mute / Unmute Primary Microphone"),
+            BuiltInEntry(keyCode: 47, mask: cmd, description: "Stop Recent Sound Effect"),
+            BuiltInEntry(keyCode: 47, mask: opt | cmd, description: "Pause / Continue Recent Sound Effect"),
             // Window menu
+            BuiltInEntry(keyCode: 33, mask: cmd, description: "Scenes Window"),
             BuiltInEntry(keyCode: 30, mask: cmd, description: "Compositing Window"),
             BuiltInEntry(keyCode: 24, mask: cmd, description: "Sound Levels Window"),
             BuiltInEntry(keyCode: 39, mask: cmd, description: "Sound Effects Window"),
@@ -2802,6 +2808,10 @@ public final class AppState {
             cancelPreviewMode()
         case .nudgeOverlay(let dx, let dy):
             nudgeSelectedOverlay(dx: dx, dy: dy)
+        case .stopRecentSoundEffect:
+            stopMostRecentSoundEffect()
+        case .togglePauseRecentSoundEffect:
+            togglePauseMostRecentSoundEffect()
         }
     }
 
@@ -3218,5 +3228,20 @@ public final class AppState {
             soundEffectsEngine.togglePlayPause(for: matched)
         }
         return true
+    }
+
+    public func stopMostRecentSoundEffect() {
+        _ = soundEffectsEngine.stopMostRecent(in: activeProfile.soundEffects)
+    }
+
+    public func togglePauseMostRecentSoundEffect() {
+        _ = soundEffectsEngine.togglePauseMostRecent(in: activeProfile.soundEffects)
+    }
+
+    public func setMasterMix(gain: Float, isMuted: Bool) {
+        let clamped = max(0.0, min(2.0, gain))
+        masterMixGain = clamped
+        isMasterMixMuted = isMuted
+        audioMixer.updateMasterMix(gain: clamped, isMuted: isMuted)
     }
 }

@@ -1791,4 +1791,77 @@ final class Module5WorkspaceTests: XCTestCase {
         let sceneBAfterUndo = try XCTUnwrap(state.activeProfile.scenes.first(where: { $0.id == sceneB.id }))
         XCTAssertEqual(state.effectiveCameraEffect(for: camID, in: sceneBAfterUndo), CameraEffectConfig())
     }
+
+    @MainActor
+    func testBuild38CrossDissolveRecentSFXMasterMuteAndShortcuts() throws {
+        // 1. Cross Dissolve model, Codable, and SceneTransitionTransform
+        let cfg = SceneTransitionConfig(kind: .crossDissolve, durationSeconds: 2.5)
+        XCTAssertTrue(cfg.isActive)
+        XCTAssertEqual(cfg.kind.displayName(for: .in), "Cross Dissolve")
+        XCTAssertEqual(cfg.kind.shortLabel, "Cross Dissolve")
+        let encoded = try JSONEncoder().encode(cfg)
+        let decoded = try JSONDecoder().decode(SceneTransitionConfig.self, from: encoded)
+        XCTAssertEqual(decoded, cfg)
+
+        let midIn = SceneTransitionTransform.evaluate(
+            kind: .crossDissolve,
+            phase: .in,
+            progress: 0.5,
+            size: CGSize(width: 1920, height: 1080),
+            yAxisPointsUp: true
+        )
+        XCTAssertEqual(midIn.opacity, 0.5, accuracy: 0.001)
+        XCTAssertEqual(midIn.offsetX, 0, accuracy: 0.001)
+
+        // 2. KeyboardShortcutMonitor ⌘. and ⌘⌥. + built-in conflict checks for ⌘[, ⌘;, ⌘., ⌘⌥.
+        XCTAssertEqual(
+            KeyboardShortcutMonitor.resolveAction(charactersIgnoringModifiers: ".", keyCode: 47, modifierFlags: [.command]),
+            .stopRecentSoundEffect
+        )
+        XCTAssertEqual(
+            KeyboardShortcutMonitor.resolveAction(charactersIgnoringModifiers: ".", keyCode: 47, modifierFlags: [.command, .option]),
+            .togglePauseRecentSoundEffect
+        )
+        XCTAssertNotNil(AppState.builtInHotkeyConflictDescription(keyCode: 33, modifierMask: SoundEffectHotkey.commandBit))
+        XCTAssertNotNil(AppState.builtInHotkeyConflictDescription(keyCode: 41, modifierMask: SoundEffectHotkey.commandBit))
+        XCTAssertNotNil(AppState.builtInHotkeyConflictDescription(keyCode: 47, modifierMask: SoundEffectHotkey.commandBit))
+        XCTAssertNotNil(AppState.builtInHotkeyConflictDescription(
+            keyCode: 47,
+            modifierMask: SoundEffectHotkey.commandBit | SoundEffectHotkey.optionBit
+        ))
+
+        // 3. Recent Sound Effect stop & pause/continue + Master Mix mute/gain
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild38Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        let sfx1 = SoundEffectItem(name: "Intro", bookmark: Data("intro".utf8), folderID: nil, durationSeconds: 5.0)
+        let sfx2 = SoundEffectItem(name: "Stinger", bookmark: Data("stinger".utf8), folderID: nil, durationSeconds: 4.0)
+        state.addSoundEffectItem(sfx1)
+        state.addSoundEffectItem(sfx2)
+
+        state.soundEffectsEngine.play(item: sfx1)
+        state.soundEffectsEngine.play(item: sfx2)
+        XCTAssertEqual(state.soundEffectsEngine.mostRecentSoundEffectID, sfx2.id)
+
+        // ⌘⌥. pauses sfx2, then resumes sfx2
+        state.togglePauseMostRecentSoundEffect()
+        XCTAssertEqual(state.soundEffectsEngine.snapshot(for: sfx2).status, .paused)
+        state.togglePauseMostRecentSoundEffect()
+        XCTAssertEqual(state.soundEffectsEngine.snapshot(for: sfx2).status, .playing)
+
+        // ⌘. stops sfx2
+        state.stopMostRecentSoundEffect()
+        XCTAssertEqual(state.soundEffectsEngine.snapshot(for: sfx2).status, .stopped)
+
+        // Master Mix gain & mute update cleanly and silence output when muted
+        state.setMasterMix(gain: 1.5, isMuted: true)
+        XCTAssertEqual(state.masterMixGain, 1.5, accuracy: 0.001)
+        XCTAssertTrue(state.isMasterMixMuted)
+        state.setMasterMix(gain: 0.85, isMuted: false)
+        XCTAssertEqual(state.masterMixGain, 0.85, accuracy: 0.001)
+        XCTAssertFalse(state.isMasterMixMuted)
+    }
 }
