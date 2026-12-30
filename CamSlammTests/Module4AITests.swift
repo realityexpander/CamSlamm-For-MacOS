@@ -996,6 +996,7 @@ final class Module4AITests: XCTestCase {
 
     // MARK: - Build 26: Rec Time Format, 100-Char Title Limit & Draft Snapshot Retention
 
+    @MainActor
     func testBuild26RecordedAgoTitleLimitAndDraftSnapshotRetention() {
         let now = Date(timeIntervalSince1970: 1_700_200_000)
 
