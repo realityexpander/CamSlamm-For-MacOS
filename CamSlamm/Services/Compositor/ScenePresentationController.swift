@@ -105,6 +105,17 @@ public final class ScenePresentationController {
         }
     }
 
+    /// Applies a mutation to both `liveScene` and `stagedScene` (when present) regardless of lock state.
+    public func updateAllPresentationScenes(_ mutate: (inout Scene) -> Void) {
+        var live = liveScene
+        mutate(&live)
+        liveScene = live
+        if var staged = stagedScene {
+            mutate(&staged)
+            stagedScene = staged
+        }
+    }
+
     public func clearCompletedCrossDissolve(at now: TimeInterval) {
         guard let dissolve = activeCrossDissolve else { return }
         if dissolve.progress(at: now) >= 1.0 {

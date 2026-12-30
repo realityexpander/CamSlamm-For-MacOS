@@ -2246,7 +2246,7 @@ public final class AppState {
         if recordUndo {
             recordUndoSnapshot()
         }
-        _ = presentation.updateEditableScene { scene in
+        _ = presentation.updateEditableScene(ignoreLock: true) { scene in
             scene.cameraEffects[deviceID] = effect
         }
         commitEditableSceneIntoProfileIfLive()
@@ -2261,10 +2261,8 @@ public final class AppState {
         for idx in profile.scenes.indices {
             profile.scenes[idx].cameraEffects[deviceID] = effect
         }
-        presentation.liveScene.cameraEffects[deviceID] = effect
-        if var staged = presentation.stagedScene {
-            staged.cameraEffects[deviceID] = effect
-            presentation.stagedScene = staged
+        presentation.updateAllPresentationScenes { scene in
+            scene.cameraEffects[deviceID] = effect
         }
         activeProfile = profile
         statusBannerMessage = "Applied camera effects to all scenes."
