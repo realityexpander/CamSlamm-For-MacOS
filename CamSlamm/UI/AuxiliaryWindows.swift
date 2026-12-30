@@ -1447,7 +1447,7 @@ private final class LayerMiniPreviewStore {
     var cameraThumbnails: [String: CGImage] = [:]
 
     @ObservationIgnored private var inFlightMediaKeys: Set<String> = []
-    @ObservationIgnored private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    @ObservationIgnored private nonisolated static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     func refresh(appState: AppState) {
         let allLayers = appState.editableScene.layers + appState.activeProfile.globalLayers
@@ -1491,7 +1491,7 @@ private final class LayerMiniPreviewStore {
                 inFlightMediaKeys.insert(flightKey)
                 let layerID = layer.id
                 Task.detached(priority: .utility) {
-                    let result: (CGImage, Bool)? = try? BookmarkHelper.withResolvedBookmark(bookmark) { url in
+                    let result: (CGImage, Bool)? = (try? BookmarkHelper.withResolvedBookmark(bookmark) { url -> (CGImage, Bool)? in
                         let ext = url.pathExtension.lowercased()
                         if ext == "gif", let asset = try? AnimatedGIFLoader.load(from: url),
                            let midCI = asset.middleFrameImage,
@@ -1503,7 +1503,7 @@ private final class LayerMiniPreviewStore {
                             return (cg, false)
                         }
                         return nil
-                    }.result
+                    })?.value
                     await MainActor.run {
                         self.inFlightMediaKeys.remove(flightKey)
                         if let (cg, isGIF) = result {
@@ -1526,7 +1526,7 @@ private final class LayerMiniPreviewStore {
                 inFlightMediaKeys.insert(flightKey)
                 let layerID = layer.id
                 Task.detached(priority: .utility) {
-                    let cg: CGImage? = try? BookmarkHelper.withResolvedBookmark(bookmark) { url in
+                    let cg: CGImage? = (try? BookmarkHelper.withResolvedBookmark(bookmark) { url -> CGImage? in
                         let asset = AVURLAsset(url: url)
                         let generator = AVAssetImageGenerator(asset: asset)
                         generator.appliesPreferredTrackTransform = true
@@ -1536,7 +1536,7 @@ private final class LayerMiniPreviewStore {
                             return img
                         }
                         return try? generator.copyCGImage(at: .zero, actualTime: nil)
-                    }.result
+                    })?.value
                     await MainActor.run {
                         self.inFlightMediaKeys.remove(flightKey)
                         if let cg {
@@ -2082,7 +2082,8 @@ public struct OverlaysWindowView: View {
                 // 1. Grab 3-lines icon (fixed width so all columns align vertically)
                 Image(systemName: "line.3.horizontal")
                     .font(.caption2)
-                    .foregroundStyle(isFiltering ? .clear : .tertiary)
+                    .foregroundStyle(.tertiary)
+                    .opacity(isFiltering ? 0 : 1)
                     .frame(width: 12, alignment: .center)
 
                 // 2. Simplified B&W Object-type Icon (fixed width)
