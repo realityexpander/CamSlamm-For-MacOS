@@ -2007,7 +2007,19 @@ public final class AppState {
 
     public func deleteThumbnailPreset(id: UUID) {
         thumbnailPromptPresets.removeAll { $0.id == id }
+        for idx in profiles.indices where profiles[idx].defaultThumbnailPresetID == id {
+            var updated = profiles[idx]
+            updated.defaultThumbnailPresetID = nil
+            updateProfile(updated)
+        }
         persistThumbnailPresetsAsync()
+    }
+
+    public func setDefaultThumbnailPresetID(_ presetID: UUID?, forProfileID profileID: UUID? = nil) {
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }) else { return }
+        target.defaultThumbnailPresetID = presetID
+        updateProfile(target)
     }
 
     private func persistThumbnailPresetsAsync() {
@@ -2059,6 +2071,54 @@ public final class AppState {
         let targetID = profileID ?? activeProfileID
         guard var target = profiles.first(where: { $0.id == targetID }) else { return }
         target.defaultVideoDescriptionPresetID = presetID
+        updateProfile(target)
+    }
+
+    // MARK: - Per-Profile Video Tags Presets
+
+    @discardableResult
+    public func saveVideoTagsPreset(
+        name: String,
+        tags: [String],
+        forProfileID profileID: UUID? = nil
+    ) throws -> VideoTagsPreset {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw VideoTagsPresetError.emptyName
+        }
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }) else {
+            throw VideoTagsPresetError.emptyName
+        }
+        if target.videoTagsPresets.contains(where: { $0.name.caseInsensitiveCompare(trimmedName) == .orderedSame }) {
+            throw VideoTagsPresetError.duplicateName(trimmedName)
+        }
+        let normalizedTags = tags
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let created = VideoTagsPreset(
+            name: trimmedName,
+            tags: normalizedTags
+        )
+        target.videoTagsPresets.append(created)
+        updateProfile(target)
+        return created
+    }
+
+    public func deleteVideoTagsPreset(id: UUID, forProfileID profileID: UUID? = nil) {
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }) else { return }
+        target.videoTagsPresets.removeAll { $0.id == id }
+        if target.defaultVideoTagsPresetID == id {
+            target.defaultVideoTagsPresetID = nil
+        }
+        updateProfile(target)
+    }
+
+    public func setDefaultVideoTagsPresetID(_ presetID: UUID?, forProfileID profileID: UUID? = nil) {
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }) else { return }
+        target.defaultVideoTagsPresetID = presetID
         updateProfile(target)
     }
 

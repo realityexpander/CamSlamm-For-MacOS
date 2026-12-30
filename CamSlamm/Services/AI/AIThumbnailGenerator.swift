@@ -59,6 +59,13 @@ public enum ThumbnailImageProcessor {
         return (w, h)
     }
 
+    /// Returns `true` if `width / height` matches a 16:9 aspect ratio within `tolerance` (default ±0.02).
+    public static func isSixteenByNine(width: Int, height: Int, tolerance: Double = 0.02) -> Bool {
+        guard width > 0, height > 0 else { return false }
+        let ratio = Double(width) / Double(height)
+        return abs(ratio - (16.0 / 9.0)) <= tolerance
+    }
+
     /// Enforces that a prompt image is readable and its dimensions do not exceed `1280×1280`.
     @discardableResult
     public static func validatePromptImageDimensions(

@@ -149,6 +149,14 @@ public final class UploadQueueManager {
             durationSeconds = 0
         }
 
+        let defaultThumbnailPreset: ThumbnailPromptPreset?
+        if let defaultThumbID = profile.defaultThumbnailPresetID {
+            let presets = (try? await store.loadThumbnailPresets()) ?? []
+            defaultThumbnailPreset = presets.first(where: { $0.id == defaultThumbID })
+        } else {
+            defaultThumbnailPreset = nil
+        }
+
         let item = UploadQueueItem(
             profileID: profile.id,
             createdAt: createdDate,
@@ -158,10 +166,14 @@ public final class UploadQueueManager {
             fileSizeBytes: fileSize,
             title: "",
             description: profile.effectiveDefaultVideoDescription,
-            tags: profile.youtubeChannel?.defaultTags ?? [],
+            tags: profile.effectiveDefaultVideoTags,
             privacyStatus: profile.effectiveDefaultPrivacyStatus,
             categoryID: profile.effectiveDefaultCategoryID,
+            thumbnailPromptDescription: defaultThumbnailPreset?.promptDescription,
+            thumbnailPromptImages: defaultThumbnailPreset.flatMap { $0.images.isEmpty ? nil : $0.images },
+            selectedThumbnailPresetID: defaultThumbnailPreset?.id,
             selectedVideoDescriptionPresetID: profile.defaultVideoDescriptionPresetID,
+            selectedVideoTagsPresetID: profile.defaultVideoTagsPresetID,
             status: .draft
         )
         try await enqueue(item)
@@ -632,6 +644,20 @@ public final class UploadQueueManager {
         var item = items[idx]
         item.localThumbnailFilename = filename
         item.localThumbnailFilePath = sourceFilePath ?? destURL.path
+        item.thumbnailAttached = false
+        try await saveMutatedItem(item)
+        return item
+    }
+
+    /// Removes the assigned thumbnail from a queue item without deleting the user's original image file on disk.
+    @discardableResult
+    public func removeThumbnail(forItemID itemID: UUID) async throws -> UploadQueueItem {
+        guard let idx = items.firstIndex(where: { $0.id == itemID }) else {
+            throw UploadQueueError.itemNotFound(itemID)
+        }
+        var item = items[idx]
+        item.localThumbnailFilename = nil
+        item.localThumbnailFilePath = nil
         item.thumbnailAttached = false
         try await saveMutatedItem(item)
         return item

@@ -21,6 +21,9 @@ public struct Profile: Identifiable, Codable, Sendable {
     public var defaultPrivacyStatus: YouTubePrivacyStatus?
     public var videoDescriptionPresets: [VideoDescriptionPreset]
     public var defaultVideoDescriptionPresetID: UUID?
+    public var defaultThumbnailPresetID: UUID?
+    public var videoTagsPresets: [VideoTagsPreset]
+    public var defaultVideoTagsPresetID: UUID?
     public var soundEffectFolders: [SoundEffectFolder]
     public var soundEffects: [SoundEffectItem]
 
@@ -49,6 +52,14 @@ public struct Profile: Identifiable, Codable, Sendable {
         return youtubeChannel?.defaultDescriptionFooter ?? ""
     }
 
+    public var effectiveDefaultVideoTags: [String] {
+        if let defaultID = defaultVideoTagsPresetID,
+           let preset = videoTagsPresets.first(where: { $0.id == defaultID }) {
+            return preset.tags
+        }
+        return youtubeChannel?.defaultTags ?? []
+    }
+
     public init(
         id: UUID = UUID(),
         name: String,
@@ -67,6 +78,9 @@ public struct Profile: Identifiable, Codable, Sendable {
         defaultPrivacyStatus: YouTubePrivacyStatus? = nil,
         videoDescriptionPresets: [VideoDescriptionPreset] = [],
         defaultVideoDescriptionPresetID: UUID? = nil,
+        defaultThumbnailPresetID: UUID? = nil,
+        videoTagsPresets: [VideoTagsPreset] = [],
+        defaultVideoTagsPresetID: UUID? = nil,
         soundEffectFolders: [SoundEffectFolder] = [],
         soundEffects: [SoundEffectItem] = []
     ) {
@@ -87,6 +101,9 @@ public struct Profile: Identifiable, Codable, Sendable {
         self.defaultPrivacyStatus = defaultPrivacyStatus ?? youtubeChannel?.defaultPrivacyStatus
         self.videoDescriptionPresets = videoDescriptionPresets
         self.defaultVideoDescriptionPresetID = defaultVideoDescriptionPresetID
+        self.defaultThumbnailPresetID = defaultThumbnailPresetID
+        self.videoTagsPresets = videoTagsPresets
+        self.defaultVideoTagsPresetID = defaultVideoTagsPresetID
         self.soundEffectFolders = soundEffectFolders
         self.soundEffects = soundEffects
     }
@@ -109,6 +126,9 @@ public struct Profile: Identifiable, Codable, Sendable {
         case defaultPrivacyStatus
         case videoDescriptionPresets
         case defaultVideoDescriptionPresetID
+        case defaultThumbnailPresetID
+        case videoTagsPresets
+        case defaultVideoTagsPresetID
         case soundEffectFolders
         case soundEffects
     }
@@ -140,6 +160,9 @@ public struct Profile: Identifiable, Codable, Sendable {
         }
         videoDescriptionPresets = try c.decodeIfPresent([VideoDescriptionPreset].self, forKey: .videoDescriptionPresets) ?? []
         defaultVideoDescriptionPresetID = try c.decodeIfPresent(UUID.self, forKey: .defaultVideoDescriptionPresetID)
+        defaultThumbnailPresetID = try c.decodeIfPresent(UUID.self, forKey: .defaultThumbnailPresetID)
+        videoTagsPresets = try c.decodeIfPresent([VideoTagsPreset].self, forKey: .videoTagsPresets) ?? []
+        defaultVideoTagsPresetID = try c.decodeIfPresent(UUID.self, forKey: .defaultVideoTagsPresetID)
         soundEffectFolders = try c.decodeIfPresent([SoundEffectFolder].self, forKey: .soundEffectFolders) ?? []
         soundEffects = try c.decodeIfPresent([SoundEffectItem].self, forKey: .soundEffects) ?? []
     }
@@ -719,6 +742,39 @@ public enum VideoDescriptionPresetError: Error, LocalizedError, Equatable, Senda
     }
 }
 
+public struct VideoTagsPreset: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var tags: [String]
+    public var createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        tags: [String],
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.tags = tags
+        self.createdAt = createdAt
+    }
+}
+
+public enum VideoTagsPresetError: Error, LocalizedError, Equatable, Sendable {
+    case emptyName
+    case duplicateName(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyName:
+            return "Please enter a unique name for the tags preset."
+        case .duplicateName(let name):
+            return "A tags preset named \"\(name)\" already exists in this profile. Please enter a unique name."
+        }
+    }
+}
+
 public struct YouTubeDescriptionValidationResult: Equatable, Sendable {
     public let illegalRanges: [NSRange]
     public let warnings: [String]
@@ -852,6 +908,7 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
     public var thumbnailPromptImages: [ThumbnailPromptImageRef]?
     public var selectedThumbnailPresetID: UUID?
     public var selectedVideoDescriptionPresetID: UUID?
+    public var selectedVideoTagsPresetID: UUID?
     public var localThumbnailFilename: String?
     public var localThumbnailFilePath: String?
     public var generatedThumbnailFilenames: [String]?
@@ -930,6 +987,7 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         thumbnailPromptImages: [ThumbnailPromptImageRef]? = nil,
         selectedThumbnailPresetID: UUID? = nil,
         selectedVideoDescriptionPresetID: UUID? = nil,
+        selectedVideoTagsPresetID: UUID? = nil,
         localThumbnailFilename: String? = nil,
         localThumbnailFilePath: String? = nil,
         generatedThumbnailFilenames: [String]? = nil,
@@ -960,6 +1018,7 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         self.thumbnailPromptImages = thumbnailPromptImages
         self.selectedThumbnailPresetID = selectedThumbnailPresetID
         self.selectedVideoDescriptionPresetID = selectedVideoDescriptionPresetID
+        self.selectedVideoTagsPresetID = selectedVideoTagsPresetID
         self.localThumbnailFilename = localThumbnailFilename
         self.localThumbnailFilePath = localThumbnailFilePath
         self.generatedThumbnailFilenames = generatedThumbnailFilenames
@@ -989,7 +1048,8 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
                 return Array(imgs.prefix(ThumbnailPromptImageRef.maxAllowedCount))
             }(),
             selectedThumbnailPresetID: selectedThumbnailPresetID,
-            selectedVideoDescriptionPresetID: selectedVideoDescriptionPresetID
+            selectedVideoDescriptionPresetID: selectedVideoDescriptionPresetID,
+            selectedVideoTagsPresetID: selectedVideoTagsPresetID
         )
     }
 }
@@ -1007,6 +1067,7 @@ public struct UploadQueueDraftSnapshot: Equatable, Sendable {
     public var thumbnailPromptImages: [ThumbnailPromptImageRef]?
     public var selectedThumbnailPresetID: UUID?
     public var selectedVideoDescriptionPresetID: UUID?
+    public var selectedVideoTagsPresetID: UUID?
 
     public init(
         title: String,
@@ -1017,7 +1078,8 @@ public struct UploadQueueDraftSnapshot: Equatable, Sendable {
         thumbnailPromptDescription: String?,
         thumbnailPromptImages: [ThumbnailPromptImageRef]?,
         selectedThumbnailPresetID: UUID?,
-        selectedVideoDescriptionPresetID: UUID?
+        selectedVideoDescriptionPresetID: UUID?,
+        selectedVideoTagsPresetID: UUID? = nil
     ) {
         self.title = title
         self.description = description
@@ -1028,6 +1090,7 @@ public struct UploadQueueDraftSnapshot: Equatable, Sendable {
         self.thumbnailPromptImages = thumbnailPromptImages
         self.selectedThumbnailPresetID = selectedThumbnailPresetID
         self.selectedVideoDescriptionPresetID = selectedVideoDescriptionPresetID
+        self.selectedVideoTagsPresetID = selectedVideoTagsPresetID
     }
 }
 

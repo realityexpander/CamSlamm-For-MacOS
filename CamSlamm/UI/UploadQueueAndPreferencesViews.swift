@@ -493,6 +493,15 @@ private struct PendingOversizedPromptImport: Identifiable {
     let relinkIndex: Int?
 }
 
+private struct PendingThumbnailImageImport: Identifiable {
+    let id = UUID()
+    let url: URL
+    let bookmark: Data?
+    let rawData: Data
+    let width: Int
+    let height: Int
+}
+
 private struct UploadQueueItemInspector: View {
     @Bindable var appState: AppState
     let item: UploadQueueItem
@@ -518,6 +527,9 @@ private struct UploadQueueItemInspector: View {
     @State private var isSyncingFields: Bool = false
     @State private var moviePickerTarget: MovieFramePickerTarget?
 
+    @State private var pendingAspectRatioThumbnail: PendingThumbnailImageImport?
+    @State private var pendingOversizedThumbnail: PendingThumbnailImageImport?
+
     @State private var pendingOversizedImport: PendingOversizedPromptImport?
     @State private var isReducingPromptImages: Bool = false
     @State private var reductionCompletedCount: Int = 0
@@ -539,6 +551,13 @@ private struct UploadQueueItemInspector: View {
     @State private var showDeleteDescriptionPresetSheet: Bool = false
     @State private var descriptionPresetIDToDelete: UUID?
 
+    @State private var selectedTagsPresetID: UUID?
+    @State private var showSaveTagsPresetSheet: Bool = false
+    @State private var newTagsPresetName: String = ""
+    @State private var saveTagsPresetError: String?
+    @State private var showDeleteTagsPresetSheet: Bool = false
+    @State private var tagsPresetIDToDelete: UUID?
+
     private var itemProfile: Profile {
         appState.profiles.first(where: { $0.id == item.profileID }) ?? appState.activeProfile
     }
@@ -551,6 +570,11 @@ private struct UploadQueueItemInspector: View {
     private var activeDescriptionPresetName: String? {
         guard let id = selectedDescriptionPresetID else { return nil }
         return itemProfile.videoDescriptionPresets.first(where: { $0.id == id })?.name
+    }
+
+    private var activeTagsPresetName: String? {
+        guard let id = selectedTagsPresetID else { return nil }
+        return itemProfile.videoTagsPresets.first(where: { $0.id == id })?.name
     }
 
     private var thumbnailHoverPath: String {
@@ -591,6 +615,10 @@ private struct UploadQueueItemInspector: View {
                                         Button("Reveal in Finder...") {
                                             revealMainThumbnailInFinder()
                                         }
+                                        Divider()
+                                        Button("Remove Image", role: .destructive) {
+                                            removeMainThumbnail()
+                                        }
                                     }
                             } else {
                                 ZStack {
@@ -620,9 +648,17 @@ private struct UploadQueueItemInspector: View {
 
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 10) {
-                            Button("Transcribe & Draft Metadata") {
+                            Button {
                                 runTranscribeAndDraft()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text("Transcribe & Draft Metadata")
+                                    Text("⌘T")
+                                        .font(.caption.weight(.semibold))
+                                        .opacity(0.75)
+                                }
                             }
+                            .keyboardShortcut("t", modifiers: [.command])
                             .disabled(item.status == .transcribing || item.status == .uploading)
 
                             Toggle("Auto-generate upon end of recording", isOn: Binding(
@@ -643,7 +679,7 @@ private struct UploadQueueItemInspector: View {
                             }
                             .disabled(item.status == .generatingThumbnail || item.status == .uploading)
 
-                            Toggle("Auto generate thumbnail upon end of transcription", isOn: Binding(
+                            Toggle("Auto-generate thumbnail after transcription", isOn: Binding(
                                 get: { itemProfile.autoGenerateThumbnailAfterTranscription },
                                 set: { enabled in
                                     var updated = itemProfile
@@ -739,8 +775,8 @@ private struct UploadQueueItemInspector: View {
                     }
                 }
 
-                TextField("Tags (comma separated)", text: $tagsText)
-                    .textFieldStyle(.roundedBorder)
+                // Tags section with per-Profile Presets & Default checkbox
+                tagsSection
 
                 // Video Content Description section with live YouTube illegal-text highlighting & per-Profile Presets
                 videoContentDescriptionSection
@@ -912,9 +948,78 @@ private struct UploadQueueItemInspector: View {
                 }
             )
         }
+        .sheet(isPresented: $showSaveTagsPresetSheet) {
+            SaveVideoTagsPresetSheet(
+                presetName: $newTagsPresetName,
+                errorMessage: $saveTagsPresetError,
+                profileName: itemProfile.name,
+                tagCount: parsedTags(from: tagsText).count,
+                onSave: {
+                    do {
+                        let created = try appState.saveVideoTagsPreset(
+                            name: newTagsPresetName,
+                            tags: parsedTags(from: tagsText),
+                            forProfileID: itemProfile.id
+                        )
+                        selectedTagsPresetID = created.id
+                        showSaveTagsPresetSheet = false
+                    } catch {
+                        saveTagsPresetError = error.localizedDescription
+                    }
+                }
+            )
+        }
+        .sheet(isPresented: $showDeleteTagsPresetSheet) {
+            DeleteVideoTagsPresetSheet(
+                presets: itemProfile.videoTagsPresets,
+                selectedID: $tagsPresetIDToDelete,
+                onDelete: { id in
+                    appState.deleteVideoTagsPreset(id: id, forProfileID: itemProfile.id)
+                    if selectedTagsPresetID == id {
+                        selectedTagsPresetID = nil
+                    }
+                    showDeleteTagsPresetSheet = false
+                }
+            )
+        }
+        .alert(
+            "Aspect Ratio Warning",
+            isPresented: Binding(
+                get: { pendingAspectRatioThumbnail != nil },
+                set: { if !$0 { pendingAspectRatioThumbnail = nil } }
+            ),
+            presenting: pendingAspectRatioThumbnail
+        ) { candidate in
+            Button("Cancel", role: .cancel) {
+                pendingAspectRatioThumbnail = nil
+            }
+            Button("OK") {
+                pendingAspectRatioThumbnail = nil
+                continueThumbnailImageImport(candidate)
+            }
+        } message: { candidate in
+            Text("The aspect ratio is not 16x9 aspect ratio (\(candidate.width)×\(candidate.height)). Do you want to continue?")
+        }
+        .sheet(item: $pendingOversizedThumbnail) { candidate in
+            OversizedPromptImagesSheet(
+                oversizedFilenames: ["\(candidate.url.lastPathComponent) (\(candidate.width)×\(candidate.height))"],
+                secondaryButtonTitle: "Import As-is",
+                detailText: "Choose \"Reduce\" to proportionally scale this image to fit inside 1280×1280 and save a \"_reduced\" copy in the video's folder, or \"Import As-is\" to use the whole file unreduced.",
+                onReduce: {
+                    pendingOversizedThumbnail = nil
+                    startReducingThumbnailImage(candidate)
+                },
+                onIgnore: {
+                    pendingOversizedThumbnail = nil
+                    commitThumbnailImage(rawData: candidate.rawData, sourceFilePath: candidate.url.path)
+                }
+            )
+        }
         .sheet(item: $pendingOversizedImport) { batch in
             OversizedPromptImagesSheet(
                 oversizedFilenames: batch.oversizedFilenames,
+                secondaryButtonTitle: "Ignore",
+                detailText: "Choose \"Reduce\" to proportionally scale \(batch.oversizedFilenames.count == 1 ? "this image" : "these images") to fit inside 1280×1280 and save \"_reduced\" copies in the video's folder, or \"Ignore\" to skip \(batch.oversizedFilenames.count == 1 ? "it" : "them").",
                 onReduce: {
                     pendingOversizedImport = nil
                     startReducingPromptImages(batch)
@@ -1074,16 +1179,125 @@ private struct UploadQueueItemInspector: View {
         descriptionText = preset.descriptionText
     }
 
+    // MARK: - Section 9: Tags Section (Per-Profile Presets + Default)
+
+    private func parsedTags(from raw: String) -> [String] {
+        raw.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private var tagsSection: some View {
+        let presets = itemProfile.videoTagsPresets
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Label("Tags", systemImage: "tag")
+                    .font(.subheadline.bold())
+
+                Spacer(minLength: 12)
+
+                Toggle("Default", isOn: Binding(
+                    get: {
+                        guard let selectedID = selectedTagsPresetID else { return false }
+                        return itemProfile.defaultVideoTagsPresetID == selectedID
+                    },
+                    set: { isDefault in
+                        guard let selectedID = selectedTagsPresetID else { return }
+                        if isDefault {
+                            appState.setDefaultVideoTagsPresetID(selectedID, forProfileID: itemProfile.id)
+                        } else if itemProfile.defaultVideoTagsPresetID == selectedID {
+                            appState.setDefaultVideoTagsPresetID(nil, forProfileID: itemProfile.id)
+                        }
+                    }
+                ))
+                .toggleStyle(.checkbox)
+                .disabled(selectedTagsPresetID == nil)
+                .help("Automatically use this tags preset for future recordings in \"\(itemProfile.name)\"")
+
+                Menu {
+                    ForEach(presets) { preset in
+                        Button {
+                            applyTagsPreset(preset)
+                        } label: {
+                            HStack {
+                                Text(preset.name + (itemProfile.defaultVideoTagsPresetID == preset.id ? " (Default)" : ""))
+                                if selectedTagsPresetID == preset.id {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+
+                    if !presets.isEmpty {
+                        Divider()
+                    }
+
+                    Button("Save Preset...") {
+                        newTagsPresetName = ""
+                        saveTagsPresetError = nil
+                        showSaveTagsPresetSheet = true
+                    }
+
+                    Button("Delete Preset...") {
+                        tagsPresetIDToDelete = selectedTagsPresetID ?? presets.first?.id
+                        showDeleteTagsPresetSheet = true
+                    }
+                    .disabled(presets.isEmpty)
+                } label: {
+                    if let activeTagsPresetName {
+                        Label("Preset: \(activeTagsPresetName)", systemImage: "slider.horizontal.3")
+                    } else {
+                        Label("Preset", systemImage: "slider.horizontal.3")
+                    }
+                }
+                .menuStyle(.borderedButton)
+                .fixedSize()
+            }
+
+            TextField("Tags (comma separated)", text: $tagsText)
+                .textFieldStyle(.roundedBorder)
+        }
+        .padding(12)
+        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.secondary.opacity(0.22), lineWidth: 1)
+        )
+    }
+
+    private func applyTagsPreset(_ preset: VideoTagsPreset) {
+        selectedTagsPresetID = preset.id
+        tagsText = preset.tags.joined(separator: ", ")
+    }
+
     // MARK: - Section 7: AI Thumbnail Prompt UI
 
     private var aiThumbnailPromptSection: some View {
         let _ = promptImagesRevision
         return VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 10) {
                 Label("AI Thumbnail Prompt", systemImage: "wand.and.stars")
                     .font(.subheadline.bold())
 
                 Spacer(minLength: 12)
+
+                Toggle("Default", isOn: Binding(
+                    get: {
+                        guard let selectedID = selectedPresetID else { return false }
+                        return itemProfile.defaultThumbnailPresetID == selectedID
+                    },
+                    set: { isDefault in
+                        guard let selectedID = selectedPresetID else { return }
+                        if isDefault {
+                            appState.setDefaultThumbnailPresetID(selectedID, forProfileID: itemProfile.id)
+                        } else if itemProfile.defaultThumbnailPresetID == selectedID {
+                            appState.setDefaultThumbnailPresetID(nil, forProfileID: itemProfile.id)
+                        }
+                    }
+                ))
+                .toggleStyle(.checkbox)
+                .disabled(selectedPresetID == nil)
+                .help("Automatically use this AI thumbnail prompt preset for future recordings in \"\(itemProfile.name)\"")
 
                 Menu {
                     ForEach(appState.thumbnailPromptPresets) { preset in
@@ -1091,7 +1305,7 @@ private struct UploadQueueItemInspector: View {
                             applyPreset(preset)
                         } label: {
                             HStack {
-                                Text(preset.name)
+                                Text(preset.name + (itemProfile.defaultThumbnailPresetID == preset.id ? " (Default)" : ""))
                                 if selectedPresetID == preset.id {
                                     Image(systemName: "checkmark")
                                 }
@@ -1126,7 +1340,7 @@ private struct UploadQueueItemInspector: View {
             }
 
             // 7a & 7b: Expandable multi-line Thumbnail Description text block
-            Text("Thumbnail Description")
+            Text("Thumbnail description for AI generation prompt")
                 .font(.caption.bold())
                 .foregroundStyle(.secondary)
 
@@ -1609,21 +1823,18 @@ private struct UploadQueueItemInspector: View {
     }
 
     private var currentDraftSnapshot: UploadQueueDraftSnapshot {
-        let parsedTags = tagsText
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
         let trimmedPrompt = thumbnailPromptDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         return UploadQueueDraftSnapshot(
             title: YouTubeTitleValidator.clamp(title),
             description: descriptionText,
-            tags: parsedTags,
+            tags: parsedTags(from: tagsText),
             privacyStatus: privacyStatus,
             categoryID: categoryID,
             thumbnailPromptDescription: trimmedPrompt.isEmpty ? nil : thumbnailPromptDescription,
             thumbnailPromptImages: promptImages.isEmpty ? nil : Array(promptImages.prefix(ThumbnailPromptImageRef.maxAllowedCount)),
             selectedThumbnailPresetID: selectedPresetID,
-            selectedVideoDescriptionPresetID: selectedDescriptionPresetID
+            selectedVideoDescriptionPresetID: selectedDescriptionPresetID,
+            selectedVideoTagsPresetID: selectedTagsPresetID
         )
     }
 
@@ -1638,6 +1849,7 @@ private struct UploadQueueItemInspector: View {
         promptImages = item.thumbnailPromptImages ?? []
         selectedPresetID = item.selectedThumbnailPresetID
         selectedDescriptionPresetID = item.selectedVideoDescriptionPresetID
+        selectedTagsPresetID = item.selectedVideoTagsPresetID
         hoveredPromptImageID = nil
         thumbnailSavedBanner = nil
         actionError = nil
@@ -1651,7 +1863,7 @@ private struct UploadQueueItemInspector: View {
         var copy = item
         copy.title = YouTubeTitleValidator.clamp(title)
         copy.description = descriptionText
-        copy.tags = tagsText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        copy.tags = parsedTags(from: tagsText)
         copy.privacyStatus = privacyStatus
         copy.categoryID = categoryID
         let trimmedPrompt = thumbnailPromptDescription.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1659,6 +1871,7 @@ private struct UploadQueueItemInspector: View {
         copy.thumbnailPromptImages = promptImages.isEmpty ? nil : Array(promptImages.prefix(ThumbnailPromptImageRef.maxAllowedCount))
         copy.selectedThumbnailPresetID = selectedPresetID
         copy.selectedVideoDescriptionPresetID = selectedDescriptionPresetID
+        copy.selectedVideoTagsPresetID = selectedTagsPresetID
         return copy
     }
 
@@ -1802,23 +2015,110 @@ private struct UploadQueueItemInspector: View {
             }
             do {
                 let rawData = try Data(contentsOf: url)
-                let chosenPath = url.path
-                Task {
-                    do {
-                        _ = try await appState.uploadQueueManager.setThumbnailImageData(
-                            rawData,
-                            sourceFilePath: chosenPath,
-                            forItemID: item.id
-                        )
-                        resolvedThumbnailPath = chosenPath
-                        loadThumbnailPreview()
-                        actionError = nil
-                    } catch {
-                        actionError = error.localizedDescription
-                    }
+                guard !rawData.isEmpty,
+                      let dims = ThumbnailImageProcessor.pixelDimensions(of: rawData) else {
+                    actionError = "Could not read image dimensions for \"\(url.lastPathComponent)\"."
+                    return
+                }
+                let bookmark = try? BookmarkHelper.createBookmark(for: url)
+                let candidate = PendingThumbnailImageImport(
+                    url: url,
+                    bookmark: bookmark,
+                    rawData: rawData,
+                    width: dims.width,
+                    height: dims.height
+                )
+                if !ThumbnailImageProcessor.isSixteenByNine(width: dims.width, height: dims.height) {
+                    pendingAspectRatioThumbnail = candidate
+                } else {
+                    continueThumbnailImageImport(candidate)
                 }
             } catch {
                 actionError = "Could not read image file: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func continueThumbnailImageImport(_ candidate: PendingThumbnailImageImport) {
+        if candidate.width > ThumbnailPromptImageRef.maxPixelWidth
+            || candidate.height > ThumbnailPromptImageRef.maxPixelHeight {
+            pendingOversizedThumbnail = candidate
+        } else {
+            commitThumbnailImage(rawData: candidate.rawData, sourceFilePath: candidate.url.path)
+        }
+    }
+
+    private func commitThumbnailImage(rawData: Data, sourceFilePath: String) {
+        Task {
+            do {
+                _ = try await appState.uploadQueueManager.setThumbnailImageData(
+                    rawData,
+                    sourceFilePath: sourceFilePath,
+                    forItemID: item.id
+                )
+                resolvedThumbnailPath = sourceFilePath
+                loadThumbnailPreview()
+                actionError = nil
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func startReducingThumbnailImage(_ candidate: PendingThumbnailImageImport) {
+        reductionTask?.cancel()
+        reductionCompletedCount = 0
+        reductionTotalCount = 1
+        reductionCurrentFilename = candidate.url.lastPathComponent
+        isReducingPromptImages = true
+
+        let itemSnapshot = item
+        let folderBookmark = itemProfile.outputFolderBookmark
+
+        reductionTask = Task { @MainActor in
+            var writtenURL: URL?
+            do {
+                try Task.checkCancellation()
+                let saved = try await appState.uploadQueueManager.saveReducedPromptImage(
+                    sourceURL: candidate.url,
+                    sourceBookmark: candidate.bookmark,
+                    forItem: itemSnapshot,
+                    outputFolderBookmark: folderBookmark
+                )
+                writtenURL = saved.savedURL
+                try Task.checkCancellation()
+                let reducedData = try Data(contentsOf: saved.savedURL)
+                reductionCompletedCount = 1
+                isReducingPromptImages = false
+                reductionTask = nil
+                commitThumbnailImage(rawData: reducedData, sourceFilePath: saved.savedURL.path)
+            } catch is CancellationError {
+                if let writtenURL {
+                    try? FileManager.default.removeItem(at: writtenURL)
+                }
+                isReducingPromptImages = false
+                reductionTask = nil
+            } catch {
+                if let writtenURL {
+                    try? FileManager.default.removeItem(at: writtenURL)
+                }
+                isReducingPromptImages = false
+                reductionTask = nil
+                actionError = "Failed to reduce thumbnail image: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func removeMainThumbnail() {
+        Task {
+            do {
+                _ = try await appState.uploadQueueManager.removeThumbnail(forItemID: item.id)
+                thumbnailNSImage = nil
+                resolvedThumbnailPath = nil
+                thumbnailSavedBanner = nil
+                actionError = nil
+            } catch {
+                actionError = error.localizedDescription
             }
         }
     }
@@ -1917,6 +2217,8 @@ private struct UploadQueueItemInspector: View {
 
 private struct OversizedPromptImagesSheet: View {
     let oversizedFilenames: [String]
+    var secondaryButtonTitle: String = "Ignore"
+    var detailText: String? = nil
     let onReduce: () -> Void
     let onIgnore: () -> Void
 
@@ -1953,12 +2255,12 @@ private struct OversizedPromptImagesSheet: View {
             .frame(maxHeight: 140)
             .background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
 
-            Text("Choose \"Reduce\" to proportionally scale \(oversizedFilenames.count == 1 ? "this image" : "these images") to fit inside 1280×1280 and save \"_reduced\" copies in the video's folder, or \"Ignore\" to skip \(oversizedFilenames.count == 1 ? "it" : "them").")
+            Text(detailText ?? "Choose \"Reduce\" to proportionally scale \(oversizedFilenames.count == 1 ? "this image" : "these images") to fit inside 1280×1280 and save \"_reduced\" copies in the video's folder, or \"\(secondaryButtonTitle)\" to skip \(oversizedFilenames.count == 1 ? "it" : "them").")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             HStack {
-                Button("Ignore") {
+                Button(secondaryButtonTitle) {
                     onIgnore()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -2389,6 +2691,95 @@ private struct DeleteVideoDescriptionPresetSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Delete Video Content Description Preset")
+                .font(.headline)
+
+            Picker("Preset", selection: $selectedID) {
+                ForEach(presets) { preset in
+                    Text(preset.name).tag(Optional(preset.id))
+                }
+            }
+
+            HStack {
+                Button("Cancel") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button("Delete Preset", role: .destructive) {
+                    if let id = selectedID {
+                        onDelete(id)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .disabled(selectedID == nil)
+            }
+        }
+        .padding(18)
+        .frame(width: 400)
+    }
+}
+
+private struct SaveVideoTagsPresetSheet: View {
+    @Binding var presetName: String
+    @Binding var errorMessage: String?
+    let profileName: String
+    let tagCount: Int
+    let onSave: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Save Video Tags Preset")
+                .font(.headline)
+
+            Text("Saves \(tagCount) tag\(tagCount == 1 ? "" : "s") to profile \"\(profileName)\". Preset names must be unique.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            TextField("Unique Preset Name", text: $presetName)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    onSave()
+                }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            HStack {
+                Button("Cancel") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button("Save Preset") {
+                    onSave()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 400)
+    }
+}
+
+private struct DeleteVideoTagsPresetSheet: View {
+    let presets: [VideoTagsPreset]
+    @Binding var selectedID: UUID?
+    let onDelete: (UUID) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Delete Video Tags Preset")
                 .font(.headline)
 
             Picker("Preset", selection: $selectedID) {

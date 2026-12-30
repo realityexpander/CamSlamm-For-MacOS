@@ -434,7 +434,14 @@ public final class RecordingEngine: Sendable {
             cameraFrameFilename = try? await persistCameraFrameJPEG(cameraFrame)
         }
 
-        let channelConfig = session.profile.youtubeChannel
+        let defaultThumbnailPreset: ThumbnailPromptPreset?
+        if let defaultThumbID = session.profile.defaultThumbnailPresetID {
+            let presets = (try? await store.loadThumbnailPresets()) ?? []
+            defaultThumbnailPreset = presets.first(where: { $0.id == defaultThumbID })
+        } else {
+            defaultThumbnailPreset = nil
+        }
+
         let recordedFilename = session.fileURL.lastPathComponent
         let queueItem = UploadQueueItem(
             profileID: session.profile.id,
@@ -444,11 +451,15 @@ public final class RecordingEngine: Sendable {
             fileSizeBytes: fileSize,
             title: "",
             description: session.profile.effectiveDefaultVideoDescription,
-            tags: channelConfig?.defaultTags ?? [],
+            tags: session.profile.effectiveDefaultVideoTags,
             // Explicit privacyStatus per Nov 2026 YouTube API rules (never rely on API default).
             privacyStatus: session.profile.effectiveDefaultPrivacyStatus,
             categoryID: session.profile.effectiveDefaultCategoryID,
+            thumbnailPromptDescription: defaultThumbnailPreset?.promptDescription,
+            thumbnailPromptImages: defaultThumbnailPreset.flatMap { $0.images.isEmpty ? nil : $0.images },
+            selectedThumbnailPresetID: defaultThumbnailPreset?.id,
             selectedVideoDescriptionPresetID: session.profile.defaultVideoDescriptionPresetID,
+            selectedVideoTagsPresetID: session.profile.defaultVideoTagsPresetID,
             cameraFrameFilename: cameraFrameFilename,
             status: .draft
         )

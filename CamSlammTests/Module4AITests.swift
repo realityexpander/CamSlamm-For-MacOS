@@ -1069,6 +1069,87 @@ final class Module4AITests: XCTestCase {
         XCTAssertNotEqual(edited, item.draftSnapshot)
         XCTAssertEqual(item.sidebarDisplayTitle, "Original Title")
     }
+
+    // MARK: - Build 27: 16:9 Aspect Ratio, Remove Thumbnail, AI Prompt Default & Tags Presets
+
+    @MainActor
+    func testBuild27AspectRatioRemoveThumbnailDefaultPromptPresetAndTagsPresets() async throws {
+        // 1. 16:9 aspect ratio validation
+        XCTAssertTrue(ThumbnailImageProcessor.isSixteenByNine(width: 1280, height: 720))
+        XCTAssertTrue(ThumbnailImageProcessor.isSixteenByNine(width: 1920, height: 1080))
+        XCTAssertTrue(ThumbnailImageProcessor.isSixteenByNine(width: 3840, height: 2160))
+        XCTAssertFalse(ThumbnailImageProcessor.isSixteenByNine(width: 1024, height: 1024))
+        XCTAssertFalse(ThumbnailImageProcessor.isSixteenByNine(width: 1600, height: 1200))
+        XCTAssertFalse(ThumbnailImageProcessor.isSixteenByNine(width: 0, height: 720))
+
+        // 2. Setup isolated temp store & AppState
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild27Test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = JSONStore(baseDirectory: tempDir)
+        let state = AppState(store: store, apiKeyStorage: InMemoryAPIKeyStorage())
+        let profileID = state.activeProfile.id
+
+        // 3. Per-Profile Tags Presets: save, duplicate rejection, default, auto-populate on import, delete
+        let tagsPreset = try state.saveVideoTagsPreset(
+            name: "Dev Vlog Tags",
+            tags: ["swift", "macos", "camslamm"],
+            forProfileID: profileID
+        )
+        XCTAssertThrowsError(
+            try state.saveVideoTagsPreset(name: "dev vlog tags", tags: ["dup"], forProfileID: profileID)
+        ) { error in
+            XCTAssertEqual(error as? VideoTagsPresetError, .duplicateName("dev vlog tags"))
+        }
+        state.setDefaultVideoTagsPresetID(tagsPreset.id, forProfileID: profileID)
+        XCTAssertEqual(state.activeProfile.effectiveDefaultVideoTags, ["swift", "macos", "camslamm"])
+
+        // 4. AI Thumbnail Prompt Default Preset: save, persist, set default, auto-populate on import
+        let thumbPreset = try state.saveThumbnailPreset(
+            name: "Bold Tech Style",
+            promptDescription: "High contrast cyan & yellow split layout",
+            images: []
+        )
+        try await store.saveThumbnailPresets(state.thumbnailPromptPresets)
+        state.setDefaultThumbnailPresetID(thumbPreset.id, forProfileID: profileID)
+        XCTAssertEqual(state.activeProfile.defaultThumbnailPresetID, thumbPreset.id)
+
+        // 5. Importing a video auto-applies default Tags Preset and default AI Thumbnail Preset
+        let videoURL = tempDir.appendingPathComponent("Demo_27.mov")
+        try Data([0x00, 0x01, 0x02]).write(to: videoURL)
+        let imported = try await state.uploadQueueManager.importVideoFile(
+            url: videoURL,
+            profile: state.activeProfile
+        )
+        XCTAssertEqual(imported.tags, ["swift", "macos", "camslamm"])
+        XCTAssertEqual(imported.selectedVideoTagsPresetID, tagsPreset.id)
+        XCTAssertEqual(imported.thumbnailPromptDescription, "High contrast cyan & yellow split layout")
+        XCTAssertEqual(imported.selectedThumbnailPresetID, thumbPreset.id)
+
+        // 6. Set thumbnail then Remove Image clears thumbnail fields without deleting original image file
+        let sampleImageURL = tempDir.appendingPathComponent("thumb_source.png")
+        try Self.makeSyntheticPNG(width: 1280, height: 720).write(to: sampleImageURL)
+        let withThumb = try await state.uploadQueueManager.setThumbnailImageData(
+            try Data(contentsOf: sampleImageURL),
+            sourceFilePath: sampleImageURL.path,
+            forItemID: imported.id
+        )
+        XCTAssertNotNil(withThumb.localThumbnailFilename)
+        XCTAssertEqual(withThumb.localThumbnailFilePath, sampleImageURL.path)
+
+        let cleared = try await state.uploadQueueManager.removeThumbnail(forItemID: imported.id)
+        XCTAssertNil(cleared.localThumbnailFilename)
+        XCTAssertNil(cleared.localThumbnailFilePath)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sampleImageURL.path))
+
+        // 7. Deleting presets clears their Default references on Profile
+        state.deleteVideoTagsPreset(id: tagsPreset.id, forProfileID: profileID)
+        XCTAssertNil(state.activeProfile.defaultVideoTagsPresetID)
+        state.deleteThumbnailPreset(id: thumbPreset.id)
+        XCTAssertNil(state.activeProfile.defaultThumbnailPresetID)
+    }
 }
 
 
