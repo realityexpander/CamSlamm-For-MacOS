@@ -1183,7 +1183,8 @@ final class Module4AITests: XCTestCase {
         }
 
         // 2. Gemini auto-generate attaches the transcript as text/plain inline_data
-        let geminiStorage = InMemoryAPIKeyStorage(keys: [.gemini: "test-gemini-key"])
+        let geminiStorage = InMemoryAPIKeyStorage()
+        try geminiStorage.saveAPIKey("test-gemini-key", for: .gemini)
         let geminiGenerator = AIThumbnailGenerator(apiKeyStorage: geminiStorage, urlSession: makeMockSession())
 
         let capturedGeminiTranscript = LockedCapture<String?>(nil)
@@ -1229,7 +1230,8 @@ final class Module4AITests: XCTestCase {
         XCTAssertEqual(capturedGeminiTranscript.get(), sampleTranscript)
 
         // 3. OpenAI auto-generate summarizes transcript via chat/completions, then calls images/generations
-        let openAIStorage = InMemoryAPIKeyStorage(keys: [.openAI: "test-openai-key"])
+        let openAIStorage = InMemoryAPIKeyStorage()
+        try openAIStorage.saveAPIKey("test-openai-key", for: .openAI)
         let openAIGenerator = AIThumbnailGenerator(apiKeyStorage: openAIStorage, urlSession: makeMockSession())
 
         let sawOpenAISummaryCall = LockedCapture<Bool>(false)
