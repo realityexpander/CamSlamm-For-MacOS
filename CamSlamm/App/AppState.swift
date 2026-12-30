@@ -1011,6 +1011,32 @@ public final class AppState {
         return handleSoundEffectHotkey(keyCode: keyCode, modifierMask: modifierMask, isRepeat: isRepeat)
     }
 
+    // MARK: - Scene Transitions
+
+    public func setSceneTransitions(
+        id: UUID,
+        inTransition: SceneTransitionConfig,
+        outTransition: SceneTransitionConfig
+    ) {
+        var profile = activeProfile
+        guard let idx = profile.scenes.firstIndex(where: { $0.id == id }) else { return }
+        let clampedIn = SceneTransitionConfig(kind: inTransition.kind, durationSeconds: inTransition.durationSeconds)
+        let clampedOut = SceneTransitionConfig(kind: outTransition.kind, durationSeconds: outTransition.durationSeconds)
+        guard profile.scenes[idx].inTransition != clampedIn || profile.scenes[idx].outTransition != clampedOut else {
+            return
+        }
+        recordUndoSnapshot()
+        profile.scenes[idx].inTransition = clampedIn
+        profile.scenes[idx].outTransition = clampedOut
+        if editableScene.id == id {
+            _ = presentation.updateEditableScene(ignoreLock: true) { scene in
+                scene.inTransition = clampedIn
+                scene.outTransition = clampedOut
+            }
+        }
+        activeProfile = profile
+    }
+
     public func deleteScene(id: UUID) {
         guard activeProfile.scenes.count > 1 else { return }
         recordUndoSnapshot()
@@ -2641,9 +2667,16 @@ public final class AppState {
         if let staged = presentation.stagedScene {
             requiredCams.formUnion(staged.primaryCameraDeviceIDs)
         }
+        var outgoingLayers: [VideoLayer] = []
+        if let activeTransition = presentation.activeCrossDissolve,
+           activeTransition.progress(at: Date().timeIntervalSinceReferenceDate) < 1.0 {
+            requiredCams.formUnion(activeTransition.outgoingScene.primaryCameraDeviceIDs)
+            outgoingLayers = activeTransition.outgoingScene.layers
+        }
         var requiredScreenKeys: Set<String> = []
         let allActiveLayers = presentation.liveScene.layers
             + (presentation.stagedScene?.layers ?? [])
+            + outgoingLayers
             + activeProfile.globalLayers
             + (previewLiveGlobalLayers ?? [])
         for layer in allActiveLayers {

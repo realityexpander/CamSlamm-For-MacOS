@@ -1225,4 +1225,109 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertTrue(handled)
         XCTAssertEqual(state.editableScene.id, scene2.id)
     }
+
+    // MARK: - Build 33: Per-Scene In/Out Transitions, SS.s Duration Stepper & Compositor Rendering
+
+    @MainActor
+    func testBuild33PerSceneInOutTransitionsMathAndCompositor() throws {
+        // 1. Duration formatting, parsing, clamping (0.0...60.0), and arrow stepping (±0.1 / Shift ±1.0)
+        XCTAssertEqual(SceneTransitionConfig.formatDuration(0.0), "0.0")
+        XCTAssertEqual(SceneTransitionConfig.formatDuration(10.5), "10.5")
+        XCTAssertEqual(SceneTransitionConfig.formatDuration(60.0), "60.0")
+        XCTAssertEqual(SceneTransitionConfig.formatDuration(75.0), "60.0")
+        XCTAssertEqual(SceneTransitionConfig.formatDuration(-3.2), "0.0")
+
+        XCTAssertEqual(SceneTransitionConfig.parseDuration("10.5"), 10.5)
+        XCTAssertEqual(SceneTransitionConfig.parseDuration("2.5s"), 2.5)
+        XCTAssertEqual(SceneTransitionConfig.parseDuration("99.9"), 60.0)
+        XCTAssertEqual(SceneTransitionConfig.parseDuration("-1.0"), 0.0)
+        XCTAssertNil(SceneTransitionConfig.parseDuration("abc"))
+
+        XCTAssertEqual(SceneTransitionConfig.stepDuration(1.0, up: true, shiftHeld: false), 1.1, accuracy: 0.0001)
+        XCTAssertEqual(SceneTransitionConfig.stepDuration(1.0, up: false, shiftHeld: false), 0.9, accuracy: 0.0001)
+        XCTAssertEqual(SceneTransitionConfig.stepDuration(1.0, up: true, shiftHeld: true), 2.0, accuracy: 0.0001)
+        XCTAssertEqual(SceneTransitionConfig.stepDuration(0.5, up: false, shiftHeld: true), 0.0, accuracy: 0.0001)
+        XCTAssertEqual(SceneTransitionConfig.stepDuration(59.6, up: true, shiftHeld: true), 60.0, accuracy: 0.0001)
+
+        // 2. SceneTransitionTransform math for Slide Left/Right/Up/Down and Fade in Core Image (+Y up) & SwiftUI (+Y down)
+        let size = CGSize(width: 1920, height: 1080)
+        let slideLeftInStart = SceneTransitionTransform.evaluate(kind: .slideLeft, phase: .in, progress: 0.0, size: size, yAxisPointsUp: true)
+        XCTAssertEqual(slideLeftInStart.offsetX, 1920, accuracy: 0.01)
+        let slideLeftOutEnd = SceneTransitionTransform.evaluate(kind: .slideLeft, phase: .out, progress: 1.0, size: size, yAxisPointsUp: true)
+        XCTAssertEqual(slideLeftOutEnd.offsetX, -1920, accuracy: 0.01)
+
+        let slideRightInStart = SceneTransitionTransform.evaluate(kind: .slideRight, phase: .in, progress: 0.0, size: size, yAxisPointsUp: true)
+        XCTAssertEqual(slideRightInStart.offsetX, -1920, accuracy: 0.01)
+        let slideRightOutEnd = SceneTransitionTransform.evaluate(kind: .slideRight, phase: .out, progress: 1.0, size: size, yAxisPointsUp: true)
+        XCTAssertEqual(slideRightOutEnd.offsetX, 1920, accuracy: 0.01)
+
+        let slideUpInCI = SceneTransitionTransform.evaluate(kind: .slideUp, phase: .in, progress: 0.0, size: size, yAxisPointsUp: true)
+        XCTAssertEqual(slideUpInCI.offsetY, -1080, accuracy: 0.01)
+        let slideUpInSwiftUI = SceneTransitionTransform.evaluate(kind: .slideUp, phase: .in, progress: 0.0, size: size, yAxisPointsUp: false)
+        XCTAssertEqual(slideUpInSwiftUI.offsetY, 1080, accuracy: 0.01)
+
+        let slideDownOutCI = SceneTransitionTransform.evaluate(kind: .slideDown, phase: .out, progress: 1.0, size: size, yAxisPointsUp: true)
+        XCTAssertEqual(slideDownOutCI.offsetY, -1080, accuracy: 0.01)
+
+        let fadeInMid = SceneTransitionTransform.evaluate(kind: .fade, phase: .in, progress: 0.5, size: size, yAxisPointsUp: true)
+        XCTAssertEqual(fadeInMid.opacity, 0.5, accuracy: 0.001)
+        let fadeOutMid = SceneTransitionTransform.evaluate(kind: .fade, phase: .out, progress: 0.25, size: size, yAxisPointsUp: true)
+        XCTAssertEqual(fadeOutMid.opacity, 0.75, accuracy: 0.001)
+
+        // 3. ScenePresentationController & AppState: cut when none, active transition when In/Out set
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild33Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        state.createEmptyScene()
+        let sceneA = state.activeProfile.scenes[0]
+        let sceneB = state.activeProfile.scenes[1]
+
+        // No transitions configured -> switching scenes cuts cleanly
+        state.selectScene(sceneA)
+        XCTAssertNil(state.presentation.activeCrossDissolve)
+
+        // Configure Out transition on Scene A (0.8s Slide Left) and In transition on Scene B (1.4s Fade In)
+        let outCfg = SceneTransitionConfig(kind: .slideLeft, durationSeconds: 0.8)
+        let inCfg = SceneTransitionConfig(kind: .fade, durationSeconds: 1.4)
+        state.setSceneTransitions(id: sceneA.id, inTransition: .none, outTransition: outCfg)
+        state.setSceneTransitions(id: sceneB.id, inTransition: inCfg, outTransition: .none)
+
+        let updatedA = try XCTUnwrap(state.activeProfile.scenes.first(where: { $0.id == sceneA.id }))
+        let updatedB = try XCTUnwrap(state.activeProfile.scenes.first(where: { $0.id == sceneB.id }))
+        XCTAssertEqual(updatedA.outTransition, outCfg)
+        XCTAssertEqual(updatedB.inTransition, inCfg)
+
+        // Switch A -> B triggers combined transition with duration = max(0.8, 1.4) = 1.4s
+        state.selectScene(updatedB)
+        let active = try XCTUnwrap(state.presentation.activeCrossDissolve)
+        XCTAssertEqual(active.outgoingScene.id, updatedA.id)
+        XCTAssertEqual(active.outTransition, outCfg)
+        XCTAssertEqual(active.inTransition, inCfg)
+        XCTAssertEqual(active.duration, 1.4, accuracy: 0.001)
+
+        // 4. SceneCompositor renders In/Out transition mid-frame cleanly
+        let compositor = SceneCompositor()
+        let transitionState = SceneCrossDissolveState(
+            outgoingScene: updatedA,
+            startTime: 100.0,
+            outTransition: outCfg,
+            inTransition: inCfg
+        )
+        let frame = try compositor.renderFrame(
+            scene: updatedB,
+            globalLayers: [],
+            resolution: .fhd1080p60,
+            input: CompositorFrameInput(elapsedTime: 0.5, currentTime: 100.5),
+            crossDissolve: transitionState
+        )
+        XCTAssertEqual(frame.width, 1920)
+        XCTAssertEqual(frame.height, 1080)
+
+        // Undo reverts sceneB's transition back to .none
+        state.undo()
+        XCTAssertEqual(state.activeProfile.scenes.first(where: { $0.id == sceneB.id })?.inTransition, .none)
+    }
 }

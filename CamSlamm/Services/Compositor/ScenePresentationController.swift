@@ -45,7 +45,7 @@ public final class ScenePresentationController {
         }
     }
 
-    /// Promotes `stagedScene` to `liveScene` (with optional cross-dissolve) and exits Preview Mode.
+    /// Promotes `stagedScene` to `liveScene` (with per-scene In/Out transitions or optional explicit transition) and exits Preview Mode.
     /// Returns the newly published live scene so callers can persist it into the active `Profile`.
     @discardableResult
     public func publishPreview(
@@ -58,8 +58,10 @@ public final class ScenePresentationController {
         let previous = liveScene
         if previous.id != staged.id {
             lastUsedSceneID = previous.id
+            applyTransition(from: previous, to: staged, at: now, explicitTransition: transition)
+        } else {
+            applyTransition(from: previous, to: staged, at: now, explicitTransition: transition ?? defaultSwitchTransition)
         }
-        applyTransition(from: previous, at: now, transition: transition ?? defaultSwitchTransition)
         liveScene = staged
         stagedScene = nil
         isPreviewMode = false
@@ -78,7 +80,7 @@ public final class ScenePresentationController {
             let previous = liveScene
             if previous.id != targetScene.id {
                 lastUsedSceneID = previous.id
-                applyTransition(from: previous, at: now, transition: transition ?? defaultSwitchTransition)
+                applyTransition(from: previous, to: targetScene, at: now, explicitTransition: transition)
             }
             liveScene = targetScene
         }
@@ -112,7 +114,33 @@ public final class ScenePresentationController {
 
     // MARK: - Private
 
-    private func applyTransition(from outgoing: Scene, at now: TimeInterval, transition: SceneSwitchTransition) {
+    private func applyTransition(
+        from outgoing: Scene,
+        to incoming: Scene,
+        at now: TimeInterval,
+        explicitTransition: SceneSwitchTransition?
+    ) {
+        if let explicit = explicitTransition {
+            applySwitchTransition(from: outgoing, at: now, transition: explicit)
+            return
+        }
+
+        let outT = outgoing.outTransition
+        let inT = incoming.inTransition
+        if outT.isActive || inT.isActive {
+            activeCrossDissolve = SceneCrossDissolveState(
+                outgoingScene: outgoing,
+                startTime: now,
+                outTransition: outT,
+                inTransition: inT
+            )
+            return
+        }
+
+        applySwitchTransition(from: outgoing, at: now, transition: defaultSwitchTransition)
+    }
+
+    private func applySwitchTransition(from outgoing: Scene, at now: TimeInterval, transition: SceneSwitchTransition) {
         switch transition {
         case .cut:
             activeCrossDissolve = nil

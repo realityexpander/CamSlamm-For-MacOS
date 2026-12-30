@@ -142,6 +142,7 @@ public struct ScenesWindowView: View {
     @Bindable var appState: AppState
     @State private var scenePendingDelete: Scene?
     @State private var hotkeyEditingScene: IdentifiableSceneID?
+    @State private var transitionEditingScene: IdentifiableSceneID?
     @State private var renamingFolderID: UUID?
     @State private var folderRenameDraft: String = ""
 
@@ -355,6 +356,9 @@ public struct ScenesWindowView: View {
         .sheet(item: $hotkeyEditingScene) { item in
             SceneHotkeySheet(appState: appState, sceneID: item.id)
         }
+        .sheet(item: $transitionEditingScene) { item in
+            SceneTransitionSheet(appState: appState, sceneID: item.id)
+        }
         .alert(
             "Delete Scene?",
             isPresented: Binding(
@@ -476,6 +480,16 @@ public struct ScenesWindowView: View {
             Spacer(minLength: 4)
 
             Button {
+                transitionEditingScene = IdentifiableSceneID(id: scene.id)
+            } label: {
+                Image(systemName: "rectangle.on.rectangle.angled")
+                    .font(.caption)
+                    .foregroundStyle(scene.hasTransition ? Color.accentColor : Color.secondary.opacity(0.65))
+            }
+            .buttonStyle(.borderless)
+            .help(transitionHelpText(for: scene))
+
+            Button {
                 hotkeyEditingScene = IdentifiableSceneID(id: scene.id)
             } label: {
                 Text(scene.hotkey?.displayString ?? "Key…")
@@ -550,6 +564,9 @@ public struct ScenesWindowView: View {
                 }
         )
         .contextMenu {
+            Button("Set Transition...") {
+                transitionEditingScene = IdentifiableSceneID(id: scene.id)
+            }
             Button("Set Hotkey...") {
                 hotkeyEditingScene = IdentifiableSceneID(id: scene.id)
             }
@@ -703,6 +720,17 @@ public struct ScenesWindowView: View {
             indicatorY: last.rect.maxY,
             highlightedFolderID: nil
         )
+    }
+
+    private func transitionHelpText(for scene: Scene) -> String {
+        var parts: [String] = []
+        if scene.inTransition.isActive {
+            parts.append("In: \(scene.inTransition.kind.displayName(for: .in)) (\(SceneTransitionConfig.formatDuration(scene.inTransition.durationSeconds))s)")
+        }
+        if scene.outTransition.isActive {
+            parts.append("Out: \(scene.outTransition.kind.displayName(for: .out)) (\(SceneTransitionConfig.formatDuration(scene.outTransition.durationSeconds))s)")
+        }
+        return parts.isEmpty ? "Set Transition…" : "Set Transition (\(parts.joined(separator: ", ")))"
     }
 
     private func iconForSourceMode(_ mode: SceneSourceMode) -> String {
@@ -890,6 +918,409 @@ private struct SceneHotkeySheet: View {
     private func clearConflict() {
         pendingConflictHotkey = nil
         pendingConflict = nil
+    }
+}
+
+// MARK: - Scene Transition Dialog (In / Out + SS.s Stepper + Live Preview)
+
+private struct TransitionSecondsTextField: NSViewRepresentable {
+    let value: TimeInterval
+    let isDisabled: Bool
+    let onChange: (TimeInterval, Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.delegate = context.coordinator
+        field.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        field.alignment = .right
+        field.bezelStyle = .roundedBezel
+        field.isBordered = true
+        field.isEditable = !isDisabled
+        field.isEnabled = !isDisabled
+        field.lineBreakMode = .byClipping
+        field.usesSingleLineMode = true
+        field.stringValue = SceneTransitionConfig.formatDuration(value)
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        nsView.isEditable = !isDisabled
+        nsView.isEnabled = !isDisabled
+        let formatted = SceneTransitionConfig.formatDuration(value)
+        if nsView.currentEditor() == nil {
+            if nsView.stringValue != formatted {
+                nsView.stringValue = formatted
+            }
+        } else if context.coordinator.didJustStepWithArrow,
+                  let editor = nsView.currentEditor() {
+            nsView.stringValue = formatted
+            editor.string = formatted
+            context.coordinator.didJustStepWithArrow = false
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: TransitionSecondsTextField
+        var didJustStepWithArrow: Bool = false
+
+        init(parent: TransitionSecondsTextField) {
+            self.parent = parent
+        }
+
+        private func commitParsedValue(from raw: String, field: NSTextField) {
+            if let parsed = SceneTransitionConfig.parseDuration(raw) {
+                let formatted = SceneTransitionConfig.formatDuration(parsed)
+                field.stringValue = formatted
+                parent.onChange(parsed, true)
+            } else {
+                field.stringValue = SceneTransitionConfig.formatDuration(parent.value)
+            }
+        }
+
+        private func step(up: Bool, shiftHeld: Bool, field: NSTextField) {
+            let base = SceneTransitionConfig.parseDuration(field.stringValue) ?? parent.value
+            let next = SceneTransitionConfig.stepDuration(base, up: up, shiftHeld: shiftHeld)
+            let formatted = SceneTransitionConfig.formatDuration(next)
+            didJustStepWithArrow = true
+            field.stringValue = formatted
+            field.currentEditor()?.string = formatted
+            parent.onChange(next, true)
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField,
+                  let parsed = SceneTransitionConfig.parseDuration(field.stringValue) else { return }
+            if abs(parsed - parent.value) > 0.0001 {
+                parent.onChange(parsed, false)
+            }
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            commitParsedValue(from: field.stringValue, field: field)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard let field = control as? NSTextField else { return false }
+            let shiftHeld = NSEvent.modifierFlags.contains(.shift)
+            switch commandSelector {
+            case #selector(NSResponder.moveUp(_:)),
+                 #selector(NSResponder.moveUpAndModifySelection(_:)):
+                step(up: true, shiftHeld: shiftHeld, field: field)
+                return true
+            case #selector(NSResponder.moveDown(_:)),
+                 #selector(NSResponder.moveDownAndModifySelection(_:)):
+                step(up: false, shiftHeld: shiftHeld, field: field)
+                return true
+            case #selector(NSResponder.insertNewline(_:)):
+                commitParsedValue(from: field.stringValue, field: field)
+                return false
+            default:
+                return false
+            }
+        }
+    }
+}
+
+private struct SceneTransitionSheet: View {
+    @Bindable var appState: AppState
+    let sceneID: UUID
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var draftIn: SceneTransitionConfig = .none
+    @State private var draftOut: SceneTransitionConfig = .none
+    @State private var previewPhase: SceneTransitionPhase = .in
+    @State private var previewStartTime: TimeInterval = Date().timeIntervalSinceReferenceDate
+    @State private var isPlayingPreview: Bool = false
+
+    private var scene: Scene? {
+        appState.activeProfile.scenes.first(where: { $0.id == sceneID })
+    }
+
+    private var activePreviewConfig: SceneTransitionConfig {
+        previewPhase == .in ? draftIn : draftOut
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Header
+            HStack(spacing: 10) {
+                Image(systemName: "rectangle.on.rectangle.angled")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Scene Transitions")
+                        .font(.headline)
+                    Text(scene?.name ?? "Scene")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            Divider()
+
+            // In & Out Transition Controls
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
+                GridRow {
+                    Text("In Transition:")
+                        .font(.subheadline.weight(.medium))
+                        .frame(width: 96, alignment: .trailing)
+
+                    Picker("", selection: Binding(
+                        get: { draftIn.kind },
+                        set: { newKind in
+                            draftIn.kind = newKind
+                            if newKind != .none && draftIn.durationSeconds <= 0.0001 {
+                                draftIn.durationSeconds = 0.5
+                            }
+                            triggerPreview(phase: .in)
+                        }
+                    )) {
+                        ForEach(SceneTransitionKind.allCases, id: \.self) { kind in
+                            Text(kind.displayName(for: .in)).tag(kind)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 140)
+
+                    HStack(spacing: 4) {
+                        TransitionSecondsTextField(
+                            value: draftIn.durationSeconds,
+                            isDisabled: draftIn.kind == .none
+                        ) { newDuration, replay in
+                            draftIn.durationSeconds = newDuration
+                            if replay {
+                                triggerPreview(phase: .in)
+                            }
+                        }
+                        .frame(width: 66, height: 22)
+                        Text("sec")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Button("Preview") {
+                        triggerPreview(phase: .in)
+                    }
+                    .controlSize(.small)
+                }
+
+                GridRow {
+                    Text("Out Transition:")
+                        .font(.subheadline.weight(.medium))
+                        .frame(width: 96, alignment: .trailing)
+
+                    Picker("", selection: Binding(
+                        get: { draftOut.kind },
+                        set: { newKind in
+                            draftOut.kind = newKind
+                            if newKind != .none && draftOut.durationSeconds <= 0.0001 {
+                                draftOut.durationSeconds = 0.5
+                            }
+                            triggerPreview(phase: .out)
+                        }
+                    )) {
+                        ForEach(SceneTransitionKind.allCases, id: \.self) { kind in
+                            Text(kind.displayName(for: .out)).tag(kind)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 140)
+
+                    HStack(spacing: 4) {
+                        TransitionSecondsTextField(
+                            value: draftOut.durationSeconds,
+                            isDisabled: draftOut.kind == .none
+                        ) { newDuration, replay in
+                            draftOut.durationSeconds = newDuration
+                            if replay {
+                                triggerPreview(phase: .out)
+                            }
+                        }
+                        .frame(width: 66, height: 22)
+                        Text("sec")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Button("Preview") {
+                        triggerPreview(phase: .out)
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            // Live Real-Time Transition Preview
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Picker("Preview", selection: $previewPhase) {
+                        Text("In Transition").tag(SceneTransitionPhase.in)
+                        Text("Out Transition").tag(SceneTransitionPhase.out)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 220)
+                    .onChange(of: previewPhase) { _, newPhase in
+                        triggerPreview(phase: newPhase)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        triggerPreview(phase: previewPhase)
+                    } label: {
+                        Label("Replay", systemImage: "arrow.counterclockwise")
+                    }
+                    .controlSize(.small)
+                }
+
+                TimelineView(.animation(paused: !isPlayingPreview)) { context in
+                    let now = context.date.timeIntervalSinceReferenceDate
+                    let cfg = activePreviewConfig
+                    let duration = cfg.isActive ? cfg.durationSeconds : 0.0
+                    let elapsed = isPlayingPreview ? max(0.0, now - previewStartTime) : duration
+                    let rawProgress: Double = duration > 0 ? min(1.0, elapsed / duration) : 1.0
+                    let easedProgress = TransitionEasing.easeInOut.evaluate(rawProgress)
+                    let clampedElapsed = min(duration, elapsed)
+
+                    VStack(spacing: 6) {
+                        GeometryReader { geo in
+                            let size = geo.size
+                            let transform = SceneTransitionTransform.evaluate(
+                                kind: cfg.kind,
+                                phase: previewPhase,
+                                progress: easedProgress,
+                                size: size,
+                                yAxisPointsUp: false
+                            )
+
+                            ZStack {
+                                // Underlying scene card (Previous Scene for In; Next Scene for Out)
+                                previewSceneCard(
+                                    title: previewPhase == .in ? "Previous Scene" : "Next Scene",
+                                    subtitle: previewPhase == .in ? "Outgoing" : "Incoming",
+                                    colors: [Color(red: 0.16, green: 0.18, blue: 0.25), Color(red: 0.24, green: 0.22, blue: 0.36)]
+                                )
+
+                                // Animated current scene card
+                                previewSceneCard(
+                                    title: scene?.name ?? "Current Scene",
+                                    subtitle: cfg.isActive
+                                        ? "\(cfg.kind.displayName(for: previewPhase)) • \(SceneTransitionConfig.formatDuration(cfg.durationSeconds))s"
+                                        : "Cut (No Transition)",
+                                    colors: [Color(red: 0.09, green: 0.42, blue: 0.72), Color(red: 0.07, green: 0.58, blue: 0.56)]
+                                )
+                                .offset(x: transform.offsetX, y: transform.offsetY)
+                                .opacity(Double(transform.opacity))
+                            }
+                            .frame(width: size.width, height: size.height)
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .strokeBorder(Color.secondary.opacity(0.35), lineWidth: 1)
+                            )
+                        }
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+
+                        HStack(spacing: 8) {
+                            ProgressView(value: rawProgress, total: 1.0)
+                                .progressViewStyle(.linear)
+
+                            Text(
+                                cfg.isActive
+                                    ? "\(String(format: "%.1f", clampedElapsed))s / \(SceneTransitionConfig.formatDuration(duration))s"
+                                    : "Cut (0.0s)"
+                            )
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 96, alignment: .trailing)
+                        }
+                    }
+                    .onChange(of: rawProgress >= 1.0) { _, finished in
+                        if finished && isPlayingPreview {
+                            isPlayingPreview = false
+                        }
+                    }
+                }
+            }
+            .padding(10)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.secondary.opacity(0.08))
+            )
+
+            Text("Time format: SS.s (0.0–60.0 sec). Use ↑/↓ for ±0.1s and ⇧↑/⇧↓ for ±1.0s.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Divider()
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("OK") {
+                    appState.setSceneTransitions(
+                        id: sceneID,
+                        inTransition: draftIn,
+                        outTransition: draftOut
+                    )
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(18)
+        .frame(width: 470)
+        .onAppear {
+            if let current = scene {
+                draftIn = current.inTransition
+                draftOut = current.outTransition
+                if !draftIn.isActive && draftOut.isActive {
+                    previewPhase = .out
+                } else {
+                    previewPhase = .in
+                }
+                triggerPreview(phase: previewPhase)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func previewSceneCard(title: String, subtitle: String, colors: [Color]) -> some View {
+        ZStack {
+            LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+            VStack(spacing: 4) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(1)
+            }
+            .padding(10)
+        }
+    }
+
+    private func triggerPreview(phase: SceneTransitionPhase) {
+        previewPhase = phase
+        previewStartTime = Date().timeIntervalSinceReferenceDate
+        let cfg = (phase == .in) ? draftIn : draftOut
+        isPlayingPreview = cfg.isActive
     }
 }
 

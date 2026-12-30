@@ -149,7 +149,14 @@ public final class CompositorEngine: Sendable {
         guard let snapshot else { return }
         let plan = snapshot.plan
 
-        let liveInput = gatherFrameInput(for: plan.liveScene, globalLayers: plan.globalLayers, cameraEffects: plan.cameraEffects, elapsedTime: snapshot.elapsed)
+        let liveInput = gatherFrameInput(
+            for: plan.liveScene,
+            outgoingScene: plan.crossDissolve?.outgoingScene,
+            globalLayers: plan.globalLayers,
+            cameraEffects: plan.cameraEffects,
+            elapsedTime: snapshot.elapsed,
+            currentTime: now
+        )
         guard let liveFrame = try? liveCompositor.renderFrame(
             scene: plan.liveScene,
             globalLayers: plan.globalLayers,
@@ -166,7 +173,14 @@ public final class CompositorEngine: Sendable {
 
         if plan.isPreviewMode, let staged = plan.stagedScene {
             let previewGlobals = plan.stagedGlobalLayers ?? plan.globalLayers
-            let previewInput = gatherFrameInput(for: staged, globalLayers: previewGlobals, cameraEffects: plan.cameraEffects, elapsedTime: snapshot.elapsed)
+            let previewInput = gatherFrameInput(
+                for: staged,
+                outgoingScene: nil,
+                globalLayers: previewGlobals,
+                cameraEffects: plan.cameraEffects,
+                elapsedTime: snapshot.elapsed,
+                currentTime: now
+            )
             if let previewFrame = try? previewCompositor.renderFrame(
                 scene: staged,
                 globalLayers: previewGlobals,
@@ -228,12 +242,15 @@ public final class CompositorEngine: Sendable {
 
     private func gatherFrameInput(
         for scene: Scene,
+        outgoingScene: Scene?,
         globalLayers: [VideoLayer],
         cameraEffects: [String: CameraEffectConfig],
-        elapsedTime: TimeInterval
+        elapsedTime: TimeInterval,
+        currentTime: TimeInterval
     ) -> CompositorFrameInput {
         var cameraFrames: [String: SendablePixelBuffer] = [:]
-        for deviceID in scene.primaryCameraDeviceIDs {
+        let allCamIDs = scene.primaryCameraDeviceIDs + (outgoingScene?.primaryCameraDeviceIDs ?? [])
+        for deviceID in allCamIDs where cameraFrames[deviceID] == nil {
             if let frame = cameraFrameStore.frame(for: deviceID) {
                 cameraFrames[deviceID] = frame
             }
@@ -243,7 +260,8 @@ public final class CompositorEngine: Sendable {
         var imageAssets: [UUID: MediaImageAsset] = [:]
         var screenLayerFrames: [String: SendablePixelBuffer] = [:]
 
-        for layer in scene.layers + globalLayers {
+        let allLayers = scene.layers + (outgoingScene?.layers ?? []) + globalLayers
+        for layer in allLayers {
             switch layer.sourceType {
             case .camera(let deviceID):
                 if cameraFrames[deviceID] == nil, let frame = cameraFrameStore.frame(for: deviceID) {
@@ -255,11 +273,11 @@ public final class CompositorEngine: Sendable {
                     screenLayerFrames[key] = frame
                 }
             case .image:
-                if let asset = imageLoader.cachedAsset(for: layer.id) {
+                if imageAssets[layer.id] == nil, let asset = imageLoader.cachedAsset(for: layer.id) {
                     imageAssets[layer.id] = asset
                 }
             case .video:
-                if let frame = videoLoader.currentFrame(for: layer.id) {
+                if videoLayerFrames[layer.id] == nil, let frame = videoLoader.currentFrame(for: layer.id) {
                     videoLayerFrames[layer.id] = frame
                 }
             case .text, .shape:
@@ -269,6 +287,7 @@ public final class CompositorEngine: Sendable {
 
         let screenFrame = screenFrameStore.frame(for: ScreenCaptureManager.screenFrameKey)
         let primaryVideoFrame = videoLoader.currentFrame(for: scene.id)
+            ?? outgoingScene.flatMap { videoLoader.currentFrame(for: $0.id) }
 
         return CompositorFrameInput(
             cameraFrames: cameraFrames,
@@ -278,7 +297,8 @@ public final class CompositorEngine: Sendable {
             videoLayerFrames: videoLayerFrames,
             imageAssets: imageAssets,
             cameraEffects: cameraEffects,
-            elapsedTime: elapsedTime
+            elapsedTime: elapsedTime,
+            currentTime: currentTime
         )
     }
 }

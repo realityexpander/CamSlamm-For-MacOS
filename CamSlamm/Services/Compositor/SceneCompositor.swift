@@ -33,6 +33,8 @@ public struct CompositorFrameInput: Sendable {
     public var imageAssets: [UUID: MediaImageAsset]
     public var cameraEffects: [String: CameraEffectConfig]
     public var elapsedTime: TimeInterval
+    /// Absolute reference timestamp used to evaluate scene switch transitions (`nil` falls back to `elapsedTime`).
+    public var currentTime: TimeInterval?
 
     public init(
         cameraFrames: [String: SendablePixelBuffer] = [:],
@@ -42,7 +44,8 @@ public struct CompositorFrameInput: Sendable {
         videoLayerFrames: [UUID: SendablePixelBuffer] = [:],
         imageAssets: [UUID: MediaImageAsset] = [:],
         cameraEffects: [String: CameraEffectConfig] = [:],
-        elapsedTime: TimeInterval = 0
+        elapsedTime: TimeInterval = 0,
+        currentTime: TimeInterval? = nil
     ) {
         self.cameraFrames = cameraFrames
         self.screenFrame = screenFrame
@@ -52,6 +55,7 @@ public struct CompositorFrameInput: Sendable {
         self.imageAssets = imageAssets
         self.cameraEffects = cameraEffects
         self.elapsedTime = elapsedTime
+        self.currentTime = currentTime
     }
 }
 
@@ -163,7 +167,8 @@ public final class SceneCompositor: Sendable {
         )
 
         if let dissolve = crossDissolve {
-            let progress = dissolve.progress(at: input.elapsedTime)
+            let transitionNow = input.currentTime ?? input.elapsedTime
+            let progress = dissolve.progress(at: transitionNow)
             if progress < 1.0 {
                 let outgoingImage = buildSingleSceneImage(
                     scene: dissolve.outgoingScene,
@@ -171,10 +176,11 @@ public final class SceneCompositor: Sendable {
                     canvasSize: canvasSize,
                     input: input
                 )
-                sceneImage = blendCrossDissolve(
+                sceneImage = blendSceneTransition(
                     from: outgoingImage,
                     to: sceneImage,
-                    progress: CGFloat(progress),
+                    state: dissolve,
+                    now: transitionNow,
                     canvasRect: canvasRect
                 )
             }
@@ -530,14 +536,71 @@ public final class SceneCompositor: Sendable {
         return filter.outputImage ?? image
     }
 
-    private func blendCrossDissolve(
+    private func applySceneTransitionTransform(
+        _ image: CIImage,
+        transform: SceneTransitionTransform
+    ) -> CIImage {
+        var result = image
+        if abs(transform.offsetX) > 0.01 || abs(transform.offsetY) > 0.01 {
+            result = result.transformed(by: CGAffineTransform(translationX: transform.offsetX, y: transform.offsetY))
+        }
+        if transform.opacity < 0.9999 {
+            result = applyAlpha(result, alpha: max(0.0, transform.opacity))
+        }
+        return result
+    }
+
+    private func blendSceneTransition(
         from outgoing: CIImage,
         to incoming: CIImage,
-        progress: CGFloat,
+        state: SceneCrossDissolveState,
+        now: TimeInterval,
         canvasRect: CGRect
     ) -> CIImage {
-        let fadedIncoming = applyAlpha(incoming, alpha: progress)
-        return fadedIncoming.composited(over: outgoing).cropped(to: canvasRect)
+        let hasOut = state.outTransition.isActive
+        let hasIn = state.inTransition.isActive
+
+        if hasIn {
+            var composite = CIImage(color: .black).cropped(to: canvasRect)
+            let outP = state.outProgress(at: now)
+            if !hasOut || outP < 0.9999 {
+                let outT = SceneTransitionTransform.evaluate(
+                    kind: state.outTransition.kind,
+                    phase: .out,
+                    progress: outP,
+                    size: canvasRect.size,
+                    yAxisPointsUp: true
+                )
+                let transformedOut = applySceneTransitionTransform(outgoing, transform: outT)
+                composite = transformedOut.composited(over: composite)
+            }
+            let inP = state.inProgress(at: now)
+            let inT = SceneTransitionTransform.evaluate(
+                kind: state.inTransition.kind,
+                phase: .in,
+                progress: inP,
+                size: canvasRect.size,
+                yAxisPointsUp: true
+            )
+            let transformedIn = applySceneTransitionTransform(incoming, transform: inT)
+            return transformedIn.composited(over: composite).cropped(to: canvasRect)
+        } else if hasOut {
+            let outP = state.outProgress(at: now)
+            if outP >= 0.9999 {
+                return incoming.cropped(to: canvasRect)
+            }
+            let outT = SceneTransitionTransform.evaluate(
+                kind: state.outTransition.kind,
+                phase: .out,
+                progress: outP,
+                size: canvasRect.size,
+                yAxisPointsUp: true
+            )
+            let transformedOut = applySceneTransitionTransform(outgoing, transform: outT)
+            return transformedOut.composited(over: incoming).cropped(to: canvasRect)
+        } else {
+            return incoming.cropped(to: canvasRect)
+        }
     }
 
     private func applyAlphaMask(image: CIImage, mask: CIImage, extent: CGRect) -> CIImage {

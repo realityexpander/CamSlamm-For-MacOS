@@ -255,28 +255,128 @@ public final class LayerAnimationTracker: Sendable {
     }
 }
 
-// MARK: - Scene Cross-Dissolve Transition
+// MARK: - Scene Switch Transitions (Cut, Fade, Slide Left / Right / Up / Down)
 
 public enum SceneSwitchTransition: Equatable, Sendable {
     case cut
     case crossDissolve(duration: TimeInterval)
 }
 
+/// Pure, coordinate-space-aware offset and opacity calculation for Scene In/Out transitions.
+public struct SceneTransitionTransform: Equatable, Sendable {
+    public let offsetX: CGFloat
+    public let offsetY: CGFloat
+    public let opacity: CGFloat
+
+    public init(offsetX: CGFloat = 0, offsetY: CGFloat = 0, opacity: CGFloat = 1) {
+        self.offsetX = offsetX
+        self.offsetY = offsetY
+        self.opacity = opacity
+    }
+
+    /// Evaluates translation & opacity for a scene transitioning in or out.
+    /// - Parameters:
+    ///   - kind: Transition effect (`none`, `fade`, `slideLeft`, `slideRight`, `slideUp`, `slideDown`).
+    ///   - phase: `.in` (incoming scene enters `progress 0 -> 1`) or `.out` (outgoing scene leaves `progress 0 -> 1`).
+    ///   - progress: Eased progress in `0.0...1.0`.
+    ///   - size: Canvas / preview dimensions.
+    ///   - yAxisPointsUp: `true` for Core Image (`+Y` up), `false` for SwiftUI (`+Y` down).
+    public static func evaluate(
+        kind: SceneTransitionKind,
+        phase: SceneTransitionPhase,
+        progress: Double,
+        size: CGSize,
+        yAxisPointsUp: Bool
+    ) -> SceneTransitionTransform {
+        let p = CGFloat(max(0.0, min(1.0, progress)))
+        let upSign: CGFloat = yAxisPointsUp ? 1.0 : -1.0
+
+        switch (kind, phase) {
+        case (.none, _):
+            return SceneTransitionTransform(offsetX: 0, offsetY: 0, opacity: 1)
+
+        case (.fade, .in):
+            return SceneTransitionTransform(offsetX: 0, offsetY: 0, opacity: p)
+        case (.fade, .out):
+            return SceneTransitionTransform(offsetX: 0, offsetY: 0, opacity: 1.0 - p)
+
+        // Slide Left: moves leftward (-X)
+        case (.slideLeft, .in):
+            return SceneTransitionTransform(offsetX: (1.0 - p) * size.width, offsetY: 0, opacity: 1)
+        case (.slideLeft, .out):
+            return SceneTransitionTransform(offsetX: -p * size.width, offsetY: 0, opacity: 1)
+
+        // Slide Right: moves rightward (+X)
+        case (.slideRight, .in):
+            return SceneTransitionTransform(offsetX: -(1.0 - p) * size.width, offsetY: 0, opacity: 1)
+        case (.slideRight, .out):
+            return SceneTransitionTransform(offsetX: p * size.width, offsetY: 0, opacity: 1)
+
+        // Slide Up: moves upward (+Y in Core Image, -Y in SwiftUI)
+        case (.slideUp, .in):
+            return SceneTransitionTransform(offsetX: 0, offsetY: -(1.0 - p) * size.height * upSign, opacity: 1)
+        case (.slideUp, .out):
+            return SceneTransitionTransform(offsetX: 0, offsetY: p * size.height * upSign, opacity: 1)
+
+        // Slide Down: moves downward (-Y in Core Image, +Y in SwiftUI)
+        case (.slideDown, .in):
+            return SceneTransitionTransform(offsetX: 0, offsetY: (1.0 - p) * size.height * upSign, opacity: 1)
+        case (.slideDown, .out):
+            return SceneTransitionTransform(offsetX: 0, offsetY: -p * size.height * upSign, opacity: 1)
+        }
+    }
+}
+
 public struct SceneCrossDissolveState: Sendable {
     public let outgoingScene: Scene
     public let startTime: TimeInterval
     public let duration: TimeInterval
+    public let outTransition: SceneTransitionConfig
+    public let inTransition: SceneTransitionConfig
 
+    /// Legacy cross-dissolve initializer (fades incoming scene over outgoing scene).
     public init(outgoingScene: Scene, startTime: TimeInterval, duration: TimeInterval) {
         self.outgoingScene = outgoingScene
         self.startTime = startTime
-        self.duration = duration
+        self.duration = max(0, duration)
+        self.outTransition = .none
+        self.inTransition = SceneTransitionConfig(kind: .fade, exactDurationSeconds: max(0, duration))
     }
 
-    /// Returns incoming scene blend factor in `0.0 ... 1.0` (`1.0` means dissolve finished).
+    /// Per-scene In / Out transition state.
+    public init(
+        outgoingScene: Scene,
+        startTime: TimeInterval,
+        outTransition: SceneTransitionConfig,
+        inTransition: SceneTransitionConfig
+    ) {
+        self.outgoingScene = outgoingScene
+        self.startTime = startTime
+        self.outTransition = outTransition
+        self.inTransition = inTransition
+        let outDur = outTransition.isActive ? outTransition.durationSeconds : 0.0
+        let inDur = inTransition.isActive ? inTransition.durationSeconds : 0.0
+        self.duration = max(outDur, inDur)
+    }
+
+    /// Returns overall eased transition progress in `0.0 ... 1.0` (`1.0` means all transitions finished).
     public func progress(at now: TimeInterval) -> Double {
         guard duration > 0 else { return 1.0 }
         let raw = max(0.0, min(1.0, (now - startTime) / duration))
+        return TransitionEasing.easeInOut.evaluate(raw)
+    }
+
+    /// Eased progress (`0.0 ... 1.0`) for the outgoing scene's Out transition (`0.0` when inactive).
+    public func outProgress(at now: TimeInterval) -> Double {
+        guard outTransition.isActive else { return 0.0 }
+        let raw = max(0.0, min(1.0, (now - startTime) / outTransition.durationSeconds))
+        return TransitionEasing.easeInOut.evaluate(raw)
+    }
+
+    /// Eased progress (`0.0 ... 1.0`) for the incoming scene's In transition (`1.0` when inactive).
+    public func inProgress(at now: TimeInterval) -> Double {
+        guard inTransition.isActive else { return 1.0 }
+        let raw = max(0.0, min(1.0, (now - startTime) / inTransition.durationSeconds))
         return TransitionEasing.easeInOut.evaluate(raw)
     }
 }

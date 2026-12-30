@@ -210,6 +210,96 @@ public struct SceneFolder: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+public enum SceneTransitionPhase: String, Codable, Hashable, Sendable {
+    case `in`
+    case out
+}
+
+public enum SceneTransitionKind: String, Codable, CaseIterable, Hashable, Sendable {
+    case none
+    case fade
+    case slideLeft
+    case slideRight
+    case slideUp
+    case slideDown
+
+    public func displayName(for phase: SceneTransitionPhase) -> String {
+        switch self {
+        case .none: return "None (Cut)"
+        case .fade: return phase == .in ? "Fade In" : "Fade Out"
+        case .slideLeft: return "Slide Left"
+        case .slideRight: return "Slide Right"
+        case .slideUp: return "Slide Up"
+        case .slideDown: return "Slide Down"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .none: return "None"
+        case .fade: return "Fade"
+        case .slideLeft: return "Slide Left"
+        case .slideRight: return "Slide Right"
+        case .slideUp: return "Slide Up"
+        case .slideDown: return "Slide Down"
+        }
+    }
+}
+
+public struct SceneTransitionConfig: Codable, Hashable, Sendable {
+    public static let minDuration: TimeInterval = 0.0
+    public static let maxDuration: TimeInterval = 60.0
+
+    public var kind: SceneTransitionKind
+    public var durationSeconds: TimeInterval
+
+    public init(kind: SceneTransitionKind = .none, durationSeconds: TimeInterval = 0.5) {
+        self.kind = kind
+        self.durationSeconds = Self.clampedDuration(durationSeconds)
+    }
+
+    /// Raw initializer without 0.1s rounding (used for legacy programmatic cross-dissolve durations).
+    public init(kind: SceneTransitionKind, exactDurationSeconds: TimeInterval) {
+        self.kind = kind
+        self.durationSeconds = exactDurationSeconds.isFinite
+            ? max(Self.minDuration, min(Self.maxDuration, exactDurationSeconds))
+            : 0.0
+    }
+
+    public static let none = SceneTransitionConfig(kind: .none, durationSeconds: 0.0)
+
+    public var isActive: Bool {
+        kind != .none && durationSeconds > 0.0001
+    }
+
+    public static func clampedDuration(_ seconds: TimeInterval) -> TimeInterval {
+        guard seconds.isFinite else { return 0.0 }
+        let clamped = max(minDuration, min(maxDuration, seconds))
+        return (clamped * 10.0).rounded() / 10.0
+    }
+
+    /// Formats duration in `SS.s` format (e.g. `0.5`, `10.5`, `60.0`).
+    public static func formatDuration(_ seconds: TimeInterval) -> String {
+        String(format: "%.1f", clampedDuration(seconds))
+    }
+
+    /// Parses user-entered `SS.s` / `SS.ss` text into a clamped duration in `[0.0, 60.0]`.
+    public static func parseDuration(_ raw: String) -> TimeInterval? {
+        let trimmed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "s", with: "", options: .caseInsensitive)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let value = Double(trimmed), value.isFinite else { return nil }
+        return clampedDuration(value)
+    }
+
+    /// Steps duration by `±0.1s` (or `±1.0s` when Shift is held), clamped to `0.0...60.0`.
+    public static func stepDuration(_ current: TimeInterval, up: Bool, shiftHeld: Bool) -> TimeInterval {
+        let delta = (shiftHeld ? 1.0 : 0.1) * (up ? 1.0 : -1.0)
+        return clampedDuration(current + delta)
+    }
+}
+
 public struct Scene: Identifiable, Codable, Sendable {
     public var id: UUID
     public var name: String
@@ -225,6 +315,12 @@ public struct Scene: Identifiable, Codable, Sendable {
     public var audioMix: [AudioSourceMixConfig]
     public var includeSystemAudio: Bool
     public var systemAudioGain: Float
+    public var inTransition: SceneTransitionConfig
+    public var outTransition: SceneTransitionConfig
+
+    public var hasTransition: Bool {
+        inTransition.isActive || outTransition.isActive
+    }
 
     public init(
         id: UUID = UUID(),
@@ -238,7 +334,9 @@ public struct Scene: Identifiable, Codable, Sendable {
         layers: [VideoLayer] = [],
         audioMix: [AudioSourceMixConfig] = [],
         includeSystemAudio: Bool = false,
-        systemAudioGain: Float = 1.0
+        systemAudioGain: Float = 1.0,
+        inTransition: SceneTransitionConfig = .none,
+        outTransition: SceneTransitionConfig = .none
     ) {
         self.id = id
         self.name = name
@@ -252,12 +350,15 @@ public struct Scene: Identifiable, Codable, Sendable {
         self.audioMix = audioMix
         self.includeSystemAudio = includeSystemAudio
         self.systemAudioGain = systemAudioGain
+        self.inTransition = inTransition
+        self.outTransition = outTransition
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, isLocked, folderID, hotkey, sourceMode
         case primaryCameraDeviceIDs, primaryVideoBookmark, layers
         case audioMix, includeSystemAudio, systemAudioGain
+        case inTransition, outTransition
     }
 
     public init(from decoder: Decoder) throws {
@@ -274,6 +375,8 @@ public struct Scene: Identifiable, Codable, Sendable {
         audioMix = try c.decodeIfPresent([AudioSourceMixConfig].self, forKey: .audioMix) ?? []
         includeSystemAudio = try c.decodeIfPresent(Bool.self, forKey: .includeSystemAudio) ?? false
         systemAudioGain = try c.decodeIfPresent(Float.self, forKey: .systemAudioGain) ?? 1.0
+        inTransition = try c.decodeIfPresent(SceneTransitionConfig.self, forKey: .inTransition) ?? .none
+        outTransition = try c.decodeIfPresent(SceneTransitionConfig.self, forKey: .outTransition) ?? .none
     }
 }
 
