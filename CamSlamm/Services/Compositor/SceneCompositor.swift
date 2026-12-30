@@ -316,33 +316,56 @@ public final class SceneCompositor: Sendable {
         let targetY = canvasSize.height - (layer.frame.minY + layer.frame.height) * canvasSize.height
         let targetRect = CGRect(x: targetX, y: targetY, width: targetW, height: targetH)
 
-        // Fit source image into the layer rect at local origin (0, 0, targetW, targetH) first for crisp masking/borders.
-        let localRect = CGRect(origin: .zero, size: CGSize(width: targetW, height: targetH))
+        // Fit source image into the full uncropped layer rect at local origin (0, 0, targetW, targetH)
+        // so cropping trims edges in place without squashing or shifting the underlying media.
+        let uncroppedLocalRect = CGRect(origin: .zero, size: CGSize(width: targetW, height: targetH))
         var rendered: CIImage
         switch layer.sourceType {
         case .camera:
-            rendered = scaleAspectFill(sourceImage, into: localRect)
+            rendered = scaleAspectFill(sourceImage, into: uncroppedLocalRect)
         case .shape:
-            rendered = sourceImage.cropped(to: localRect)
+            rendered = sourceImage.cropped(to: uncroppedLocalRect)
         case .screenShare, .image, .video, .text:
-            rendered = scaleAspectFit(sourceImage, into: localRect)
+            rendered = scaleAspectFit(sourceImage, into: uncroppedLocalRect)
         }
 
-        // Apply corner radius alpha mask if requested.
-        let maxRadius = min(targetW, targetH) * 0.5
+        // Apply non-destructive per-layer crop insets (Core Image uses bottom-left Y-up origin).
+        let crop = layer.cropInsets.clamped()
+        var effectiveLocalRect = uncroppedLocalRect
+        var effectiveTargetRect = targetRect
+        if !crop.isZero {
+            let cropX = targetW * crop.left
+            let cropY = targetH * crop.bottom
+            let cropW = max(2, targetW * (1.0 - crop.left - crop.right))
+            let cropH = max(2, targetH * (1.0 - crop.top - crop.bottom))
+            let ciCropRect = CGRect(x: cropX, y: cropY, width: cropW, height: cropH)
+            rendered = rendered
+                .cropped(to: ciCropRect)
+                .transformed(by: CGAffineTransform(translationX: -cropX, y: -cropY))
+            effectiveLocalRect = CGRect(origin: .zero, size: CGSize(width: cropW, height: cropH))
+            effectiveTargetRect = CGRect(
+                x: targetRect.minX + cropX,
+                y: targetRect.minY + cropY,
+                width: cropW,
+                height: cropH
+            )
+        }
+
+        // Apply corner radius alpha mask around the visible (cropped) rect if requested.
+        let maxRadius = min(effectiveLocalRect.width, effectiveLocalRect.height) * 0.5
         let clampedRadius = max(0, min(layer.cornerRadius, maxRadius))
         if clampedRadius > 0.5 {
-            if let mask = Self.makeRoundedRectMask(size: localRect.size, cornerRadius: clampedRadius) {
-                rendered = applyAlphaMask(image: rendered, mask: mask, extent: localRect)
+            if let mask = Self.makeRoundedRectMask(size: effectiveLocalRect.size, cornerRadius: clampedRadius) {
+                rendered = applyAlphaMask(image: rendered, mask: mask, extent: effectiveLocalRect)
             }
         }
 
-        // Draw optional border overlay around the layer rect (skip if color is transparent).
+        // Draw optional border overlay around the visible (cropped) rect (skip if color is transparent).
         if layer.borderWidth > 0.25 {
             let color = layer.borderColorHex.flatMap { TextLayerRenderer.parseHexColor($0) } ?? .white
             if color.alphaComponent > 0.001,
                let borderImage = Self.makeBorderImage(
-                size: localRect.size,
+                size: effectiveLocalRect.size,
                 cornerRadius: clampedRadius,
                 borderWidth: layer.borderWidth,
                 color: color
@@ -352,12 +375,12 @@ public final class SceneCompositor: Sendable {
         }
 
         // Move layer to its target position on canvas.
-        rendered = rendered.transformed(by: CGAffineTransform(translationX: targetRect.minX, y: targetRect.minY))
+        rendered = rendered.transformed(by: CGAffineTransform(translationX: effectiveTargetRect.minX, y: effectiveTargetRect.minY))
 
-        // Apply clockwise rotation around layer center.
+        // Apply clockwise rotation around the visible rect center.
         if abs(layer.rotationDegrees) > 0.01 {
-            let cx = targetRect.midX
-            let cy = targetRect.midY
+            let cx = effectiveTargetRect.midX
+            let cy = effectiveTargetRect.midY
             let radians = -layer.rotationDegrees * .pi / 180.0
             let rotateTransform = CGAffineTransform(translationX: -cx, y: -cy)
                 .concatenating(CGAffineTransform(rotationAngle: radians))

@@ -274,11 +274,87 @@ public struct CameraEffectConfig: Codable, Hashable, Sendable {
 
 // MARK: - Layers, Styling & Transitions
 
+/// Non-destructive normalized crop insets (`0.0 ... 0.95`) relative to a `VideoLayer`'s uncropped `frame`.
+/// `left + right` and `top + bottom` are clamped to `<= 1.0 - minVisibleFraction` (`0.95`).
+public struct LayerCropInsets: Codable, Hashable, Sendable {
+    public static let minVisibleFraction: CGFloat = 0.05
+    public static let maxSingleInset: CGFloat = 1.0 - minVisibleFraction
+    public static let zero = LayerCropInsets()
+
+    public var top: CGFloat
+    public var left: CGFloat
+    public var right: CGFloat
+    public var bottom: CGFloat
+
+    public init(
+        top: CGFloat = 0,
+        left: CGFloat = 0,
+        right: CGFloat = 0,
+        bottom: CGFloat = 0
+    ) {
+        self.top = top
+        self.left = left
+        self.right = right
+        self.bottom = bottom
+    }
+
+    public var isZero: Bool {
+        top <= 0.0001 && left <= 0.0001 && right <= 0.0001 && bottom <= 0.0001
+    }
+
+    /// Returns a copy with all four insets clamped within `[0, 0.95]` and remaining width/height `>= 0.05`.
+    public func clamped() -> LayerCropInsets {
+        var t = max(0, min(Self.maxSingleInset, top.isFinite ? top : 0))
+        var b = max(0, min(Self.maxSingleInset, bottom.isFinite ? bottom : 0))
+        var l = max(0, min(Self.maxSingleInset, left.isFinite ? left : 0))
+        var r = max(0, min(Self.maxSingleInset, right.isFinite ? right : 0))
+
+        let maxSum = Self.maxSingleInset
+        if t + b > maxSum {
+            let overflow = (t + b) - maxSum
+            b = max(0, b - overflow)
+            if t + b > maxSum {
+                t = max(0, maxSum - b)
+            }
+        }
+        if l + r > maxSum {
+            let overflow = (l + r) - maxSum
+            r = max(0, r - overflow)
+            if l + r > maxSum {
+                l = max(0, maxSum - r)
+            }
+        }
+        return LayerCropInsets(top: t, left: l, right: r, bottom: b)
+    }
+
+    /// Visible sub-rect in normalized top-left coordinates (`0...1`) relative to the layer's full uncropped `frame`.
+    public var normalizedVisibleRect: CGRect {
+        let c = clamped()
+        return CGRect(
+            x: c.left,
+            y: c.top,
+            width: max(Self.minVisibleFraction, 1.0 - c.left - c.right),
+            height: max(Self.minVisibleFraction, 1.0 - c.top - c.bottom)
+        )
+    }
+
+    /// Visible rect in normalized canvas coordinates (`0...1`, top-left origin) for a given uncropped layer `frame`.
+    public func visibleCanvasFrame(for uncroppedFrame: CGRect) -> CGRect {
+        let c = clamped()
+        let x = uncroppedFrame.minX + uncroppedFrame.width * c.left
+        let y = uncroppedFrame.minY + uncroppedFrame.height * c.top
+        let w = uncroppedFrame.width * max(Self.minVisibleFraction, 1.0 - c.left - c.right)
+        let h = uncroppedFrame.height * max(Self.minVisibleFraction, 1.0 - c.top - c.bottom)
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+}
+
 public struct VideoLayer: Identifiable, Codable, Sendable {
     public var id: UUID
     public var name: String
     public var sourceType: SourceType
     public var frame: CGRect // Normalized (0.0 ... 1.0)
+    public var cropInsets: LayerCropInsets
     public var zIndex: Int
     public var isVisible: Bool
     public var isLocked: Bool
@@ -295,6 +371,7 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         name: String = "Layer",
         sourceType: SourceType,
         frame: CGRect = CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.3),
+        cropInsets: LayerCropInsets = .zero,
         zIndex: Int = 0,
         isVisible: Bool = true,
         isLocked: Bool = false,
@@ -310,6 +387,7 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         self.name = name
         self.sourceType = sourceType
         self.frame = frame
+        self.cropInsets = cropInsets.clamped()
         self.zIndex = zIndex
         self.isVisible = isVisible
         self.isLocked = isLocked
@@ -323,7 +401,7 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, sourceType, frame, zIndex, isVisible, isLocked
+        case id, name, sourceType, frame, cropInsets, zIndex, isVisible, isLocked
         case opacity, cornerRadius, rotationDegrees, borderWidth, borderColorHex
         case enterTransition, exitTransition
     }
@@ -334,6 +412,7 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         name = try c.decode(String.self, forKey: .name)
         sourceType = try c.decode(SourceType.self, forKey: .sourceType)
         frame = try c.decode(CGRect.self, forKey: .frame)
+        cropInsets = (try c.decodeIfPresent(LayerCropInsets.self, forKey: .cropInsets) ?? .zero).clamped()
         zIndex = try c.decode(Int.self, forKey: .zIndex)
         isVisible = try c.decode(Bool.self, forKey: .isVisible)
         isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false

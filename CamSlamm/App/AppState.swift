@@ -66,12 +66,23 @@ public final class AppState {
                 selectedLayerIDs = []
                 selectionAnchorLayerID = nil
             }
+            if let cropID = croppingLayerID,
+               (cropID != selectedLayerID || croppingLayerScope != selectedLayerScope) {
+                exitCropMode(commit: true)
+            }
         }
     }
     public var selectedLayerIDs: Set<UUID> = []
     public var selectionAnchorLayerID: UUID?
     public var selectedLayerScope: OverlayScope = .scene
+    public var croppingLayerID: UUID?
+    public var croppingLayerScope: OverlayScope?
+    public private(set) var cropPreEditSnapshot: LayerCropInsets?
     public var lastPlayedVideoBookmark: Data?
+
+    public var isInCropMode: Bool {
+        croppingLayerID != nil
+    }
 
     // MARK: - Live UI State
 
@@ -1156,11 +1167,55 @@ public final class AppState {
     }
 
     public func clearLayerSelection() {
+        if croppingLayerID != nil {
+            exitCropMode(commit: true)
+        }
         isSyncingSelection = true
         selectedLayerIDs = []
         selectedLayerID = nil
         selectionAnchorLayerID = nil
         isSyncingSelection = false
+    }
+
+    public func isLayerInCropMode(_ id: UUID, scope: OverlayScope) -> Bool {
+        croppingLayerID == id && croppingLayerScope == scope
+    }
+
+    public func beginCropMode(for id: UUID, scope: OverlayScope) {
+        let layers = (scope == .global) ? activeProfile.globalLayers : editableScene.layers
+        guard let layer = layers.first(where: { $0.id == id }), !layer.isLocked else { return }
+        if croppingLayerID == id && croppingLayerScope == scope {
+            return
+        }
+        if croppingLayerID != nil {
+            exitCropMode(commit: true)
+        }
+        setLayerSelection(ids: [id], primaryID: id, anchorID: id, scope: scope)
+        cropPreEditSnapshot = layer.cropInsets
+        croppingLayerID = id
+        croppingLayerScope = scope
+    }
+
+    public func exitCropMode(commit: Bool = true) {
+        guard let cropID = croppingLayerID, let cropScope = croppingLayerScope else { return }
+        let snapshot = cropPreEditSnapshot
+        croppingLayerID = nil
+        croppingLayerScope = nil
+        cropPreEditSnapshot = nil
+
+        if !commit, let snapshot {
+            let layers = (cropScope == .global) ? activeProfile.globalLayers : editableScene.layers
+            if var layer = layers.first(where: { $0.id == cropID }), layer.cropInsets != snapshot {
+                layer.cropInsets = snapshot.clamped()
+                updateLayer(layer, scope: cropScope, persist: true)
+            }
+        } else {
+            finishLayerDrag()
+        }
+    }
+
+    public func revertCropMode() {
+        exitCropMode(commit: false)
     }
 
     public func selectAllLayers(scope: OverlayScope? = nil) {
@@ -1185,6 +1240,10 @@ public final class AppState {
         anchorID: UUID?,
         scope: OverlayScope
     ) {
+        if let cropID = croppingLayerID,
+           (croppingLayerScope != scope || !ids.contains(cropID)) {
+            exitCropMode(commit: true)
+        }
         isSyncingSelection = true
         selectedLayerScope = scope
         selectedLayerIDs = ids

@@ -986,4 +986,94 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertFalse(state.presentation.isPreviewMode)
         XCTAssertEqual(state.editableScene.layers.count, 1)
     }
+
+    // MARK: - Build 29: Non-Destructive Layer Crop Insets, Crop Math & Crop Mode Lifecycle
+
+    @MainActor
+    func testBuild29LayerCropInsetsMathAndCropModeLifecycle() throws {
+        // 1. LayerCropInsets clamping & visible canvas frame
+        let overClamped = LayerCropInsets(top: 0.7, left: 0.6, right: 0.6, bottom: 0.5).clamped()
+        XCTAssertLessThanOrEqual(overClamped.left + overClamped.right, LayerCropInsets.maxSingleInset + 0.0001)
+        XCTAssertLessThanOrEqual(overClamped.top + overClamped.bottom, LayerCropInsets.maxSingleInset + 0.0001)
+
+        let baseFrame = CGRect(x: 0.2, y: 0.2, width: 0.5, height: 0.4)
+        let insets = LayerCropInsets(top: 0.25, left: 0.1, right: 0.2, bottom: 0.25)
+        let visible = insets.visibleCanvasFrame(for: baseFrame)
+        XCTAssertEqual(visible.minX, 0.25, accuracy: 0.0001)
+        XCTAssertEqual(visible.minY, 0.30, accuracy: 0.0001)
+        XCTAssertEqual(visible.width, 0.35, accuracy: 0.0001)
+        XCTAssertEqual(visible.height, 0.20, accuracy: 0.0001)
+
+        // 2. LayerCropMath edge & corner drag calculations
+        let canvasSize = CGSize(width: 1000, height: 1000)
+        // Layer is 500x400 px on canvas; dragging topLeft inward by (+50, +40) => left=0.1, top=0.1
+        let cornerCropped = LayerCropMath.croppedInsets(
+            startCrop: .zero,
+            startFrame: baseFrame,
+            translation: CGSize(width: 50, height: 40),
+            canvasSize: canvasSize,
+            anchor: .topLeft
+        )
+        XCTAssertEqual(cornerCropped.left, 0.1, accuracy: 0.0001)
+        XCTAssertEqual(cornerCropped.top, 0.1, accuracy: 0.0001)
+        XCTAssertEqual(cornerCropped.right, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(cornerCropped.bottom, 0.0, accuracy: 0.0001)
+
+        // Dragging bottomRight inward by (-100, -80) => right=0.2, bottom=0.2
+        let brCropped = LayerCropMath.croppedInsets(
+            startCrop: cornerCropped,
+            startFrame: baseFrame,
+            translation: CGSize(width: -100, height: -80),
+            canvasSize: canvasSize,
+            anchor: .bottomRight
+        )
+        XCTAssertEqual(brCropped.left, 0.1, accuracy: 0.0001)
+        XCTAssertEqual(brCropped.top, 0.1, accuracy: 0.0001)
+        XCTAssertEqual(brCropped.right, 0.2, accuracy: 0.0001)
+        XCTAssertEqual(brCropped.bottom, 0.2, accuracy: 0.0001)
+
+        // Dragging right edge outward past 0 clamps cleanly to 0
+        let uncappedRight = LayerCropMath.croppedInsets(
+            startCrop: brCropped,
+            startFrame: baseFrame,
+            translation: CGSize(width: 500, height: 0),
+            canvasSize: canvasSize,
+            anchor: .right
+        )
+        XCTAssertEqual(uncappedRight.right, 0.0, accuracy: 0.0001)
+
+        // 3. AppState Crop Mode: Edit Crop -> mutate -> Revert Crop restores pre-edit crop; deselect commits & exits
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammCropModeTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        state.addTextOverlay(scope: .scene)
+        let layerID = try XCTUnwrap(state.editableScene.layers.first?.id)
+
+        // Enter crop mode, apply crop, then Revert Crop -> returns to .zero
+        state.beginCropMode(for: layerID, scope: .scene)
+        XCTAssertTrue(state.isLayerInCropMode(layerID, scope: .scene))
+
+        var edited = try XCTUnwrap(state.editableScene.layers.first)
+        edited.cropInsets = LayerCropInsets(top: 0.15, left: 0.2, right: 0.1, bottom: 0.05)
+        state.updateLayer(edited, scope: .scene, persist: false)
+        XCTAssertEqual(state.editableScene.layers.first?.cropInsets.left, 0.2)
+
+        state.revertCropMode()
+        XCTAssertFalse(state.isInCropMode)
+        XCTAssertEqual(state.editableScene.layers.first?.cropInsets, .zero)
+
+        // Enter crop mode again, apply crop, then deselect -> keeps crop and exits crop mode
+        state.beginCropMode(for: layerID, scope: .scene)
+        var editedAgain = try XCTUnwrap(state.editableScene.layers.first)
+        let keptCrop = LayerCropInsets(top: 0.1, left: 0.15, right: 0.1, bottom: 0.15)
+        editedAgain.cropInsets = keptCrop
+        state.updateLayer(editedAgain, scope: .scene, persist: false)
+
+        state.clearLayerSelection()
+        XCTAssertFalse(state.isInCropMode)
+        XCTAssertEqual(state.editableScene.layers.first?.cropInsets, keptCrop)
+    }
 }

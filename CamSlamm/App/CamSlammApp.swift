@@ -223,10 +223,27 @@ private struct CamSlammCommands: Commands {
 
             Divider()
 
-            Button(appState.presentation.isPreviewMode ? "Cancel Preview Edits" : "Deselect Layer") {
+            Button("Finish Crop") {
+                if let responder = NSApp.keyWindow?.firstResponder,
+                   (responder is NSText || responder is NSTextView || responder is NSTextField) {
+                    NSApp.sendAction(#selector(NSResponder.insertNewline(_:)), to: nil, from: nil)
+                } else if appState.isInCropMode {
+                    appState.exitCropMode(commit: true)
+                }
+            }
+            .keyboardShortcut(.return, modifiers: [])
+            .disabled(!appState.isInCropMode)
+
+            Button(
+                appState.isInCropMode
+                    ? "Revert Crop"
+                    : (appState.presentation.isPreviewMode ? "Cancel Preview Edits" : "Deselect Layer")
+            ) {
                 if let responder = NSApp.keyWindow?.firstResponder,
                    (responder is NSText || responder is NSTextView || responder is NSTextField) {
                     NSApp.sendAction(#selector(NSResponder.cancelOperation(_:)), to: nil, from: nil)
+                } else if appState.isInCropMode {
+                    appState.revertCropMode()
                 } else if appState.presentation.isPreviewMode {
                     appState.cancelPreviewMode()
                 } else {
@@ -234,7 +251,7 @@ private struct CamSlammCommands: Commands {
                 }
             }
             .keyboardShortcut(.escape, modifiers: [])
-            .disabled(!appState.presentation.isPreviewMode && appState.selectedLayerID == nil)
+            .disabled(!appState.isInCropMode && !appState.presentation.isPreviewMode && appState.selectedLayerID == nil)
 
             Button("Layer Bigger") {
                 appState.resizeSelectedOverlay(scaleFactor: 1.1)

@@ -405,6 +405,7 @@ private struct LiveCanvasView: View {
                             scope: entry.scope,
                             canvasSize: fitted.size,
                             isSelected: appState.isLayerSelected(entry.layer.id, scope: entry.scope),
+                            isCropping: appState.isLayerInCropMode(entry.layer.id, scope: entry.scope),
                             onSelect: {
                                 appState.handleLayerClick(
                                     id: entry.layer.id,
@@ -421,6 +422,11 @@ private struct LiveCanvasView: View {
                                 snapCenterY = snappedY
                                 var updated = entry.layer
                                 updated.frame = newFrame
+                                appState.updateLayer(updated, scope: entry.scope, persist: false)
+                            },
+                            onUpdateCrop: { newCrop in
+                                var updated = entry.layer
+                                updated.cropInsets = newCrop.clamped()
                                 appState.updateLayer(updated, scope: entry.scope, persist: false)
                             },
                             onDragEnded: {
@@ -671,43 +677,107 @@ public enum LayerResizeMath {
     }
 }
 
+public enum LayerCropMath {
+    /// Computes updated normalized `LayerCropInsets` for a corner or edge drag translation in canvas points.
+    /// Inward drag increases crop inset; outward drag reveals cropped area back to 0.
+    public static func croppedInsets(
+        startCrop: LayerCropInsets,
+        startFrame: CGRect,
+        translation: CGSize,
+        canvasSize: CGSize,
+        anchor: LayerResizeAnchor
+    ) -> LayerCropInsets {
+        let layerW = max(1, startFrame.width * max(1, canvasSize.width))
+        let layerH = max(1, startFrame.height * max(1, canvasSize.height))
+        let dxNorm = translation.width / layerW
+        let dyNorm = translation.height / layerH
+
+        var c = startCrop.clamped()
+        let maxSum = LayerCropInsets.maxSingleInset
+
+        if anchor.horizontalSign < 0 {
+            let maxLeft = max(0, maxSum - c.right)
+            c.left = max(0, min(maxLeft, c.left + dxNorm))
+        } else if anchor.horizontalSign > 0 {
+            let maxRight = max(0, maxSum - c.left)
+            c.right = max(0, min(maxRight, c.right - dxNorm))
+        }
+
+        if anchor.verticalSign < 0 {
+            let maxTop = max(0, maxSum - c.bottom)
+            c.top = max(0, min(maxTop, c.top + dyNorm))
+        } else if anchor.verticalSign > 0 {
+            let maxBottom = max(0, maxSum - c.top)
+            c.bottom = max(0, min(maxBottom, c.bottom - dyNorm))
+        }
+
+        return c.clamped()
+    }
+}
+
 private struct OverlayHandleBox: View {
     @Bindable var appState: AppState
     let layer: VideoLayer
     let scope: OverlayScope
     let canvasSize: CGSize
     let isSelected: Bool
+    let isCropping: Bool
     let onSelect: () -> Void
     let onDragBegan: () -> Void
     let onUpdateFrame: (CGRect, Bool, Bool) -> Void
+    let onUpdateCrop: (LayerCropInsets) -> Void
     let onDragEnded: () -> Void
 
     @State private var dragStartFrame: CGRect?
     @State private var resizeStartFrame: CGRect?
+    @State private var cropStartInsets: LayerCropInsets?
+    @State private var cropStartFrame: CGRect?
+    @State private var isDirectModifierCropDrag: Bool = false
 
     /// 10% smaller than the original 12pt corner handles.
     private let handleVisualSize: CGFloat = 10.8
     private let handleHitSize: CGFloat = 18.0
-    private let edgeHitThickness: CGFloat = 8.0
+    private let edgeHitThickness: CGFloat = 10.0
 
     var body: some View {
-        let rect = CGRect(
+        let fullRect = CGRect(
             x: layer.frame.minX * canvasSize.width,
             y: layer.frame.minY * canvasSize.height,
             width: max(24, layer.frame.width * canvasSize.width),
             height: max(24, layer.frame.height * canvasSize.height)
         )
+        let visibleNorm = layer.cropInsets.visibleCanvasFrame(for: layer.frame)
+        let rect = CGRect(
+            x: visibleNorm.minX * canvasSize.width,
+            y: visibleNorm.minY * canvasSize.height,
+            width: max(16, visibleNorm.width * canvasSize.width),
+            height: max(16, visibleNorm.height * canvasSize.height)
+        )
 
-        ZStack {
-            // Main draggable body
+        ZStack(alignment: .topLeading) {
+            // Ghost dashed outline of the full uncropped layer bounds while in Crop Mode
+            if isCropping && !layer.cropInsets.isZero {
+                Rectangle()
+                    .strokeBorder(Color.white.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                    .frame(width: fullRect.width, height: fullRect.height)
+                    .offset(x: fullRect.minX - rect.minX, y: fullRect.minY - rect.minY)
+                    .allowsHitTesting(false)
+            }
+
+            // Main draggable body (sits on the visible cropped rect)
             Rectangle()
                 .fill(Color.clear)
                 .contentShape(Rectangle())
                 .overlay(
                     Rectangle()
                         .strokeBorder(
-                            isSelected ? (layer.isLocked ? Color.orange : Color.accentColor) : Color.white.opacity(0.25),
-                            style: StrokeStyle(lineWidth: isSelected ? 2 : 1, dash: (isSelected && !layer.isLocked) ? [] : [4, 4])
+                            isCropping
+                                ? Color.yellow
+                                : (isSelected ? (layer.isLocked ? Color.orange : Color.accentColor) : Color.white.opacity(0.25)),
+                            style: StrokeStyle(
+                                lineWidth: (isCropping || isSelected) ? 2 : 1,
+                                dash: (isCropping || (isSelected && !layer.isLocked)) ? [] : [4, 4]
+                            )
                         )
                 )
                 .gesture(
@@ -760,6 +830,23 @@ private struct OverlayHandleBox: View {
                     onSelect()
                 }
                 .contextMenu {
+                    if isCropping {
+                        Button("Finish Crop") {
+                            appState.exitCropMode(commit: true)
+                        }
+                        Button("Revert Crop") {
+                            appState.revertCropMode()
+                        }
+                        Divider()
+                    } else {
+                        Button("Edit Crop") {
+                            ensureLayerSelected()
+                            appState.beginCropMode(for: layer.id, scope: scope)
+                        }
+                        .disabled(layer.isLocked)
+                        Divider()
+                    }
+
                     Button("Cut") {
                         ensureLayerSelected()
                         appState.cutSelectedOverlay()
@@ -805,8 +892,37 @@ private struct OverlayHandleBox: View {
                     }
                 }
 
-            // Invisible edge resize strips (no visible edge handles) when selected and unlocked
-            if isSelected && !layer.isLocked {
+            // Crop Mode handles: L-shaped edge-rectangle corners + long rectangle edge bars
+            if isCropping && !layer.isLocked {
+                let innerW = max(12, rect.width - handleHitSize)
+                let innerH = max(12, rect.height - handleHitSize)
+
+                cropEdgeHandle(anchor: .top, hitWidth: innerW, hitHeight: handleHitSize)
+                    .position(x: rect.width * 0.5, y: 0)
+
+                cropEdgeHandle(anchor: .bottom, hitWidth: innerW, hitHeight: handleHitSize)
+                    .position(x: rect.width * 0.5, y: rect.height)
+
+                cropEdgeHandle(anchor: .left, hitWidth: handleHitSize, hitHeight: innerH)
+                    .position(x: 0, y: rect.height * 0.5)
+
+                cropEdgeHandle(anchor: .right, hitWidth: handleHitSize, hitHeight: innerH)
+                    .position(x: rect.width, y: rect.height * 0.5)
+
+                cropCornerHandle(anchor: .topLeft)
+                    .position(x: 0, y: 0)
+
+                cropCornerHandle(anchor: .topRight)
+                    .position(x: rect.width, y: 0)
+
+                cropCornerHandle(anchor: .bottomLeft)
+                    .position(x: 0, y: rect.height)
+
+                cropCornerHandle(anchor: .bottomRight)
+                    .position(x: rect.width, y: rect.height)
+
+            // Normal selection handles (with ⌘⌥-drag instant crop support)
+            } else if isSelected && !layer.isLocked {
                 let innerW = max(8, rect.width - handleHitSize)
                 let innerH = max(8, rect.height - handleHitSize)
 
@@ -863,37 +979,131 @@ private struct OverlayHandleBox: View {
                 .frame(width: handleVisualSize, height: handleVisualSize)
                 .overlay(Circle().stroke(Color.white, lineWidth: 1.35))
         }
-        .gesture(resizeGesture(for: anchor))
+        .gesture(resizeOrDirectCropGesture(for: anchor))
     }
 
     private func edgeResizeZone(anchor: LayerResizeAnchor, width: CGFloat, height: CGFloat) -> some View {
         Color.clear
             .frame(width: width, height: height)
             .contentShape(Rectangle())
-            .gesture(resizeGesture(for: anchor))
+            .gesture(resizeOrDirectCropGesture(for: anchor))
     }
 
-    private func resizeGesture(for anchor: LayerResizeAnchor) -> some Gesture {
+    /// L-shaped edge-rectangle corner bracket for Crop Mode.
+    private func cropCornerHandle(anchor: LayerResizeAnchor) -> some View {
+        let armLen: CGFloat = 14
+        let armThick: CGFloat = 4
+        let hOffset: CGFloat = anchor.horizontalSign < 0 ? (armLen * 0.5 - armThick * 0.5) : -(armLen * 0.5 - armThick * 0.5)
+        let vOffset: CGFloat = anchor.verticalSign < 0 ? (armLen * 0.5 - armThick * 0.5) : -(armLen * 0.5 - armThick * 0.5)
+
+        return ZStack {
+            Color.clear
+                .frame(width: handleHitSize + 6, height: handleHitSize + 6)
+                .contentShape(Rectangle())
+
+            // Horizontal bar of corner bracket
+            RoundedRectangle(cornerRadius: 1)
+                .fill(Color.white)
+                .overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.black.opacity(0.75), lineWidth: 0.75))
+                .frame(width: armLen, height: armThick)
+                .offset(x: hOffset, y: 0)
+
+            // Vertical bar of corner bracket
+            RoundedRectangle(cornerRadius: 1)
+                .fill(Color.white)
+                .overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.black.opacity(0.75), lineWidth: 0.75))
+                .frame(width: armThick, height: armLen)
+                .offset(x: 0, y: vOffset)
+        }
+        .gesture(cropGesture(for: anchor))
+    }
+
+    /// Long rectangle edge bar for Crop Mode.
+    private func cropEdgeHandle(anchor: LayerResizeAnchor, hitWidth: CGFloat, hitHeight: CGFloat) -> some View {
+        let isHorizontalEdge = (anchor == .top || anchor == .bottom)
+        let barW: CGFloat = isHorizontalEdge ? min(26, max(12, hitWidth * 0.55)) : 4.5
+        let barH: CGFloat = isHorizontalEdge ? 4.5 : min(26, max(12, hitHeight * 0.55))
+
+        return ZStack {
+            Color.clear
+                .frame(width: hitWidth, height: hitHeight)
+                .contentShape(Rectangle())
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(Color.white)
+                .overlay(RoundedRectangle(cornerRadius: 1.5).stroke(Color.black.opacity(0.75), lineWidth: 0.75))
+                .frame(width: barW, height: barH)
+        }
+        .gesture(cropGesture(for: anchor))
+    }
+
+    private func cropGesture(for anchor: LayerResizeAnchor) -> some Gesture {
         DragGesture(minimumDistance: 1, coordinateSpace: .named("liveCanvas"))
             .onChanged { value in
-                if resizeStartFrame == nil {
+                if cropStartInsets == nil {
                     onDragBegan()
-                    resizeStartFrame = layer.frame
+                    cropStartInsets = layer.cropInsets
+                    cropStartFrame = layer.frame
                 }
-                let start = resizeStartFrame ?? layer.frame
-                let flags = NSEvent.modifierFlags
-                let updated = LayerResizeMath.resizedFrame(
-                    startFrame: start,
+                let updated = LayerCropMath.croppedInsets(
+                    startCrop: cropStartInsets ?? layer.cropInsets,
+                    startFrame: cropStartFrame ?? layer.frame,
                     translation: value.translation,
                     canvasSize: canvasSize,
-                    anchor: anchor,
-                    lockAspectRatio: flags.contains(.shift),
-                    fromCenter: flags.contains(.option)
+                    anchor: anchor
                 )
-                onUpdateFrame(updated, false, false)
+                onUpdateCrop(updated)
+            }
+            .onEnded { _ in
+                cropStartInsets = nil
+                cropStartFrame = nil
+                onDragEnded()
+            }
+    }
+
+    /// Supports normal resize dragging AND instant `⌘⌥`-drag cropping without entering Crop Mode.
+    private func resizeOrDirectCropGesture(for anchor: LayerResizeAnchor) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .named("liveCanvas"))
+            .onChanged { value in
+                let flags = NSEvent.modifierFlags
+                if resizeStartFrame == nil && cropStartInsets == nil {
+                    onDragBegan()
+                    if flags.contains([.command, .option]) {
+                        isDirectModifierCropDrag = true
+                        cropStartInsets = layer.cropInsets
+                        cropStartFrame = layer.frame
+                    } else {
+                        isDirectModifierCropDrag = false
+                        resizeStartFrame = layer.frame
+                    }
+                }
+
+                if isDirectModifierCropDrag {
+                    let updated = LayerCropMath.croppedInsets(
+                        startCrop: cropStartInsets ?? layer.cropInsets,
+                        startFrame: cropStartFrame ?? layer.frame,
+                        translation: value.translation,
+                        canvasSize: canvasSize,
+                        anchor: anchor
+                    )
+                    onUpdateCrop(updated)
+                } else {
+                    let start = resizeStartFrame ?? layer.frame
+                    let updated = LayerResizeMath.resizedFrame(
+                        startFrame: start,
+                        translation: value.translation,
+                        canvasSize: canvasSize,
+                        anchor: anchor,
+                        lockAspectRatio: flags.contains(.shift),
+                        fromCenter: flags.contains(.option)
+                    )
+                    onUpdateFrame(updated, false, false)
+                }
             }
             .onEnded { _ in
                 resizeStartFrame = nil
+                cropStartInsets = nil
+                cropStartFrame = nil
+                isDirectModifierCropDrag = false
                 onDragEnded()
             }
     }
