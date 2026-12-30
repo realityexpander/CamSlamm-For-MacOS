@@ -2,7 +2,7 @@
 
 A lightweight, native macOS (14.0+) multi-input video recorder, GPU scene compositor, optional on-device transcriber, BYOK AI thumbnail generator, and manual-queue YouTube uploader — built with SwiftUI, AVFoundation, ScreenCaptureKit, Core Image / Metal, and StoreKit 2.
 
-See [docs/SPEC_v2.md](docs/SPEC_v2.md) for the full architecture and product specification.
+See [docs/SPEC_v3.md](docs/SPEC_v3.md) for the current architecture and product specification (Build 42+).
 
 ## Build & CI (No Local Xcode Required)
 

@@ -1,6 +1,6 @@
-# CamSlamm — Product & Technical Specification (v2)
+# CamSlamm — Product & Technical Specification (v2 — Historical)
 
-> **Status:** Planning complete, ready for **Module 0** scaffold.
+> **Status:** **Superseded by [`docs/SPEC_v3.md`](SPEC_v3.md)** (which reflects all changes shipped through Build 42).
 > **Supersedes:** `Native_macOS_Video_Recorder_&_Auto-YouTube_Uploade...-mdlkf6.pdf` (v1)
 > **Updated:** December 2026
 
