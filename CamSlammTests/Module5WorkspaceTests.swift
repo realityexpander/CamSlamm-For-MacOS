@@ -1137,8 +1137,8 @@ final class Module5WorkspaceTests: XCTestCase {
             crop: .zero,
             frame: initialFrame,
             canvasSize: canvas,
-            left: 5000,
-            top: 5000
+            top: 5000,
+            left: 5000
         )
         let extremeBox = LayerGeometryMath.cropPixels(for: extremeCrop, frame: initialFrame, canvasSize: canvas)
         XCTAssertGreaterThan(extremeBox.width, 0)
