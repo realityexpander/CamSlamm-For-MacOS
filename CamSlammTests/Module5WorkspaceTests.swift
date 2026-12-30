@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import CoreImage
 import os
 import XCTest
 @testable import CamSlamm
@@ -1677,5 +1678,120 @@ final class Module5WorkspaceTests: XCTestCase {
 
         XCTAssertTrue(state.handleCustomHotkey(keyCode: cmdOptL.keyCode, modifierMask: cmdOptL.modifierMask, isRepeat: false))
         XCTAssertEqual(state.activeProfile.globalLayers.first(where: { $0.id == globalLayer.id })?.isVisible, true)
+    }
+
+    @MainActor
+    func testBuild37CameraEffectsPipelineRotateAndApplyToAllScenes() throws {
+        // 1. Legacy CameraEffectConfig JSON decodes cleanly with backward-compatible defaults
+        let legacyJSON = """
+        {
+            "zoom": 2.0,
+            "panX": 0.25,
+            "panY": -0.25,
+            "cropTop": 0.0,
+            "cropBottom": 0.0,
+            "cropLeft": 0.0,
+            "cropRight": 0.0,
+            "isMirrored": true
+        }
+        """.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(CameraEffectConfig.self, from: legacyJSON)
+        XCTAssertTrue(decodedLegacy.isDigitalZoomEnabled, "Legacy zoom > 1.0 should default isDigitalZoomEnabled to true")
+        XCTAssertEqual(decodedLegacy.zoom, 2.0, accuracy: 0.001)
+        XCTAssertEqual(decodedLegacy.brightness, 0.0, accuracy: 0.001)
+        XCTAssertEqual(decodedLegacy.rotationQuarterTurns, 0)
+        XCTAssertFalse(decodedLegacy.isBlackAndWhite)
+        XCTAssertFalse(decodedLegacy.isSepiaTone)
+        XCTAssertFalse(decodedLegacy.isBlurEnabled)
+
+        // 2. SceneCompositor.applyCameraEffects: Digital Zoom gating, 90° rotation, Picture Settings, B&W, Sepia, Blur
+        let compositor = SceneCompositor()
+        let baseImage = CIImage(color: CIColor(red: 0.8, green: 0.3, blue: 0.2, alpha: 1.0))
+            .cropped(to: CGRect(x: 0, y: 0, width: 320, height: 180))
+
+        // Disabled digital zoom preserves full extent even if zoom == 2.0
+        var disabledZoom = CameraEffectConfig(isDigitalZoomEnabled: false, zoom: 2.0)
+        let unzoomed = compositor.applyCameraEffects(baseImage, effect: disabledZoom)
+        XCTAssertEqual(unzoomed.extent.width, 320, accuracy: 0.5)
+        XCTAssertEqual(unzoomed.extent.height, 180, accuracy: 0.5)
+
+        // Enabled digital zoom crops to 1/zoom extent
+        disabledZoom.isDigitalZoomEnabled = true
+        let zoomed = compositor.applyCameraEffects(baseImage, effect: disabledZoom)
+        XCTAssertEqual(zoomed.extent.width, 160, accuracy: 0.5)
+        XCTAssertEqual(zoomed.extent.height, 90, accuracy: 0.5)
+
+        // Rotate 90° swaps width & height and normalizes origin to (0, 0)
+        var rotatedEffect = CameraEffectConfig()
+        rotatedEffect.rotate90Degrees()
+        XCTAssertEqual(rotatedEffect.rotationDegrees, 90)
+        let rotated = compositor.applyCameraEffects(baseImage, effect: rotatedEffect)
+        XCTAssertEqual(rotated.extent.origin.x, 0, accuracy: 0.5)
+        XCTAssertEqual(rotated.extent.origin.y, 0, accuracy: 0.5)
+        XCTAssertEqual(rotated.extent.width, 180, accuracy: 0.5)
+        XCTAssertEqual(rotated.extent.height, 320, accuracy: 0.5)
+
+        // Picture Settings + B&W + Sepia + Blur preserve finite extent
+        let styledEffect = CameraEffectConfig(
+            brightness: 25,
+            temperature: -30,
+            tint: 15,
+            saturation: 40,
+            gamma: -20,
+            isBlackAndWhite: true,
+            isSepiaTone: true,
+            isBlurEnabled: true,
+            blurAmount: 35,
+            rotationQuarterTurns: 2
+        )
+        let styled = compositor.applyCameraEffects(baseImage, effect: styledEffect)
+        XCTAssertEqual(styled.extent.width, 320, accuracy: 0.5)
+        XCTAssertEqual(styled.extent.height, 180, accuracy: 0.5)
+
+        // 3. Per-scene camera effects + Apply to All Scenes + Undo
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild37Tests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(
+            store: PersistenceStore(baseDirectory: tempDir),
+            defaults: UserDefaults(suiteName: "CamSlammBuild37Tests-\(UUID().uuidString)")!,
+            startHardwareEnabled: false
+        )
+        let sceneA = state.editableScene
+        state.createEmptyScene()
+        let sceneB = state.editableScene
+        state.selectScene(sceneA)
+
+        let camID = "test-cam-1"
+        var customEffect = CameraEffectConfig(
+            isDigitalZoomEnabled: true,
+            zoom: 1.75,
+            brightness: 20,
+            isBlackAndWhite: true,
+            isBlurEnabled: true,
+            blurAmount: 45,
+            rotationQuarterTurns: 1
+        )
+        state.updateCameraEffect(customEffect, for: camID, recordUndo: true)
+
+        // Scene A has customEffect; Scene B still has default
+        XCTAssertEqual(state.effectiveCameraEffect(for: camID, in: state.editableScene), customEffect)
+        let sceneBLoaded = try XCTUnwrap(state.activeProfile.scenes.first(where: { $0.id == sceneB.id }))
+        XCTAssertEqual(state.effectiveCameraEffect(for: camID, in: sceneBLoaded), CameraEffectConfig())
+
+        // Apply to All Scenes propagates to every scene and profile default
+        customEffect.resetPictureSettings()
+        XCTAssertEqual(customEffect.brightness, 0)
+        state.applyCameraEffectToAllScenes(customEffect, for: camID)
+        for scene in state.activeProfile.scenes {
+            XCTAssertEqual(state.effectiveCameraEffect(for: camID, in: scene), customEffect)
+        }
+        XCTAssertEqual(state.activeProfile.cameraEffects[camID], customEffect)
+
+        // Undo reverts Apply to All Scenes
+        state.undo()
+        let sceneBAfterUndo = try XCTUnwrap(state.activeProfile.scenes.first(where: { $0.id == sceneB.id }))
+        XCTAssertEqual(state.effectiveCameraEffect(for: camID, in: sceneBAfterUndo), CameraEffectConfig())
     }
 }

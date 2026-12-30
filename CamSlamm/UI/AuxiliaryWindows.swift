@@ -2148,38 +2148,41 @@ public struct OverlaysWindowView: View {
                     }
             )
 
-            // 5. Lock / Unlock icon (fixed width 20)
+            // 5. Lock / Unlock icon (strictly B&W monochrome, fixed width 20)
             Button {
                 appState.toggleLayerLock(id: layer.id, scope: scope)
             } label: {
                 Image(systemName: layer.isLocked ? "lock.fill" : "lock.open")
+                    .symbolRenderingMode(.monochrome)
                     .font(.caption)
-                    .foregroundStyle(layer.isLocked ? Color.orange : Color.secondary.opacity(0.65))
+                    .foregroundStyle(layer.isLocked ? Color.primary : Color.secondary.opacity(0.55))
                     .frame(width: 20, height: 18, alignment: .center)
             }
             .buttonStyle(.plain)
             .help(layer.isLocked ? "Unlock Layer" : "Lock Layer")
 
-            // 6. Gear Settings icon (fixed width 20; subtle inactive placeholder when object has no settings)
+            // 6. Gear Settings icon (strictly B&W monochrome, fixed width 20)
             Button {
                 openObjectSettings(for: layer, scope: scope)
             } label: {
                 Image(systemName: "gearshape")
+                    .symbolRenderingMode(.monochrome)
                     .font(.caption)
-                    .foregroundStyle(hasSettings ? Color.secondary : Color.secondary.opacity(0.18))
+                    .foregroundStyle(hasSettings ? Color.primary.opacity(0.85) : Color.secondary.opacity(0.2))
                     .frame(width: 20, height: 18, alignment: .center)
             }
             .buttonStyle(.plain)
             .disabled(!hasSettings)
             .help(hasSettings ? "Layer Object Settings…" : "No Object Settings")
 
-            // 7. Visible / Invisible Eye icon (fixed width 20)
+            // 7. Visible / Invisible Eye icon (strictly B&W monochrome, fixed width 20)
             Button {
                 appState.toggleLayerVisibility(id: layer.id, scope: scope)
             } label: {
                 Image(systemName: layer.isVisible ? "eye" : "eye.slash")
+                    .symbolRenderingMode(.monochrome)
                     .font(.caption)
-                    .foregroundStyle(layer.isVisible ? Color.primary : Color.secondary.opacity(0.55))
+                    .foregroundStyle(layer.isVisible ? Color.primary : Color.secondary.opacity(0.5))
                     .frame(width: 20, height: 18, alignment: .center)
             }
             .buttonStyle(.plain)
@@ -4637,9 +4640,27 @@ public struct CameraSwitcherWindowView: View {
 
 // MARK: - 5. Camera Effects Window
 
+private enum DigitalZoomApplyMode: String, CaseIterable, Identifiable {
+    case immediate = "Immediate"
+    case onApply = "On Apply"
+    var id: String { rawValue }
+}
+
 public struct CameraEffectsWindowView: View {
     @Bindable var appState: AppState
     @State private var selectedCameraID: String = ""
+    @State private var isDigitalZoomExpanded: Bool = true
+    @State private var isPictureSettingsExpanded: Bool = true
+    @State private var zoomApplyMode: DigitalZoomApplyMode = .immediate
+    @State private var stagedZoomEnabled: Bool = false
+    @State private var stagedZoom: CGFloat = 1.0
+    @State private var stagedPanX: CGFloat = 0.0
+    @State private var stagedPanY: CGFloat = 0.0
+    @State private var hasStagedZoomDraft: Bool = false
+    @State private var dragStartPan: CGPoint? = nil
+    @State private var previewImage: NSImage? = nil
+
+    private nonisolated static let previewCIContext = CIContext(options: [.useSoftwareRenderer: false])
 
     public init(appState: AppState) {
         self.appState = appState
@@ -4655,64 +4676,635 @@ public struct CameraEffectsWindowView: View {
             ?? ""
     }
 
-    private var currentEffect: CameraEffectConfig {
-        appState.activeProfile.cameraEffects[effectiveCameraID] ?? CameraEffectConfig()
+    private var committedEffect: CameraEffectConfig {
+        appState.effectiveCameraEffect(for: effectiveCameraID)
+    }
+
+    /// Effect currently shown in the Digital Zoom preview (incorporates staged zoom/pan when in `On Apply` mode).
+    private var previewEffect: CameraEffectConfig {
+        var e = committedEffect
+        if zoomApplyMode == .onApply && hasStagedZoomDraft {
+            e.isDigitalZoomEnabled = stagedZoomEnabled
+            e.zoom = stagedZoom
+            e.panX = stagedPanX
+            e.panY = stagedPanY
+        }
+        return e
+    }
+
+    private var displayedZoomEnabled: Bool {
+        (zoomApplyMode == .onApply && hasStagedZoomDraft) ? stagedZoomEnabled : committedEffect.isDigitalZoomEnabled
+    }
+
+    private var displayedZoom: CGFloat {
+        (zoomApplyMode == .onApply && hasStagedZoomDraft) ? stagedZoom : committedEffect.zoom
+    }
+
+    private var displayedPanX: CGFloat {
+        (zoomApplyMode == .onApply && hasStagedZoomDraft) ? stagedPanX : committedEffect.panX
+    }
+
+    private var displayedPanY: CGFloat {
+        (zoomApplyMode == .onApply && hasStagedZoomDraft) ? stagedPanY : committedEffect.panY
+    }
+
+    private var hasPendingZoomApply: Bool {
+        guard zoomApplyMode == .onApply && hasStagedZoomDraft else { return false }
+        return stagedZoomEnabled != committedEffect.isDigitalZoomEnabled
+            || abs(stagedZoom - committedEffect.zoom) > 0.001
+            || abs(stagedPanX - committedEffect.panX) > 0.001
+            || abs(stagedPanY - committedEffect.panY) > 0.001
     }
 
     public var body: some View {
-        Form {
-            if appState.cameraManager.availableCameras.isEmpty {
-                Text("Connect a webcam to adjust camera effects.")
-                    .foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if appState.cameraManager.availableCameras.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "video.slash")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("Connect a webcam to adjust camera effects.")
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 220)
+                } else {
+                    cameraPickerBar
+                    Divider()
+                    digitalZoomSection
+                    Divider()
+                    pictureSettingsSection
+                    Divider()
+                    effectsAndOrientationSection
+                }
+            }
+            .padding(12)
+        }
+        .frame(minWidth: 330, minHeight: 480)
+        .onAppear {
+            appState.isCameraEffectsVisible = true
+            if !effectiveCameraID.isEmpty {
+                appState.selectedCameraEffectsDeviceID = effectiveCameraID
+            }
+            syncStagedZoomFromCommitted()
+            Task { await appState.syncHardwareForActiveScene() }
+        }
+        .onDisappear {
+            appState.isCameraEffectsVisible = false
+            Task { await appState.syncHardwareForActiveScene() }
+        }
+        .onChange(of: effectiveCameraID) { _, newID in
+            if !newID.isEmpty {
+                appState.selectedCameraEffectsDeviceID = newID
+            }
+            syncStagedZoomFromCommitted()
+            Task { await appState.syncHardwareForActiveScene() }
+        }
+        .onChange(of: appState.editableScene.id) { _, _ in
+            syncStagedZoomFromCommitted()
+        }
+        .onChange(of: zoomApplyMode) { _, newMode in
+            if newMode == .immediate {
+                if hasPendingZoomApply {
+                    applyStagedZoom()
+                }
+                hasStagedZoomDraft = false
             } else {
-                Picker("Camera", selection: Binding(
-                    get: { effectiveCameraID },
-                    set: {
-                        selectedCameraID = $0
-                        appState.selectedCameraEffectsDeviceID = $0
-                    }
-                )) {
-                    ForEach(appState.cameraManager.availableCameras) { cam in
-                        Text(cam.name).tag(cam.id)
-                    }
-                }
+                syncStagedZoomFromCommitted()
+            }
+        }
+        .task(id: effectiveCameraID) {
+            while !Task.isCancelled {
+                refreshLivePreview()
+                try? await Task.sleep(for: .milliseconds(80))
+            }
+        }
+    }
 
-                Slider(value: effectBinding(\.zoom), in: 1.0...4.0) {
-                    Text(String(format: "Zoom (%.2fx)", currentEffect.zoom))
-                }
-                Slider(value: effectBinding(\.panX), in: -1.0...1.0) { Text("Pan X") }
-                Slider(value: effectBinding(\.panY), in: -1.0...1.0) { Text("Pan Y") }
-                Slider(value: effectBinding(\.cropTop), in: 0...0.45) { Text("Crop Top") }
-                Slider(value: effectBinding(\.cropBottom), in: 0...0.45) { Text("Crop Bottom") }
-                Slider(value: effectBinding(\.cropLeft), in: 0...0.45) { Text("Crop Left") }
-                Slider(value: effectBinding(\.cropRight), in: 0...0.45) { Text("Crop Right") }
+    // MARK: - Camera Picker
 
-                Toggle("Mirror Horizontally", isOn: Binding(
-                    get: { currentEffect.isMirrored },
-                    set: { val in
-                        var e = currentEffect
-                        e.isMirrored = val
-                        appState.updateCameraEffect(e, for: effectiveCameraID)
+    private var cameraPickerBar: some View {
+        HStack(spacing: 8) {
+            Text("Camera")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Picker("", selection: Binding(
+                get: { effectiveCameraID },
+                set: {
+                    selectedCameraID = $0
+                    appState.selectedCameraEffectsDeviceID = $0
+                }
+            )) {
+                ForEach(appState.cameraManager.availableCameras) { cam in
+                    Text(cam.name).tag(cam.id)
+                }
+            }
+            .labelsHidden()
+        }
+    }
+
+    // MARK: - Digital Zoom Section
+
+    private var digitalZoomSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        isDigitalZoomExpanded.toggle()
                     }
+                } label: {
+                    Image(systemName: isDigitalZoomExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 14, height: 14)
+                }
+                .buttonStyle(.plain)
+
+                Toggle("", isOn: Binding(
+                    get: { displayedZoomEnabled },
+                    set: { setZoomEnabled($0) }
                 ))
+                .labelsHidden()
+                .toggleStyle(.checkbox)
+                .tint(.yellow)
 
-                Button("Reset Camera Effects") {
-                    appState.updateCameraEffect(CameraEffectConfig(), for: effectiveCameraID)
+                Text("Digital Zoom")
+                    .font(.headline)
+
+                Spacer(minLength: 4)
+
+                Picker("", selection: $zoomApplyMode) {
+                    ForEach(DigitalZoomApplyMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .frame(width: 146)
+            }
+
+            if isDigitalZoomExpanded {
+                // Person-framed zoom slider + arrow-steppable percentage field
+                HStack(spacing: 8) {
+                    Image(systemName: "person.crop.rectangle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16)
+
+                    Slider(
+                        value: Binding(
+                            get: { Double(displayedZoom) },
+                            set: { setZoomValue(CGFloat($0)) }
+                        ),
+                        in: 1.0...4.0
+                    )
+                    .disabled(!displayedZoomEnabled)
+
+                    Image(systemName: "person.crop.rectangle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.primary)
+                        .frame(width: 18)
+
+                    PixelStepperTextField(
+                        value: Int((displayedZoom * 100.0).rounded()),
+                        range: 100...400,
+                        onChange: { pct in
+                            setZoomValue(CGFloat(pct) / 100.0)
+                        }
+                    )
+                    .frame(width: 46, height: 22)
+                    .disabled(!displayedZoomEnabled)
+
+                    Text("%")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                // Live 16:9 camera preview with drag-to-pan framing
+                GeometryReader { geo in
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(Color.black.opacity(0.85))
+                        if let img = previewImage {
+                            Image(nsImage: img)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .clipped()
+                        } else {
+                            VStack(spacing: 4) {
+                                Image(systemName: "video")
+                                    .font(.title3)
+                                    .foregroundStyle(.secondary)
+                                Text("Waiting for camera feed…")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(Color.primary.opacity(0.2), lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 2)
+                            .onChanged { value in
+                                guard displayedZoomEnabled, displayedZoom > 1.001 else { return }
+                                if dragStartPan == nil {
+                                    dragStartPan = CGPoint(x: displayedPanX, y: displayedPanY)
+                                }
+                                let start = dragStartPan ?? .zero
+                                let dx = -value.translation.width / max(40, geo.size.width * 0.5)
+                                let dy = -value.translation.height / max(40, geo.size.height * 0.5)
+                                setPan(
+                                    x: max(-1.0, min(1.0, start.x + dx)),
+                                    y: max(-1.0, min(1.0, start.y + dy))
+                                )
+                            }
+                            .onEnded { _ in
+                                dragStartPan = nil
+                            }
+                    )
+                    .onTapGesture(count: 2) {
+                        guard displayedZoomEnabled else { return }
+                        setPan(x: 0, y: 0)
+                    }
+                }
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .help("Drag to pan when zoomed in. Double-click to center.")
+
+                HStack(spacing: 10) {
+                    Button {
+                        resetDigitalZoom()
+                    } label: {
+                        Text("Reset")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.regular)
+
+                    Button {
+                        applyStagedZoom()
+                    } label: {
+                        Text("Apply")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.regular)
+                    .disabled(!hasPendingZoomApply)
                 }
             }
         }
-        .formStyle(.grouped)
-        .frame(minWidth: 320, minHeight: 360)
     }
 
-    private func effectBinding(_ keyPath: WritableKeyPath<CameraEffectConfig, CGFloat>) -> Binding<Double> {
+    // MARK: - Picture Settings Section
+
+    private var pictureSettingsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        isPictureSettingsExpanded.toggle()
+                    }
+                } label: {
+                    Image(systemName: isPictureSettingsExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 14, height: 14)
+                }
+                .buttonStyle(.plain)
+
+                Text("Picture Settings")
+                    .font(.headline)
+
+                Spacer()
+
+                Button("Reset") {
+                    var e = committedEffect
+                    e.resetPictureSettings()
+                    appState.updateCameraEffect(e, for: effectiveCameraID, recordUndo: true)
+                }
+                .controlSize(.small)
+            }
+
+            if isPictureSettingsExpanded {
+                pictureSliderRow(
+                    title: "Brightness",
+                    keyPath: \.brightness,
+                    leftIcon: AnyView(
+                        Image(systemName: "sun.min")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    ),
+                    rightIcon: AnyView(
+                        Image(systemName: "sun.max.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(.primary)
+                    )
+                )
+
+                pictureSliderRow(
+                    title: "Temperature",
+                    keyPath: \.temperature,
+                    leftIcon: AnyView(
+                        Circle()
+                            .fill(Color(red: 0.56, green: 0.78, blue: 1.0))
+                            .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 0.5))
+                            .frame(width: 12, height: 12)
+                    ),
+                    rightIcon: AnyView(
+                        Circle()
+                            .fill(Color(red: 1.0, green: 0.83, blue: 0.38))
+                            .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 0.5))
+                            .frame(width: 12, height: 12)
+                    )
+                )
+
+                pictureSliderRow(
+                    title: "Tint",
+                    keyPath: \.tint,
+                    leftIcon: AnyView(
+                        Circle()
+                            .fill(Color(red: 0.94, green: 0.44, blue: 0.94))
+                            .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 0.5))
+                            .frame(width: 12, height: 12)
+                    ),
+                    rightIcon: AnyView(
+                        Circle()
+                            .fill(Color(red: 0.48, green: 0.94, blue: 0.52))
+                            .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 0.5))
+                            .frame(width: 12, height: 12)
+                    )
+                )
+
+                pictureSliderRow(
+                    title: "Saturation",
+                    keyPath: \.saturation,
+                    leftIcon: AnyView(
+                        Circle()
+                            .fill(Color.gray.opacity(0.7))
+                            .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 0.5))
+                            .frame(width: 12, height: 12)
+                    ),
+                    rightIcon: AnyView(
+                        Circle()
+                            .fill(
+                                AngularGradient(
+                                    colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red],
+                                    center: .center
+                                )
+                            )
+                            .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 0.5))
+                            .frame(width: 12, height: 12)
+                    )
+                )
+
+                pictureSliderRow(
+                    title: "Gamma",
+                    keyPath: \.gamma,
+                    leftIcon: AnyView(
+                        Image(systemName: "circle.lefthalf.filled")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.primary)
+                    ),
+                    rightIcon: AnyView(
+                        Image(systemName: "circle.righthalf.filled")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    )
+                )
+            }
+        }
+    }
+
+    private func pictureSliderRow(
+        title: String,
+        keyPath: WritableKeyPath<CameraEffectConfig, CGFloat>,
+        leftIcon: AnyView,
+        rightIcon: AnyView
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.subheadline)
+                .padding(.leading, 22)
+
+            HStack(spacing: 6) {
+                leftIcon
+                    .frame(width: 16, alignment: .center)
+
+                Slider(
+                    value: Binding(
+                        get: { Double(committedEffect[keyPath: keyPath]) },
+                        set: { newVal in
+                            var e = committedEffect
+                            e[keyPath: keyPath] = CGFloat(newVal.rounded())
+                            appState.updateCameraEffect(e, for: effectiveCameraID)
+                        }
+                    ),
+                    in: -100...100
+                )
+
+                rightIcon
+                    .frame(width: 16, alignment: .center)
+
+                PixelStepperTextField(
+                    value: Int(committedEffect[keyPath: keyPath].rounded()),
+                    range: -100...100,
+                    onChange: { newVal in
+                        var e = committedEffect
+                        e[keyPath: keyPath] = CGFloat(newVal)
+                        appState.updateCameraEffect(e, for: effectiveCameraID)
+                    }
+                )
+                .frame(width: 46, height: 22)
+            }
+        }
+    }
+
+    // MARK: - Effects & Orientation Section
+
+    private var effectsAndOrientationSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Effects & Orientation")
+                .font(.headline)
+
+            HStack(spacing: 16) {
+                Toggle("Black and White", isOn: boolBinding(\.isBlackAndWhite))
+                    .toggleStyle(.checkbox)
+
+                Toggle("Sepia Tone", isOn: boolBinding(\.isSepiaTone))
+                    .toggleStyle(.checkbox)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Blur Effect", isOn: boolBinding(\.isBlurEnabled))
+                    .toggleStyle(.checkbox)
+
+                HStack(spacing: 8) {
+                    Text("Amount")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 48, alignment: .leading)
+
+                    Slider(
+                        value: Binding(
+                            get: { Double(committedEffect.blurAmount) },
+                            set: { newVal in
+                                var e = committedEffect
+                                e.blurAmount = CGFloat(newVal.rounded())
+                                appState.updateCameraEffect(e, for: effectiveCameraID)
+                            }
+                        ),
+                        in: 0...100
+                    )
+                    .disabled(!committedEffect.isBlurEnabled)
+
+                    PixelStepperTextField(
+                        value: Int(committedEffect.blurAmount.rounded()),
+                        range: 0...100,
+                        onChange: { newVal in
+                            var e = committedEffect
+                            e.blurAmount = CGFloat(newVal)
+                            appState.updateCameraEffect(e, for: effectiveCameraID)
+                        }
+                    )
+                    .frame(width: 46, height: 22)
+                    .disabled(!committedEffect.isBlurEnabled)
+                }
+            }
+
+            Toggle("Mirror Horizontally", isOn: boolBinding(\.isMirrored))
+                .toggleStyle(.checkbox)
+
+            HStack(spacing: 8) {
+                Button {
+                    var e = committedEffect
+                    e.rotate90Degrees()
+                    appState.updateCameraEffect(e, for: effectiveCameraID, recordUndo: true)
+                } label: {
+                    Label("Rotate (\(committedEffect.rotationDegrees)°)", systemImage: "rotate.right")
+                        .frame(maxWidth: .infinity)
+                }
+                .help("Rotate camera image 90° clockwise")
+
+                Button {
+                    let effectToApply = previewEffect
+                    appState.applyCameraEffectToAllScenes(effectToApply, for: effectiveCameraID)
+                    hasStagedZoomDraft = false
+                } label: {
+                    Text("Apply to All Scenes")
+                        .frame(maxWidth: .infinity)
+                }
+                .help("Apply these camera effects to every scene in the current profile")
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func boolBinding(_ keyPath: WritableKeyPath<CameraEffectConfig, Bool>) -> Binding<Bool> {
         Binding(
-            get: { Double(currentEffect[keyPath: keyPath]) },
+            get: { committedEffect[keyPath: keyPath] },
             set: { newVal in
-                var e = currentEffect
-                e[keyPath: keyPath] = CGFloat(newVal)
-                appState.updateCameraEffect(e, for: effectiveCameraID)
+                var e = committedEffect
+                e[keyPath: keyPath] = newVal
+                appState.updateCameraEffect(e, for: effectiveCameraID, recordUndo: true)
             }
         )
+    }
+
+    private func syncStagedZoomFromCommitted() {
+        let e = committedEffect
+        stagedZoomEnabled = e.isDigitalZoomEnabled
+        stagedZoom = e.zoom
+        stagedPanX = e.panX
+        stagedPanY = e.panY
+        hasStagedZoomDraft = false
+    }
+
+    private func setZoomEnabled(_ enabled: Bool) {
+        if zoomApplyMode == .onApply {
+            if !hasStagedZoomDraft { syncStagedZoomFromCommitted() }
+            stagedZoomEnabled = enabled
+            hasStagedZoomDraft = true
+        } else {
+            var e = committedEffect
+            e.isDigitalZoomEnabled = enabled
+            appState.updateCameraEffect(e, for: effectiveCameraID, recordUndo: true)
+        }
+    }
+
+    private func setZoomValue(_ zoom: CGFloat) {
+        let clamped = max(1.0, min(4.0, zoom))
+        if zoomApplyMode == .onApply {
+            if !hasStagedZoomDraft { syncStagedZoomFromCommitted() }
+            stagedZoom = clamped
+            hasStagedZoomDraft = true
+        } else {
+            var e = committedEffect
+            e.zoom = clamped
+            appState.updateCameraEffect(e, for: effectiveCameraID)
+        }
+    }
+
+    private func setPan(x: CGFloat, y: CGFloat) {
+        if zoomApplyMode == .onApply {
+            if !hasStagedZoomDraft { syncStagedZoomFromCommitted() }
+            stagedPanX = x
+            stagedPanY = y
+            hasStagedZoomDraft = true
+        } else {
+            var e = committedEffect
+            e.panX = x
+            e.panY = y
+            appState.updateCameraEffect(e, for: effectiveCameraID)
+        }
+    }
+
+    private func resetDigitalZoom() {
+        if zoomApplyMode == .onApply {
+            if !hasStagedZoomDraft { syncStagedZoomFromCommitted() }
+            stagedZoom = 1.0
+            stagedPanX = 0.0
+            stagedPanY = 0.0
+            hasStagedZoomDraft = true
+        } else {
+            var e = committedEffect
+            e.resetDigitalZoom()
+            appState.updateCameraEffect(e, for: effectiveCameraID, recordUndo: true)
+        }
+    }
+
+    private func applyStagedZoom() {
+        var e = committedEffect
+        e.isDigitalZoomEnabled = stagedZoomEnabled
+        e.zoom = stagedZoom
+        e.panX = stagedPanX
+        e.panY = stagedPanY
+        appState.updateCameraEffect(e, for: effectiveCameraID, recordUndo: true)
+        hasStagedZoomDraft = false
+    }
+
+    private func refreshLivePreview() {
+        let camID = effectiveCameraID
+        guard !camID.isEmpty,
+              let frame = appState.cameraManager.frameStore.frame(for: camID) else {
+            previewImage = nil
+            return
+        }
+        let rawImage = CIImage(cvPixelBuffer: frame.pixelBuffer)
+        let processed = appState.compositorEngine.liveCompositor.applyCameraEffects(rawImage, effect: previewEffect)
+        let ext = processed.extent
+        guard ext.width > 1, ext.height > 1 else { return }
+        // Downscale to thumbnail size (~360px wide) for lightweight 12fps UI preview.
+        let targetWidth: CGFloat = 360
+        let scale = min(1.0, targetWidth / ext.width)
+        let scaled = scale < 0.99
+            ? processed.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            : processed
+        let outExt = scaled.extent
+        guard let cgImage = Self.previewCIContext.createCGImage(scaled, from: outExt) else { return }
+        previewImage = NSImage(cgImage: cgImage, size: NSSize(width: outExt.width, height: outExt.height))
     }
 }

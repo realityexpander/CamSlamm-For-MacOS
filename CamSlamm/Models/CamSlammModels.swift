@@ -326,6 +326,8 @@ public struct Scene: Identifiable, Codable, Sendable {
     public var systemAudioGain: Float
     public var inTransition: SceneTransitionConfig
     public var outTransition: SceneTransitionConfig
+    /// Per-scene camera effect overrides keyed by `AVCaptureDevice.uniqueID` (falls back to `Profile.cameraEffects`).
+    public var cameraEffects: [String: CameraEffectConfig]
 
     public var hasTransition: Bool {
         inTransition.isActive || outTransition.isActive
@@ -345,7 +347,8 @@ public struct Scene: Identifiable, Codable, Sendable {
         includeSystemAudio: Bool = false,
         systemAudioGain: Float = 1.0,
         inTransition: SceneTransitionConfig = .none,
-        outTransition: SceneTransitionConfig = .none
+        outTransition: SceneTransitionConfig = .none,
+        cameraEffects: [String: CameraEffectConfig] = [:]
     ) {
         self.id = id
         self.name = name
@@ -361,13 +364,14 @@ public struct Scene: Identifiable, Codable, Sendable {
         self.systemAudioGain = systemAudioGain
         self.inTransition = inTransition
         self.outTransition = outTransition
+        self.cameraEffects = cameraEffects
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, isLocked, folderID, hotkey, sourceMode
         case primaryCameraDeviceIDs, primaryVideoBookmark, layers
         case audioMix, includeSystemAudio, systemAudioGain
-        case inTransition, outTransition
+        case inTransition, outTransition, cameraEffects
     }
 
     public init(from decoder: Decoder) throws {
@@ -375,7 +379,7 @@ public struct Scene: Identifiable, Codable, Sendable {
         id = try c.decode(UUID.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
         isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
-        folderID = try c.decodeIfPresent(UUID.self, forKey: .folderID)
+        folderID = try c.decodeIfPresent(UUID.self, forKey: .folderID) ?? nil
         hotkey = try c.decodeIfPresent(SoundEffectHotkey.self, forKey: .hotkey)
         sourceMode = try c.decode(SceneSourceMode.self, forKey: .sourceMode)
         primaryCameraDeviceIDs = try c.decodeIfPresent([String].self, forKey: .primaryCameraDeviceIDs) ?? []
@@ -386,6 +390,7 @@ public struct Scene: Identifiable, Codable, Sendable {
         systemAudioGain = try c.decodeIfPresent(Float.self, forKey: .systemAudioGain) ?? 1.0
         inTransition = try c.decodeIfPresent(SceneTransitionConfig.self, forKey: .inTransition) ?? .none
         outTransition = try c.decodeIfPresent(SceneTransitionConfig.self, forKey: .outTransition) ?? .none
+        cameraEffects = try c.decodeIfPresent([String: CameraEffectConfig].self, forKey: .cameraEffects) ?? [:]
     }
 }
 
@@ -402,6 +407,7 @@ public struct AudioSourceMixConfig: Identifiable, Codable, Hashable, Sendable {
 }
 
 public struct CameraEffectConfig: Codable, Hashable, Sendable {
+    public var isDigitalZoomEnabled: Bool
     public var zoom: CGFloat
     public var panX: CGFloat
     public var panY: CGFloat
@@ -410,8 +416,27 @@ public struct CameraEffectConfig: Codable, Hashable, Sendable {
     public var cropLeft: CGFloat
     public var cropRight: CGFloat
     public var isMirrored: Bool
+    /// Picture Settings (`-100 ... 100`, `0` = neutral).
+    public var brightness: CGFloat
+    public var temperature: CGFloat
+    public var tint: CGFloat
+    public var saturation: CGFloat
+    public var gamma: CGFloat
+    /// Stylistic effects & 90° orientation.
+    public var isBlackAndWhite: Bool
+    public var isSepiaTone: Bool
+    public var isBlurEnabled: Bool
+    /// Blur amount (`0 ... 100`).
+    public var blurAmount: CGFloat
+    /// Clockwise 90° turns (`0`, `1`, `2`, `3` → `0°`, `90°`, `180°`, `270°`).
+    public var rotationQuarterTurns: Int
+
+    public var rotationDegrees: Int {
+        (((rotationQuarterTurns % 4) + 4) % 4) * 90
+    }
 
     public init(
+        isDigitalZoomEnabled: Bool = false,
         zoom: CGFloat = 1.0,
         panX: CGFloat = 0.0,
         panY: CGFloat = 0.0,
@@ -419,8 +444,19 @@ public struct CameraEffectConfig: Codable, Hashable, Sendable {
         cropBottom: CGFloat = 0.0,
         cropLeft: CGFloat = 0.0,
         cropRight: CGFloat = 0.0,
-        isMirrored: Bool = false
+        isMirrored: Bool = false,
+        brightness: CGFloat = 0.0,
+        temperature: CGFloat = 0.0,
+        tint: CGFloat = 0.0,
+        saturation: CGFloat = 0.0,
+        gamma: CGFloat = 0.0,
+        isBlackAndWhite: Bool = false,
+        isSepiaTone: Bool = false,
+        isBlurEnabled: Bool = false,
+        blurAmount: CGFloat = 20.0,
+        rotationQuarterTurns: Int = 0
     ) {
+        self.isDigitalZoomEnabled = isDigitalZoomEnabled
         self.zoom = zoom
         self.panX = panX
         self.panY = panY
@@ -429,6 +465,67 @@ public struct CameraEffectConfig: Codable, Hashable, Sendable {
         self.cropLeft = cropLeft
         self.cropRight = cropRight
         self.isMirrored = isMirrored
+        self.brightness = brightness
+        self.temperature = temperature
+        self.tint = tint
+        self.saturation = saturation
+        self.gamma = gamma
+        self.isBlackAndWhite = isBlackAndWhite
+        self.isSepiaTone = isSepiaTone
+        self.isBlurEnabled = isBlurEnabled
+        self.blurAmount = blurAmount
+        self.rotationQuarterTurns = ((rotationQuarterTurns % 4) + 4) % 4
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case isDigitalZoomEnabled, zoom, panX, panY
+        case cropTop, cropBottom, cropLeft, cropRight, isMirrored
+        case brightness, temperature, tint, saturation, gamma
+        case isBlackAndWhite, isSepiaTone, isBlurEnabled, blurAmount
+        case rotationQuarterTurns
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedZoom = try c.decodeIfPresent(CGFloat.self, forKey: .zoom) ?? 1.0
+        zoom = decodedZoom
+        isDigitalZoomEnabled = try c.decodeIfPresent(Bool.self, forKey: .isDigitalZoomEnabled) ?? (decodedZoom > 1.001)
+        panX = try c.decodeIfPresent(CGFloat.self, forKey: .panX) ?? 0.0
+        panY = try c.decodeIfPresent(CGFloat.self, forKey: .panY) ?? 0.0
+        cropTop = try c.decodeIfPresent(CGFloat.self, forKey: .cropTop) ?? 0.0
+        cropBottom = try c.decodeIfPresent(CGFloat.self, forKey: .cropBottom) ?? 0.0
+        cropLeft = try c.decodeIfPresent(CGFloat.self, forKey: .cropLeft) ?? 0.0
+        cropRight = try c.decodeIfPresent(CGFloat.self, forKey: .cropRight) ?? 0.0
+        isMirrored = try c.decodeIfPresent(Bool.self, forKey: .isMirrored) ?? false
+        brightness = try c.decodeIfPresent(CGFloat.self, forKey: .brightness) ?? 0.0
+        temperature = try c.decodeIfPresent(CGFloat.self, forKey: .temperature) ?? 0.0
+        tint = try c.decodeIfPresent(CGFloat.self, forKey: .tint) ?? 0.0
+        saturation = try c.decodeIfPresent(CGFloat.self, forKey: .saturation) ?? 0.0
+        gamma = try c.decodeIfPresent(CGFloat.self, forKey: .gamma) ?? 0.0
+        isBlackAndWhite = try c.decodeIfPresent(Bool.self, forKey: .isBlackAndWhite) ?? false
+        isSepiaTone = try c.decodeIfPresent(Bool.self, forKey: .isSepiaTone) ?? false
+        isBlurEnabled = try c.decodeIfPresent(Bool.self, forKey: .isBlurEnabled) ?? false
+        blurAmount = try c.decodeIfPresent(CGFloat.self, forKey: .blurAmount) ?? 20.0
+        let rawTurns = try c.decodeIfPresent(Int.self, forKey: .rotationQuarterTurns) ?? 0
+        rotationQuarterTurns = ((rawTurns % 4) + 4) % 4
+    }
+
+    public mutating func resetDigitalZoom() {
+        zoom = 1.0
+        panX = 0.0
+        panY = 0.0
+    }
+
+    public mutating func resetPictureSettings() {
+        brightness = 0.0
+        temperature = 0.0
+        tint = 0.0
+        saturation = 0.0
+        gamma = 0.0
+    }
+
+    public mutating func rotate90Degrees() {
+        rotationQuarterTurns = (rotationQuarterTurns + 1) % 4
     }
 }
 

@@ -105,6 +105,7 @@ public final class AppState {
     public private(set) var hasCopiedOverlay: Bool = false
     public var isSearchLayersFocused: Bool = false
     public var isCameraSwitcherVisible: Bool = false
+    public var isCameraEffectsVisible: Bool = false
     public var selectedCameraEffectsDeviceID: String? = nil
     public private(set) var configuredAIProviders: [AIImageProvider] = []
     public private(set) var thumbnailPromptPresets: [ThumbnailPromptPreset] = []
@@ -2220,10 +2221,53 @@ public final class AppState {
         }
     }
 
-    public func updateCameraEffect(_ effect: CameraEffectConfig, for deviceID: String) {
+    public func effectiveCameraEffect(for deviceID: String, in scene: Scene? = nil) -> CameraEffectConfig {
+        let targetScene = scene ?? editableScene
+        if let sceneEffect = targetScene.cameraEffects[deviceID] {
+            return sceneEffect
+        }
+        return activeProfile.cameraEffects[deviceID] ?? CameraEffectConfig()
+    }
+
+    public func mergedCameraEffects(for scene: Scene) -> [String: CameraEffectConfig] {
+        var merged = activeProfile.cameraEffects
+        for (deviceID, effect) in scene.cameraEffects {
+            merged[deviceID] = effect
+        }
+        return merged
+    }
+
+    public func updateCameraEffect(
+        _ effect: CameraEffectConfig,
+        for deviceID: String,
+        recordUndo: Bool = false
+    ) {
+        guard !deviceID.isEmpty else { return }
+        if recordUndo {
+            recordUndoSnapshot()
+        }
+        _ = presentation.updateEditableScene { scene in
+            scene.cameraEffects[deviceID] = effect
+        }
+        commitEditableSceneIntoProfileIfLive()
+        syncRenderPlan()
+    }
+
+    public func applyCameraEffectToAllScenes(_ effect: CameraEffectConfig, for deviceID: String) {
+        guard !deviceID.isEmpty else { return }
+        recordUndoSnapshot()
         var profile = activeProfile
         profile.cameraEffects[deviceID] = effect
+        for idx in profile.scenes.indices {
+            profile.scenes[idx].cameraEffects[deviceID] = effect
+        }
+        presentation.liveScene.cameraEffects[deviceID] = effect
+        if var staged = presentation.stagedScene {
+            staged.cameraEffects[deviceID] = effect
+            presentation.stagedScene = staged
+        }
         activeProfile = profile
+        statusBannerMessage = "Applied camera effects to all scenes."
     }
 
     public func isEchoCancellationEnabled(for deviceID: String) -> Bool {
@@ -2777,7 +2821,8 @@ public final class AppState {
             globalLayers: liveGlobals,
             stagedGlobalLayers: stagedGlobals,
             resolution: activeProfile.resolution,
-            cameraEffects: activeProfile.cameraEffects,
+            cameraEffects: mergedCameraEffects(for: presentation.liveScene),
+            stagedCameraEffects: presentation.stagedScene.map { mergedCameraEffects(for: $0) },
             crossDissolve: presentation.activeCrossDissolve
         )
         compositorEngine.updateRenderPlan(plan)
@@ -2814,6 +2859,11 @@ public final class AppState {
         }
         if isCameraSwitcherVisible {
             requiredCams.formUnion(cameraManager.availableCameras.map(\.id))
+        }
+        if isCameraEffectsVisible,
+           let selectedCam = selectedCameraEffectsDeviceID,
+           !selectedCam.isEmpty {
+            requiredCams.insert(selectedCam)
         }
         await cameraManager.syncActiveCameras(requiredDeviceIDs: requiredCams)
         await audioCaptureManager.syncMicrophones(

@@ -103,7 +103,7 @@ public final class FloatingPanelManager {
         case CamSlammWindowID.cameraEffects:
             return PanelDescriptor(
                 title: "Camera Effects",
-                defaultSize: NSSize(width: 340, height: 380),
+                defaultSize: NSSize(width: 350, height: 680),
                 rootView: AnyView(CameraEffectsWindowView(appState: appState))
             )
         default:

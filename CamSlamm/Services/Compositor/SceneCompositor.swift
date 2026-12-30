@@ -470,9 +470,9 @@ public final class SceneCompositor: Sendable {
         result = result.cropped(to: croppedRect)
             .transformed(by: CGAffineTransform(translationX: -croppedRect.minX, y: -croppedRect.minY))
 
-        // 2. Digital zoom (1.0...4.0) + framing pan (-1.0...1.0).
+        // 2. Digital zoom (1.0...4.0) + framing pan (-1.0...1.0) when enabled.
         let zoom = max(1.0, min(4.0, effect.zoom))
-        if zoom > 1.001 {
+        if effect.isDigitalZoomEnabled, zoom > 1.001 {
             let rExtent = result.extent
             let viewW = rExtent.width / zoom
             let viewH = rExtent.height / zoom
@@ -488,12 +488,98 @@ public final class SceneCompositor: Sendable {
                 .transformed(by: CGAffineTransform(translationX: -zoomRect.minX, y: -zoomRect.minY))
         }
 
-        // 3. Horizontal mirror.
+        // 3. 90-degree clockwise rotation steps (0, 90, 180, 270).
+        let turns = ((effect.rotationQuarterTurns % 4) + 4) % 4
+        if turns != 0 {
+            let angle = -CGFloat(turns) * (.pi / 2.0)
+            let rotated = result.transformed(by: CGAffineTransform(rotationAngle: angle))
+            let rExt = rotated.extent
+            result = rotated.transformed(by: CGAffineTransform(translationX: -rExt.minX, y: -rExt.minY))
+        }
+
+        // 4. Horizontal mirror.
         if effect.isMirrored {
             let w = result.extent.width
             let mirror = CGAffineTransform(scaleX: -1, y: 1)
                 .concatenating(CGAffineTransform(translationX: w, y: 0))
             result = result.transformed(by: mirror)
+        }
+
+        // 5. Picture Settings: Brightness & Saturation.
+        let clampedBrightness = max(-100, min(100, effect.brightness))
+        let clampedSaturation = max(-100, min(100, effect.saturation))
+        if abs(clampedBrightness) > 0.01 || abs(clampedSaturation) > 0.01 {
+            if let colorControls = CIFilter(name: "CIColorControls") {
+                colorControls.setValue(result, forKey: kCIInputImageKey)
+                colorControls.setValue(Double(clampedBrightness) / 200.0, forKey: kCIInputBrightnessKey)
+                colorControls.setValue(max(0.0, 1.0 + Double(clampedSaturation) / 100.0), forKey: kCIInputSaturationKey)
+                if let out = colorControls.outputImage {
+                    result = out
+                }
+            }
+        }
+
+        // 6. Picture Settings: Temperature & Tint.
+        let clampedTemp = max(-100, min(100, effect.temperature))
+        let clampedTint = max(-100, min(100, effect.tint))
+        if abs(clampedTemp) > 0.01 || abs(clampedTint) > 0.01 {
+            if let tempFilter = CIFilter(name: "CITemperatureAndTint") {
+                tempFilter.setValue(result, forKey: kCIInputImageKey)
+                tempFilter.setValue(CIVector(x: 6500, y: 0), forKey: "inputNeutral")
+                // Positive temperature shifts warmer (lower target Kelvin), negative shifts cooler.
+                let targetKelvin = 6500.0 - Double(clampedTemp) * 30.0
+                let targetTint = Double(clampedTint) * 1.5
+                tempFilter.setValue(CIVector(x: targetKelvin, y: targetTint), forKey: "inputTargetNeutral")
+                if let out = tempFilter.outputImage {
+                    result = out
+                }
+            }
+        }
+
+        // 7. Picture Settings: Gamma.
+        let clampedGamma = max(-100, min(100, effect.gamma))
+        if abs(clampedGamma) > 0.01 {
+            if let gammaFilter = CIFilter(name: "CIGammaAdjust") {
+                gammaFilter.setValue(result, forKey: kCIInputImageKey)
+                gammaFilter.setValue(pow(2.0, -Double(clampedGamma) / 100.0), forKey: "inputPower")
+                if let out = gammaFilter.outputImage {
+                    result = out
+                }
+            }
+        }
+
+        // 8. Black & White effect.
+        if effect.isBlackAndWhite {
+            if let mono = CIFilter(name: "CIPhotoEffectMono") {
+                mono.setValue(result, forKey: kCIInputImageKey)
+                if let out = mono.outputImage {
+                    result = out
+                }
+            }
+        }
+
+        // 9. Sepia Tone effect.
+        if effect.isSepiaTone {
+            if let sepia = CIFilter(name: "CISepiaTone") {
+                sepia.setValue(result, forKey: kCIInputImageKey)
+                sepia.setValue(0.85, forKey: kCIInputIntensityKey)
+                if let out = sepia.outputImage {
+                    result = out
+                }
+            }
+        }
+
+        // 10. Gaussian Blur effect.
+        let clampedBlur = max(0, min(100, effect.blurAmount))
+        if effect.isBlurEnabled && clampedBlur > 0.01 {
+            let preBlurExtent = result.extent
+            if let blur = CIFilter(name: "CIGaussianBlur") {
+                blur.setValue(result.clampedToExtent(), forKey: kCIInputImageKey)
+                blur.setValue(Double(clampedBlur) * 0.35, forKey: kCIInputRadiusKey)
+                if let out = blur.outputImage {
+                    result = out.cropped(to: preBlurExtent)
+                }
+            }
         }
 
         return result

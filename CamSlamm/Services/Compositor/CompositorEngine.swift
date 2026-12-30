@@ -15,6 +15,7 @@ public struct CompositorRenderPlan: Sendable {
     public var stagedGlobalLayers: [VideoLayer]?
     public var resolution: VideoResolution
     public var cameraEffects: [String: CameraEffectConfig]
+    public var stagedCameraEffects: [String: CameraEffectConfig]?
     public var crossDissolve: SceneCrossDissolveState?
 
     public init(
@@ -25,6 +26,7 @@ public struct CompositorRenderPlan: Sendable {
         stagedGlobalLayers: [VideoLayer]? = nil,
         resolution: VideoResolution = .fhd1080p60,
         cameraEffects: [String: CameraEffectConfig] = [:],
+        stagedCameraEffects: [String: CameraEffectConfig]? = nil,
         crossDissolve: SceneCrossDissolveState? = nil
     ) {
         self.liveScene = liveScene
@@ -34,6 +36,7 @@ public struct CompositorRenderPlan: Sendable {
         self.stagedGlobalLayers = stagedGlobalLayers
         self.resolution = resolution
         self.cameraEffects = cameraEffects
+        self.stagedCameraEffects = stagedCameraEffects
         self.crossDissolve = crossDissolve
     }
 }
@@ -177,7 +180,7 @@ public final class CompositorEngine: Sendable {
                 for: staged,
                 outgoingScene: nil,
                 globalLayers: previewGlobals,
-                cameraEffects: plan.cameraEffects,
+                cameraEffects: plan.stagedCameraEffects ?? plan.cameraEffects,
                 elapsedTime: snapshot.elapsed,
                 currentTime: now
             )
