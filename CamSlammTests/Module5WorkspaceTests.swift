@@ -1751,13 +1751,10 @@ final class Module5WorkspaceTests: XCTestCase {
         // 3. Per-scene camera effects + Apply to All Scenes + Undo
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("CamSlammBuild37Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let state = AppState(
-            store: PersistenceStore(baseDirectory: tempDir),
-            defaults: UserDefaults(suiteName: "CamSlammBuild37Tests-\(UUID().uuidString)")!,
-            startHardwareEnabled: false
-        )
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
         let sceneA = state.editableScene
         state.createEmptyScene()
         let sceneB = state.editableScene
