@@ -426,7 +426,9 @@ public final class UploadQueueManager {
         profile: Profile,
         variationCount: Int = 1,
         providerOverride: AIImageProvider? = nil,
-        thumbnailGenerator: AIThumbnailGenerator = AIThumbnailGenerator()
+        thumbnailGenerator: AIThumbnailGenerator = AIThumbnailGenerator(),
+        promptDescriptionOverride: String? = nil,
+        promptImagesOverride: [ThumbnailPromptImageRef]? = nil
     ) async throws -> UploadQueueItem {
         guard let idx = items.firstIndex(where: { $0.id == itemID }) else {
             throw UploadQueueError.itemNotFound(itemID)
@@ -479,8 +481,9 @@ public final class UploadQueueManager {
                 cameraFrameData = try? Data(contentsOf: camURL)
             }
 
+            let effectivePromptImages = promptImagesOverride ?? item.thumbnailPromptImages
             var numberedPayloads: [NumberedPromptImagePayload] = []
-            if let refs = item.thumbnailPromptImages {
+            if let refs = effectivePromptImages {
                 for (offset, ref) in refs.prefix(ThumbnailPromptImageRef.maxAllowedCount).enumerated() {
                     if let bytes = ref.loadImageData() {
                         numberedPayloads.append(NumberedPromptImagePayload(number: offset + 1, data: bytes))
@@ -500,7 +503,7 @@ public final class UploadQueueManager {
                 let jpegData = try await thumbnailGenerator.generateThumbnailJPEG(
                     topic: variationTopic,
                     template: template,
-                    customPromptDescription: item.thumbnailPromptDescription,
+                    customPromptDescription: promptDescriptionOverride ?? item.thumbnailPromptDescription,
                     numberedPromptImages: numberedPayloads,
                     referenceImageData: referenceData,
                     cameraFrameJPEGData: cameraFrameData
@@ -811,7 +814,11 @@ public final class UploadQueueManager {
         return resolved.url.path
     }
 
-    /// Formats Queue sidebar metadata as `"<File_size> MB • Recorded HH hr, MM min, SS seconds ago"`.
+    /// Formats Queue sidebar metadata as `"<File_size> MB • Rec <elapsed> ago"` with non-padded units:
+    /// - `< 1 hr`: `"Rec M min(s) S sec(s) ago"`
+    /// - `1 hr ..< 1 day`: `"Rec H hr(s) M min(s) ago"`
+    /// - `>= 1 day`: `"Rec D day(s) H hr(s) ago"`
+    /// Uses `"s"` postfix for `0` and `> 1` values (e.g., `0 hrs`, `1 hr`, `2 hrs`).
     public static func recordedAgoDescription(
         fileSizeBytes: Int64,
         createdAt: Date,
@@ -820,16 +827,26 @@ public final class UploadQueueManager {
         let mb = Double(max(0, fileSizeBytes)) / 1_000_000.0
         let sizeText = String(format: "%.1f MB", mb)
         let elapsed = max(0, Int(now.timeIntervalSince(createdAt)))
-        let hours = elapsed / 3600
-        let minutes = (elapsed % 3600) / 60
-        let seconds = elapsed % 60
-        return String(
-            format: "%@ • Recorded %02d hr, %02d min, %02d seconds ago",
-            sizeText,
-            hours,
-            minutes,
-            seconds
-        )
+
+        func unit(_ value: Int, singular: String, plural: String) -> String {
+            "\(value) \(value == 1 ? singular : plural)"
+        }
+
+        let agoText: String
+        if elapsed < 3_600 {
+            let minutes = elapsed / 60
+            let seconds = elapsed % 60
+            agoText = "Rec \(unit(minutes, singular: "min", plural: "mins")) \(unit(seconds, singular: "sec", plural: "secs")) ago"
+        } else if elapsed < 86_400 {
+            let hours = elapsed / 3_600
+            let minutes = (elapsed % 3_600) / 60
+            agoText = "Rec \(unit(hours, singular: "hr", plural: "hrs")) \(unit(minutes, singular: "min", plural: "mins")) ago"
+        } else {
+            let days = elapsed / 86_400
+            let hours = (elapsed % 86_400) / 3_600
+            agoText = "Rec \(unit(days, singular: "day", plural: "days")) \(unit(hours, singular: "hr", plural: "hrs")) ago"
+        }
+        return "\(sizeText) • \(agoText)"
     }
 
     // MARK: - Private

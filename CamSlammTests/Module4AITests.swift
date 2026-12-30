@@ -685,7 +685,7 @@ final class Module4AITests: XCTestCase {
         let recordedAt = now.addingTimeInterval(-(3600 + 60 + 5)) // 1 hr, 1 min, 5 sec ago
         XCTAssertEqual(
             UploadQueueManager.recordedAgoDescription(fileSizeBytes: 12_500_000, createdAt: recordedAt, now: now),
-            "12.5 MB • Recorded 01 hr, 01 min, 05 seconds ago"
+            "12.5 MB • Rec 1 hr 1 min ago"
         )
 
         // 2. Sanitized <title_or_slug>_thumb.jpg naming
@@ -992,6 +992,81 @@ final class Module4AITests: XCTestCase {
         try await state.uploadQueueManager.removeItemAndDeleteVideoFile(id: secondItem.id, useTrash: false)
         XCTAssertFalse(FileManager.default.fileExists(atPath: secondVideoURL.path))
         XCTAssertTrue(state.uploadQueueManager.items.isEmpty)
+    }
+
+    // MARK: - Build 26: Rec Time Format, 100-Char Title Limit & Draft Snapshot Retention
+
+    func testBuild26RecordedAgoTitleLimitAndDraftSnapshotRetention() {
+        let now = Date(timeIntervalSince1970: 1_700_200_000)
+
+        // < 1 hour: Rec M min(s) S sec(s) ago (0 & >1 use 's', 1 is singular)
+        XCTAssertEqual(
+            UploadQueueManager.recordedAgoDescription(fileSizeBytes: 1_000_000, createdAt: now, now: now),
+            "1.0 MB • Rec 0 mins 0 secs ago"
+        )
+        XCTAssertEqual(
+            UploadQueueManager.recordedAgoDescription(fileSizeBytes: 1_000_000, createdAt: now.addingTimeInterval(-61), now: now),
+            "1.0 MB • Rec 1 min 1 sec ago"
+        )
+        XCTAssertEqual(
+            UploadQueueManager.recordedAgoDescription(fileSizeBytes: 1_000_000, createdAt: now.addingTimeInterval(-125), now: now),
+            "1.0 MB • Rec 2 mins 5 secs ago"
+        )
+
+        // 1 hour ..< 1 day: Rec H hr(s) M min(s) ago
+        XCTAssertEqual(
+            UploadQueueManager.recordedAgoDescription(fileSizeBytes: 2_000_000, createdAt: now.addingTimeInterval(-3_600), now: now),
+            "2.0 MB • Rec 1 hr 0 mins ago"
+        )
+        XCTAssertEqual(
+            UploadQueueManager.recordedAgoDescription(fileSizeBytes: 2_000_000, createdAt: now.addingTimeInterval(-(2 * 3_600 + 3 * 60)), now: now),
+            "2.0 MB • Rec 2 hrs 3 mins ago"
+        )
+
+        // >= 1 day: Rec D day(s) H hr(s) ago
+        XCTAssertEqual(
+            UploadQueueManager.recordedAgoDescription(fileSizeBytes: 3_000_000, createdAt: now.addingTimeInterval(-86_400), now: now),
+            "3.0 MB • Rec 1 day 0 hrs ago"
+        )
+        XCTAssertEqual(
+            UploadQueueManager.recordedAgoDescription(fileSizeBytes: 3_000_000, createdAt: now.addingTimeInterval(-(86_400 + 3_600)), now: now),
+            "3.0 MB • Rec 1 day 1 hr ago"
+        )
+        XCTAssertEqual(
+            UploadQueueManager.recordedAgoDescription(fileSizeBytes: 3_000_000, createdAt: now.addingTimeInterval(-(3 * 86_400 + 5 * 3_600)), now: now),
+            "3.0 MB • Rec 3 days 5 hrs ago"
+        )
+
+        // YouTube 100-character Video Title limit
+        let exact100 = String(repeating: "a", count: 100)
+        XCTAssertEqual(YouTubeTitleValidator.clamp(exact100), exact100)
+        let over100 = exact100 + "EXTRA"
+        XCTAssertEqual(YouTubeTitleValidator.clamp(over100).count, 100)
+        XCTAssertEqual(YouTubeTitleValidator.clamp(over100), exact100)
+
+        // Draft snapshot tracks editable fields while excluding transcript & generated thumbnails
+        var item = UploadQueueItem(
+            profileID: UUID(),
+            videoFileBookmark: Data("/tmp/demo.mov".utf8),
+            sourceFilename: "demo.mov",
+            durationSeconds: 15,
+            fileSizeBytes: 5_000_000,
+            title: "Original Title",
+            description: "Desc",
+            tags: ["swift", "macos"],
+            privacyStatus: .private,
+            categoryID: "22"
+        )
+        let baseline = item.draftSnapshot
+        item.transcript = "Generated transcript text"
+        item.localThumbnailFilename = "thumb_1.jpg"
+        item.generatedThumbnailFilenames = ["thumb_1.jpg", "thumb_2.jpg"]
+        XCTAssertEqual(item.draftSnapshot, baseline, "Transcripts and generated thumbnails must not dirty or be reverted by draft snapshots")
+
+        var edited = baseline
+        edited.title = "Unsaved Title"
+        XCTAssertNotEqual(edited, item.draftSnapshot)
+        XCTAssertEqual(item.sidebarDisplayTitle, "Original Title")
     }
 }
 

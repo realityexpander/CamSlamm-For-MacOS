@@ -733,6 +733,16 @@ public struct YouTubeDescriptionValidationResult: Equatable, Sendable {
     }
 }
 
+/// Enforces YouTube Data API v3 (`snippet.title`) character limit (100 characters).
+public enum YouTubeTitleValidator {
+    public static let maxCharacters: Int = 100
+
+    public static func clamp(_ text: String) -> String {
+        guard text.count > maxCharacters else { return text }
+        return String(text.prefix(maxCharacters))
+    }
+}
+
 /// Validates YouTube Video Content Descriptions against YouTube Data API v3 (`snippet.description`) rules:
 /// - Disallows angle brackets `<` and `>` (including HTML tags like `<b>...</b>` or `<3`).
 /// - Disallows non-printing ASCII control characters (except tab, LF, CR).
@@ -961,6 +971,63 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         self.thumbnailAttached = thumbnailAttached
         self.lastError = lastError
         self.nextRetryAfter = nextRetryAfter
+    }
+
+    public var draftSnapshot: UploadQueueDraftSnapshot {
+        UploadQueueDraftSnapshot(
+            title: title,
+            description: description,
+            tags: tags,
+            privacyStatus: privacyStatus,
+            categoryID: categoryID,
+            thumbnailPromptDescription: {
+                let trimmed = (thumbnailPromptDescription ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : thumbnailPromptDescription
+            }(),
+            thumbnailPromptImages: {
+                guard let imgs = thumbnailPromptImages, !imgs.isEmpty else { return nil }
+                return Array(imgs.prefix(ThumbnailPromptImageRef.maxAllowedCount))
+            }(),
+            selectedThumbnailPresetID: selectedThumbnailPresetID,
+            selectedVideoDescriptionPresetID: selectedVideoDescriptionPresetID
+        )
+    }
+}
+
+/// Snapshot of user-editable metadata draft fields on an `UploadQueueItem`.
+/// Deliberately excludes `transcript`, `localThumbnailFilename`, `localThumbnailFilePath`,
+/// and `generatedThumbnailFilenames` so discarding or reverting edits always retains them.
+public struct UploadQueueDraftSnapshot: Equatable, Sendable {
+    public var title: String
+    public var description: String
+    public var tags: [String]
+    public var privacyStatus: YouTubePrivacyStatus
+    public var categoryID: String
+    public var thumbnailPromptDescription: String?
+    public var thumbnailPromptImages: [ThumbnailPromptImageRef]?
+    public var selectedThumbnailPresetID: UUID?
+    public var selectedVideoDescriptionPresetID: UUID?
+
+    public init(
+        title: String,
+        description: String,
+        tags: [String],
+        privacyStatus: YouTubePrivacyStatus,
+        categoryID: String,
+        thumbnailPromptDescription: String?,
+        thumbnailPromptImages: [ThumbnailPromptImageRef]?,
+        selectedThumbnailPresetID: UUID?,
+        selectedVideoDescriptionPresetID: UUID?
+    ) {
+        self.title = title
+        self.description = description
+        self.tags = tags
+        self.privacyStatus = privacyStatus
+        self.categoryID = categoryID
+        self.thumbnailPromptDescription = thumbnailPromptDescription
+        self.thumbnailPromptImages = thumbnailPromptImages
+        self.selectedThumbnailPresetID = selectedThumbnailPresetID
+        self.selectedVideoDescriptionPresetID = selectedVideoDescriptionPresetID
     }
 }
 

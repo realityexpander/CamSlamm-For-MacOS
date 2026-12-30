@@ -11,6 +11,9 @@ public struct UploadQueueWindowView: View {
     @Bindable var appState: AppState
     @Environment(\.openWindow) private var openWindow
     @State private var selectedItemID: UUID?
+    @State private var hasUnsavedInspectorEdits: Bool = false
+    @State private var pendingSelectionID: UUID?
+    @State private var showDiscardEditsAlert: Bool = false
     @State private var actionError: String?
     @State private var sidebarWidth: CGFloat = 300
     @State private var itemPendingRemoveOnly: UploadQueueItem?
@@ -31,13 +34,33 @@ public struct UploadQueueWindowView: View {
         return appState.uploadQueueManager.items.first
     }
 
+    private var activeItemID: UUID? {
+        selectedItem?.id
+    }
+
+    private var listSelectionBinding: Binding<UUID?> {
+        Binding(
+            get: { activeItemID },
+            set: { newID in
+                guard newID != activeItemID else { return }
+                if hasUnsavedInspectorEdits {
+                    pendingSelectionID = newID
+                    showDiscardEditsAlert = true
+                } else {
+                    selectedItemID = newID
+                }
+            }
+        )
+    }
+
     public var body: some View {
         HStack(spacing: 0) {
             // Left: Recordings Queue List + "+" Add Video footer
             VStack(spacing: 0) {
-                List(selection: $selectedItemID) {
+                List(selection: listSelectionBinding) {
                     ForEach(appState.uploadQueueManager.items) { item in
                         let hasCustomTitle = !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        let isCurrentlyEditing = (item.id == activeItemID)
                         let videoPath = UploadQueueManager.resolvedVideoPath(for: item)
                             ?? item.sourceFilename
                             ?? item.sidebarDisplayTitle
@@ -78,7 +101,19 @@ public struct UploadQueueWindowView: View {
                             }
                         }
                         .padding(.vertical, 4)
+                        .padding(.horizontal, 4)
                         .contentShape(Rectangle())
+                        .listRowBackground(
+                            isCurrentlyEditing
+                                ? RoundedRectangle(cornerRadius: 6)
+                                    .fill(Color.accentColor.opacity(0.16))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .stroke(Color.accentColor.opacity(0.32), lineWidth: 1)
+                                    )
+                                    .padding(.horizontal, 2)
+                                : nil
+                        )
                         .tag(item.id)
                         .contextMenu {
                             Button("Remove from Queue...") {
@@ -115,19 +150,21 @@ public struct UploadQueueWindowView: View {
             }
             .frame(width: sidebarWidth)
 
-            // Steady left-right resize divider (cursor never flashes or resets while hovering/dragging)
+            // Steady 4 pt left-right resize divider
             QueueSplitDividerView(
                 sidebarWidth: $sidebarWidth,
                 minWidth: Self.minSidebarWidth,
                 maxWidth: Self.maxSidebarWidth
             )
+            .frame(width: QueueSplitDividerView.dividerWidth)
 
             // Right: Metadata, Transcription, AI Thumbnail & Upload Actions
             if let item = selectedItem {
                 UploadQueueItemInspector(
                     appState: appState,
                     item: item,
-                    actionError: $actionError
+                    actionError: $actionError,
+                    hasUnsavedEdits: $hasUnsavedInspectorEdits
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -141,6 +178,9 @@ public struct UploadQueueWindowView: View {
         }
         .frame(minWidth: 780, minHeight: 540)
         .onAppear {
+            if selectedItemID == nil {
+                selectedItemID = appState.uploadQueueManager.items.first?.id
+            }
             appState.refreshConfiguredAIProviders()
             Task {
                 await appState.loadThumbnailPresets()
@@ -149,8 +189,28 @@ public struct UploadQueueWindowView: View {
                 openWindow(id: windowID)
             }
         }
+        .onChange(of: appState.uploadQueueManager.items.map(\.id)) { _, ids in
+            if let current = selectedItemID, !ids.contains(current) {
+                selectedItemID = ids.first
+                hasUnsavedInspectorEdits = false
+            } else if selectedItemID == nil {
+                selectedItemID = ids.first
+            }
+        }
         .onChange(of: appState.pendingOpenPreferencesRequest) { _, _ in
             openWindow(id: CamSlammWindowID.preferences)
+        }
+        .alert("Discard Edits?", isPresented: $showDiscardEditsAlert) {
+            Button("Discard Edits", role: .destructive) {
+                hasUnsavedInspectorEdits = false
+                selectedItemID = pendingSelectionID
+                pendingSelectionID = nil
+            }
+            Button("Cancel", role: .cancel) {
+                pendingSelectionID = nil
+            }
+        } message: {
+            Text("You have unsaved draft edits for this video. Discard your unsaved edits and switch to the selected video? Transcriptions, generated thumbnails, and saved presets will be retained.")
         }
         .alert(
             "Remove from Queue?",
@@ -167,6 +227,7 @@ public struct UploadQueueWindowView: View {
                     do {
                         try await appState.uploadQueueManager.removeItem(id: targetID)
                         if selectedItemID == targetID {
+                            hasUnsavedInspectorEdits = false
                             selectedItemID = appState.uploadQueueManager.items.first?.id
                         }
                     } catch {
@@ -200,6 +261,7 @@ public struct UploadQueueWindowView: View {
                             outputFolderBookmark: folderBookmark
                         )
                         if selectedItemID == targetID {
+                            hasUnsavedInspectorEdits = false
                             selectedItemID = appState.uploadQueueManager.items.first?.id
                         }
                     } catch {
@@ -239,7 +301,7 @@ public struct UploadQueueWindowView: View {
                     actionError = error.localizedDescription
                 }
             }
-            if let lastAddedID {
+            if let lastAddedID, !hasUnsavedInspectorEdits || selectedItemID == nil {
                 selectedItemID = lastAddedID
             }
         }
@@ -288,6 +350,8 @@ private struct RecordedAgoCaptionView: View {
 
 /// AppKit-backed vertical split divider that maintains a steady `NSCursor.resizeLeftRight` cursor while hovering and dragging.
 private struct QueueSplitDividerView: NSViewRepresentable {
+    static let dividerWidth: CGFloat = 4
+
     @Binding var sidebarWidth: CGFloat
     let minWidth: CGFloat
     let maxWidth: CGFloat
@@ -300,6 +364,10 @@ private struct QueueSplitDividerView: NSViewRepresentable {
 
     func updateNSView(_ nsView: SteadyResizeDividerNSView, context: Context) {
         configureCallbacks(for: nsView)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: SteadyResizeDividerNSView, context: Context) -> CGSize? {
+        CGSize(width: Self.dividerWidth, height: proposal.height ?? NSView.noIntrinsicMetric)
     }
 
     private func configureCallbacks(for view: SteadyResizeDividerNSView) {
@@ -325,7 +393,7 @@ private final class SteadyResizeDividerNSView: NSView {
     private var dragStartWidth: CGFloat = 300
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: 7, height: NSView.noIntrinsicMetric)
+        NSSize(width: QueueSplitDividerView.dividerWidth, height: NSView.noIntrinsicMetric)
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
@@ -429,6 +497,7 @@ private struct UploadQueueItemInspector: View {
     @Bindable var appState: AppState
     let item: UploadQueueItem
     @Binding var actionError: String?
+    @Binding var hasUnsavedEdits: Bool
     @Environment(\.openWindow) private var openWindow
 
     @State private var title: String = ""
@@ -601,54 +670,73 @@ private struct UploadQueueItemInspector: View {
 
                 Divider()
 
-                // Editable Metadata (Video Title starts blank; falls back to video filename slug on upload)
-                TextField("Video Title (leave empty to use filename on upload)", text: $title)
-                    .textFieldStyle(.roundedBorder)
+                // Video Title section (YouTube 100-char limit; empty falls back to filename slug on upload)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Label("Video Title", systemImage: "textformat")
+                            .font(.subheadline.bold())
+
+                        Spacer()
+
+                        Text("\(title.count) / \(YouTubeTitleValidator.maxCharacters) chars")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(title.count >= YouTubeTitleValidator.maxCharacters ? .red : .secondary)
+                    }
+
+                    TextField("Video Title (leave empty to use filename on upload)", text: $title)
+                        .textFieldStyle(.roundedBorder)
+                }
 
                 // Section 7: AI Thumbnail Prompt (Thumbnail Description, 1..10 Prompt Images, Presets, Variations & Generate button)
                 aiThumbnailPromptSection
 
-                // Section 8: After AI Thumbnail Generation section — Privacy + Default + Category popup + Default checkbox
-                HStack(spacing: 14) {
-                    Picker("Privacy", selection: $privacyStatus) {
-                        Text("Private").tag(YouTubePrivacyStatus.private)
-                        Text("Unlisted").tag(YouTubePrivacyStatus.unlisted)
-                        Text("Public").tag(YouTubePrivacyStatus.public)
-                    }
-                    .frame(maxWidth: 170)
+                // Section 8: After AI Thumbnail Generation section — Privacy + Default (left) & Category popup + Default (right)
+                HStack(spacing: 12) {
+                    HStack(spacing: 12) {
+                        Picker("Privacy", selection: $privacyStatus) {
+                            Text("Private").tag(YouTubePrivacyStatus.private)
+                            Text("Unlisted").tag(YouTubePrivacyStatus.unlisted)
+                            Text("Public").tag(YouTubePrivacyStatus.public)
+                        }
+                        .frame(maxWidth: 170)
 
-                    Toggle("Default", isOn: Binding(
-                        get: { itemProfile.defaultPrivacyStatus == privacyStatus },
-                        set: { isDefault in
-                            if isDefault {
-                                appState.setDefaultPrivacyStatus(privacyStatus, forProfileID: itemProfile.id)
-                            } else if itemProfile.defaultPrivacyStatus == privacyStatus {
-                                appState.setDefaultPrivacyStatus(nil, forProfileID: itemProfile.id)
+                        Toggle("Default", isOn: Binding(
+                            get: { itemProfile.defaultPrivacyStatus == privacyStatus },
+                            set: { isDefault in
+                                if isDefault {
+                                    appState.setDefaultPrivacyStatus(privacyStatus, forProfileID: itemProfile.id)
+                                } else if itemProfile.defaultPrivacyStatus == privacyStatus {
+                                    appState.setDefaultPrivacyStatus(nil, forProfileID: itemProfile.id)
+                                }
+                            }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .help("Automatically use this privacy setting for future recordings")
+                    }
+
+                    Spacer(minLength: 24)
+
+                    HStack(spacing: 12) {
+                        Picker("Category", selection: $categoryID) {
+                            ForEach(YouTubeVideoCategory.options(includingCustomID: categoryID)) { cat in
+                                Text(cat.name).tag(cat.id)
                             }
                         }
-                    ))
-                    .toggleStyle(.checkbox)
-                    .help("Automatically use this privacy setting for future recordings")
+                        .frame(maxWidth: 245)
 
-                    Picker("Category", selection: $categoryID) {
-                        ForEach(YouTubeVideoCategory.options(includingCustomID: categoryID)) { cat in
-                            Text(cat.name).tag(cat.id)
-                        }
-                    }
-                    .frame(maxWidth: 245)
-
-                    Toggle("Default", isOn: Binding(
-                        get: { itemProfile.defaultCategoryID == categoryID },
-                        set: { isDefault in
-                            if isDefault {
-                                appState.setDefaultCategoryID(categoryID, forProfileID: itemProfile.id)
-                            } else if itemProfile.defaultCategoryID == categoryID {
-                                appState.setDefaultCategoryID(nil, forProfileID: itemProfile.id)
+                        Toggle("Default", isOn: Binding(
+                            get: { itemProfile.defaultCategoryID == categoryID },
+                            set: { isDefault in
+                                if isDefault {
+                                    appState.setDefaultCategoryID(categoryID, forProfileID: itemProfile.id)
+                                } else if itemProfile.defaultCategoryID == categoryID {
+                                    appState.setDefaultCategoryID(nil, forProfileID: itemProfile.id)
+                                }
                             }
-                        }
-                    ))
-                    .toggleStyle(.checkbox)
-                    .help("Automatically set this category for the next video recorded")
+                        ))
+                        .toggleStyle(.checkbox)
+                        .help("Automatically set this category for the next video recorded")
+                    }
                 }
 
                 TextField("Tags (comma separated)", text: $tagsText)
@@ -657,10 +745,24 @@ private struct UploadQueueItemInspector: View {
                 // Video Content Description section with live YouTube illegal-text highlighting & per-Profile Presets
                 videoContentDescriptionSection
 
-                HStack {
-                    Button("Save Draft") {
+                HStack(spacing: 10) {
+                    Button {
                         saveEdits()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("Save Draft")
+                            Text("⌘⌥S")
+                                .font(.caption.weight(.semibold))
+                                .opacity(0.75)
+                        }
                     }
+                    .keyboardShortcut("s", modifiers: [.command, .option])
+
+                    Button("Revert Changes") {
+                        revertEdits()
+                    }
+                    .disabled(!hasUnsavedEdits)
+                    .help("Discard unsaved draft edits (keeps transcripts, generated thumbnails, and presets)")
 
                     Spacer()
 
@@ -706,23 +808,18 @@ private struct UploadQueueItemInspector: View {
             syncFieldsFromItem()
         }
         .onChange(of: item.id) { _, _ in syncFieldsFromItem() }
-        .onChange(of: item.title) { _, newValue in
-            if title != newValue {
-                isSyncingFields = true
-                title = newValue
-                isSyncingFields = false
+        .onChange(of: title) { _, newValue in
+            let clamped = YouTubeTitleValidator.clamp(newValue)
+            if clamped != newValue {
+                title = clamped
             }
         }
-        .onChange(of: title) { _, newValue in
-            guard !isSyncingFields, newValue != item.title else { return }
-            persistEditsQuietly()
+        .onChange(of: currentDraftSnapshot) { _, newSnapshot in
+            guard !isSyncingFields else { return }
+            hasUnsavedEdits = (newSnapshot != item.draftSnapshot)
         }
-        .onChange(of: item.description) { _, newValue in
-            if descriptionText != newValue { descriptionText = newValue }
-        }
-        .onChange(of: item.tags) { _, newTags in
-            let joined = newTags.joined(separator: ", ")
-            if tagsText != joined { tagsText = joined }
+        .onChange(of: item.draftSnapshot) { _, newPersisted in
+            hasUnsavedEdits = (currentDraftSnapshot != newPersisted)
         }
         .onChange(of: item.localThumbnailFilename) { _, _ in loadThumbnailPreview() }
         .onChange(of: item.generatedThumbnailFilenames) { _, _ in loadGeneratedVariationPreviews() }
@@ -760,7 +857,6 @@ private struct UploadQueueItemInspector: View {
                             images: promptImages
                         )
                         selectedPresetID = created.id
-                        persistEditsQuietly()
                         showSavePresetSheet = false
                     } catch {
                         savePresetError = error.localizedDescription
@@ -776,7 +872,6 @@ private struct UploadQueueItemInspector: View {
                     appState.deleteThumbnailPreset(id: id)
                     if selectedPresetID == id {
                         selectedPresetID = nil
-                        persistEditsQuietly()
                     }
                     showDeletePresetSheet = false
                 }
@@ -797,7 +892,6 @@ private struct UploadQueueItemInspector: View {
                             forProfileID: itemProfile.id
                         )
                         selectedDescriptionPresetID = created.id
-                        persistEditsQuietly()
                         showSaveDescriptionPresetSheet = false
                     } catch {
                         saveDescriptionPresetError = error.localizedDescription
@@ -813,7 +907,6 @@ private struct UploadQueueItemInspector: View {
                     appState.deleteVideoDescriptionPreset(id: id, forProfileID: itemProfile.id)
                     if selectedDescriptionPresetID == id {
                         selectedDescriptionPresetID = nil
-                        persistEditsQuietly()
                     }
                     showDeleteDescriptionPresetSheet = false
                 }
@@ -959,9 +1052,13 @@ private struct UploadQueueItemInspector: View {
 
             HStack {
                 Spacer()
-                Text("\(validation.utf8ByteCount) / \(YouTubeDescriptionValidator.maxUTF8Bytes) bytes")
+                Text("\(descriptionText.count) / \(YouTubeDescriptionValidator.maxUTF8Bytes) chars")
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(validation.utf8ByteCount > YouTubeDescriptionValidator.maxUTF8Bytes ? .red : .secondary)
+                    .foregroundStyle(
+                        (descriptionText.count > YouTubeDescriptionValidator.maxUTF8Bytes
+                            || validation.utf8ByteCount > YouTubeDescriptionValidator.maxUTF8Bytes)
+                            ? .red : .secondary
+                    )
             }
         }
         .padding(12)
@@ -975,7 +1072,6 @@ private struct UploadQueueItemInspector: View {
     private func applyDescriptionPreset(_ preset: VideoDescriptionPreset) {
         selectedDescriptionPresetID = preset.id
         descriptionText = preset.descriptionText
-        persistEditsQuietly()
     }
 
     // MARK: - Section 7: AI Thumbnail Prompt UI
@@ -1247,7 +1343,6 @@ private struct UploadQueueItemInspector: View {
         promptImages = Array(preset.images.prefix(ThumbnailPromptImageRef.maxAllowedCount))
         promptImagesRevision &+= 1
         actionError = nil
-        persistEditsQuietly()
     }
 
     private func addPromptImagesFromPicker() {
@@ -1338,7 +1433,6 @@ private struct UploadQueueItemInspector: View {
         }
         actionError = nil
         promptImagesRevision &+= 1
-        persistEditsQuietly()
     }
 
     private func ignoreOversizedAndCommitValid(_ batch: PendingOversizedPromptImport) {
@@ -1432,7 +1526,6 @@ private struct UploadQueueItemInspector: View {
             hoveredPromptImageID = nil
         }
         promptImagesRevision &+= 1
-        persistEditsQuietly()
     }
 
     private func relinkMissingPromptImage(at index: Int) {
@@ -1446,13 +1539,6 @@ private struct UploadQueueItemInspector: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         evaluateSelectedPromptImageURLs([url], maxToAccept: 1, relinkIndex: index)
-    }
-
-    private func persistEditsQuietly() {
-        let updated = buildEditedItem()
-        Task {
-            try? await appState.uploadQueueManager.updateItem(updated)
-        }
     }
 
     @ViewBuilder
@@ -1522,9 +1608,28 @@ private struct UploadQueueItemInspector: View {
         }
     }
 
+    private var currentDraftSnapshot: UploadQueueDraftSnapshot {
+        let parsedTags = tagsText
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let trimmedPrompt = thumbnailPromptDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        return UploadQueueDraftSnapshot(
+            title: YouTubeTitleValidator.clamp(title),
+            description: descriptionText,
+            tags: parsedTags,
+            privacyStatus: privacyStatus,
+            categoryID: categoryID,
+            thumbnailPromptDescription: trimmedPrompt.isEmpty ? nil : thumbnailPromptDescription,
+            thumbnailPromptImages: promptImages.isEmpty ? nil : Array(promptImages.prefix(ThumbnailPromptImageRef.maxAllowedCount)),
+            selectedThumbnailPresetID: selectedPresetID,
+            selectedVideoDescriptionPresetID: selectedDescriptionPresetID
+        )
+    }
+
     private func syncFieldsFromItem() {
         isSyncingFields = true
-        title = item.title
+        title = YouTubeTitleValidator.clamp(item.title)
         descriptionText = item.description
         tagsText = item.tags.joined(separator: ", ")
         privacyStatus = item.privacyStatus
@@ -1537,13 +1642,14 @@ private struct UploadQueueItemInspector: View {
         thumbnailSavedBanner = nil
         actionError = nil
         isSyncingFields = false
+        hasUnsavedEdits = false
         loadThumbnailPreview()
         loadGeneratedVariationPreviews()
     }
 
     private func buildEditedItem() -> UploadQueueItem {
         var copy = item
-        copy.title = title
+        copy.title = YouTubeTitleValidator.clamp(title)
         copy.description = descriptionText
         copy.tags = tagsText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         copy.privacyStatus = privacyStatus
@@ -1559,8 +1665,18 @@ private struct UploadQueueItemInspector: View {
     private func saveEdits() {
         let updated = buildEditedItem()
         Task {
-            try? await appState.uploadQueueManager.updateItem(updated)
+            do {
+                try await appState.uploadQueueManager.updateItem(updated)
+                hasUnsavedEdits = false
+                actionError = nil
+            } catch {
+                actionError = error.localizedDescription
+            }
         }
+    }
+
+    private func revertEdits() {
+        syncFieldsFromItem()
     }
 
     private func triggerUpload() {
@@ -1572,6 +1688,7 @@ private struct UploadQueueItemInspector: View {
         Task {
             do {
                 try await appState.uploadQueueManager.updateItem(updated)
+                hasUnsavedEdits = false
                 appState.uploadQueueManager.startUpload(id: updated.id) { result in
                     if case .failure(let error) = result {
                         actionError = error.localizedDescription
@@ -1588,20 +1705,19 @@ private struct UploadQueueItemInspector: View {
             return
         }
         actionError = nil
-        let edited = buildEditedItem()
         let profile = itemProfile
         Task {
             do {
-                try await appState.uploadQueueManager.updateItem(edited)
                 let updated = try await appState.runTranscribeAndOptionalAutoThumbnail(
                     itemID: item.id,
                     profile: profile
                 )
                 isSyncingFields = true
-                title = updated.title
+                title = YouTubeTitleValidator.clamp(updated.title)
                 descriptionText = updated.description
                 tagsText = updated.tags.joined(separator: ", ")
                 isSyncingFields = false
+                hasUnsavedEdits = (currentDraftSnapshot != updated.draftSnapshot)
                 loadThumbnailPreview()
                 loadGeneratedVariationPreviews()
             } catch {
@@ -1616,16 +1732,21 @@ private struct UploadQueueItemInspector: View {
         }
         actionError = nil
         thumbnailSavedBanner = nil
-        let edited = buildEditedItem()
         let profile = itemProfile
         let count = thumbnailVariationCount
+        let trimmedPrompt = thumbnailPromptDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        let promptOverride: String? = trimmedPrompt.isEmpty ? nil : thumbnailPromptDescription
+        let imagesOverride: [ThumbnailPromptImageRef]? = promptImages.isEmpty
+            ? nil
+            : Array(promptImages.prefix(ThumbnailPromptImageRef.maxAllowedCount))
         Task {
             do {
-                try await appState.uploadQueueManager.updateItem(edited)
                 _ = try await appState.runGenerateAIThumbnail(
-                    itemID: edited.id,
+                    itemID: item.id,
                     profile: profile,
-                    variationCount: count
+                    variationCount: count,
+                    promptDescriptionOverride: promptOverride,
+                    promptImagesOverride: imagesOverride
                 )
                 loadThumbnailPreview()
                 loadGeneratedVariationPreviews()
@@ -1636,14 +1757,13 @@ private struct UploadQueueItemInspector: View {
     }
 
     private func selectGeneratedVariation(_ filename: String) {
-        let currentTitle = title
         let folderBookmark = itemProfile.outputFolderBookmark
         Task {
             do {
                 let result = try await appState.uploadQueueManager.selectAndDownloadGeneratedThumbnail(
                     variationFilename: filename,
                     forItemID: item.id,
-                    userTitleOverride: currentTitle,
+                    userTitleOverride: nil,
                     outputFolderBookmark: folderBookmark
                 )
                 resolvedThumbnailPath = result.savedURL.path

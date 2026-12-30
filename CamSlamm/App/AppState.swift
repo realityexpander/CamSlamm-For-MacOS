@@ -1930,7 +1930,9 @@ public final class AppState {
     public func runGenerateAIThumbnail(
         itemID: UUID,
         profile: Profile,
-        variationCount: Int = 1
+        variationCount: Int = 1,
+        promptDescriptionOverride: String? = nil,
+        promptImagesOverride: [ThumbnailPromptImageRef]? = nil
     ) async throws -> UploadQueueItem {
         refreshConfiguredAIProviders()
         let activeProvider = effectiveAIProvider(for: profile)
@@ -1940,7 +1942,9 @@ public final class AppState {
             profile: profile,
             variationCount: variationCount,
             providerOverride: activeProvider,
-            thumbnailGenerator: generator
+            thumbnailGenerator: generator,
+            promptDescriptionOverride: promptDescriptionOverride,
+            promptImagesOverride: promptImagesOverride
         )
     }
 
