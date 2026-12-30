@@ -2559,40 +2559,11 @@ public struct OverlaysWindowView: View {
     }
 
     private func presentTextStyleDialog(for layer: VideoLayer, scope: OverlayScope) {
-        guard case .text(let initialContent, let initialStyle) = layer.sourceType else { return }
-        let initialLayer = layer
-        appState.recordUndoSnapshot()
-
-        DraggableModalPanelPresenter.present(
-            title: "Text Layer Settings — \(initialLayer.name)",
-            contentSize: NSSize(width: 560, height: 430),
-            allowReturnInTextView: true,
-            onCancelClose: {
-                appState.updateLayer(initialLayer, scope: scope, persist: true)
-            }
-        ) { dismiss, shortcuts in
-            TextStyleSettingsDialogView(
-                initialLayer: initialLayer,
-                initialContent: initialContent,
-                initialStyle: initialStyle,
-                shortcuts: shortcuts,
-                onLiveChange: { newContent, newStyle in
-                    var updated = initialLayer
-                    updated.sourceType = .text(content: newContent, style: newStyle)
-                    appState.updateLayer(updated, scope: scope, persist: false)
-                },
-                onOK: { finalContent, finalStyle in
-                    var updated = initialLayer
-                    updated.sourceType = .text(content: finalContent, style: finalStyle)
-                    appState.updateLayer(updated, scope: scope, persist: true)
-                    dismiss(true)
-                },
-                onCancel: {
-                    appState.updateLayer(initialLayer, scope: scope, persist: true)
-                    dismiss(false)
-                }
-            )
+        guard case .text = layer.sourceType else { return }
+        if appState.selectedLayerID != layer.id || appState.selectedLayerScope != scope {
+            appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
         }
+        FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.textSettings, appState: appState)
     }
 
     @ViewBuilder
@@ -3970,11 +3941,38 @@ private enum DraggableModalPanelPresenter {
     }
 }
 
-// MARK: - Draggable Live-Preview Text Layer Settings (Font) Modal
+// MARK: - Resizable Text Settings Floating Panel
 
 @MainActor
-private final class RichTextEditorController {
+public final class RichTextEditorController {
     weak var textView: NSTextView?
+
+    /// Reliably resolves a font for `family` at `size`, preserving Bold/Italic traits from `oldFont` if supported.
+    public static func resolveFont(family: String, size: CGFloat, preservingTraitsFrom oldFont: NSFont?) -> NSFont {
+        let clampedSize = max(10, min(240, size))
+        let descriptor = NSFontDescriptor(fontAttributes: [.family: family])
+        var resolved = NSFont(descriptor: descriptor, size: clampedSize)
+            ?? NSFont(name: family, size: clampedSize)
+            ?? NSFont.systemFont(ofSize: clampedSize)
+
+        if let oldFont {
+            let manager = NSFontManager.shared
+            let oldTraits = manager.traits(of: oldFont)
+            if oldTraits.contains(.boldFontMask) {
+                let bolded = manager.convert(resolved, toHaveTrait: .boldFontMask)
+                if bolded.familyName == resolved.familyName {
+                    resolved = bolded
+                }
+            }
+            if oldTraits.contains(.italicFontMask) {
+                let italicized = manager.convert(resolved, toHaveTrait: .italicFontMask)
+                if italicized.familyName == resolved.familyName {
+                    resolved = italicized
+                }
+            }
+        }
+        return resolved
+    }
 
     func currentSelectionAttributes() -> [NSAttributedString.Key: Any] {
         guard let tv = textView else { return [:] }
@@ -3989,28 +3987,22 @@ private final class RichTextEditorController {
     func applyFontFamily(_ family: String) {
         guard let tv = textView, let storage = tv.textStorage else { return }
         let targetRange = effectiveRange(in: tv)
-        let manager = NSFontManager.shared
         storage.beginEditing()
         if targetRange.length > 0 {
             storage.enumerateAttribute(.font, in: targetRange) { value, subRange, _ in
-                let oldFont = (value as? NSFont) ?? NSFont.systemFont(ofSize: 36)
-                let traits = manager.traits(of: oldFont)
-                let weight = manager.weight(of: oldFont)
-                let newFont = manager.font(withFamily: family, traits: traits, weight: weight, size: oldFont.pointSize)
-                    ?? NSFont(name: family, size: oldFont.pointSize)
-                    ?? oldFont
+                let oldFont = value as? NSFont
+                let size = oldFont?.pointSize ?? 36
+                let newFont = Self.resolveFont(family: family, size: size, preservingTraitsFrom: oldFont)
                 storage.addAttribute(.font, value: newFont, range: subRange)
             }
         }
         storage.endEditing()
-        if let curFont = tv.typingAttributes[.font] as? NSFont {
-            let traits = manager.traits(of: curFont)
-            let weight = manager.weight(of: curFont)
-            if let next = manager.font(withFamily: family, traits: traits, weight: weight, size: curFont.pointSize)
-                ?? NSFont(name: family, size: curFont.pointSize) {
-                tv.typingAttributes[.font] = next
-            }
-        }
+        let curFont = tv.typingAttributes[.font] as? NSFont
+        tv.typingAttributes[.font] = Self.resolveFont(
+            family: family,
+            size: curFont?.pointSize ?? 36,
+            preservingTraitsFrom: curFont
+        )
         tv.didChangeText()
     }
 
@@ -4139,11 +4131,13 @@ private final class RichTextEditorController {
     func replaceContents(with attributed: NSAttributedString) {
         guard let tv = textView, let storage = tv.textStorage else { return }
         storage.setAttributedString(attributed)
-        tv.didChangeText()
     }
 
     func openEmojiPicker() {
-        textView?.window?.makeFirstResponder(textView)
+        if let tv = textView, let win = tv.window {
+            win.makeKeyAndOrderFront(nil)
+            win.makeFirstResponder(tv)
+        }
         NSApp.orderFrontCharacterPalette(nil)
     }
 
@@ -4227,73 +4221,44 @@ private struct RichTextEditorView: NSViewRepresentable {
     }
 }
 
-private struct TextStyleSettingsDialogView: View {
-    let initialLayer: VideoLayer
-    let initialContent: String
-    let initialStyle: TextOverlayStyle
-    let shortcuts: ModalShortcutBridge
-    let onLiveChange: (String, TextOverlayStyle) -> Void
-    let onOK: (String, TextOverlayStyle) -> Void
-    let onCancel: () -> Void
-
+public struct TextSettingsWindowView: View {
+    @Bindable var appState: AppState
     @Environment(\.self) private var environment
-    @State private var controller = RichTextEditorController()
-    @State private var draftContent: String
-    @State private var draftStyle: TextOverlayStyle
 
-    @State private var selectedFontFamily: String
-    @State private var selectedFontSize: Int
+    @State private var controller = RichTextEditorController()
+    @State private var snapshotLayer: VideoLayer? = nil
+    @State private var snapshotScope: OverlayScope = .scene
+    @State private var draftContent: String = ""
+    @State private var draftStyle: TextOverlayStyle = TextOverlayStyle()
+    @State private var hasUnsavedChanges: Bool = false
+
+    @State private var selectedFontFamily: String = "Helvetica Neue"
+    @State private var selectedFontSize: Int = 48
     @State private var isBold: Bool = false
     @State private var isItalic: Bool = false
     @State private var isUnderline: Bool = false
     @State private var isStrikethrough: Bool = false
-    @State private var selectionColor: Color
-    @State private var hasBackgroundBox: Bool
-    @State private var bgBaseColor: Color
-    @State private var bgOpacityPercent: Double
+    @State private var selectionColor: Color = .white
+    @State private var hasBackgroundBox: Bool = true
+    @State private var bgBaseColor: Color = .black
+    @State private var bgOpacityPercent: Double = 67
+    @State private var isLoadingLayer: Bool = false
 
     private let availableFontFamilies: [String] = {
         let families = NSFontManager.shared.availableFontFamilies.sorted()
         return families.isEmpty ? ["Helvetica Neue", "Avenir Next", "Georgia", "Futura", "Menlo"] : families
     }()
 
-    init(
-        initialLayer: VideoLayer,
-        initialContent: String,
-        initialStyle: TextOverlayStyle,
-        shortcuts: ModalShortcutBridge,
-        onLiveChange: @escaping (String, TextOverlayStyle) -> Void,
-        onOK: @escaping (String, TextOverlayStyle) -> Void,
-        onCancel: @escaping () -> Void
-    ) {
-        self.initialLayer = initialLayer
-        self.initialContent = initialContent
-        self.initialStyle = initialStyle
-        self.shortcuts = shortcuts
-        self.onLiveChange = onLiveChange
-        self.onOK = onOK
-        self.onCancel = onCancel
+    public init(appState: AppState) {
+        self.appState = appState
+    }
 
-        _draftContent = State(initialValue: initialContent)
-        _draftStyle = State(initialValue: initialStyle)
-
-        let baseFont = NSFont(name: initialStyle.fontName, size: initialStyle.fontSize) ?? NSFont.boldSystemFont(ofSize: initialStyle.fontSize)
-        _selectedFontFamily = State(initialValue: baseFont.familyName ?? "Helvetica Neue")
-        _selectedFontSize = State(initialValue: Int(initialStyle.fontSize.rounded()))
-
-        let txtNS = TextLayerRenderer.parseHexColor(initialStyle.textColorHex) ?? .white
-        _selectionColor = State(initialValue: Color(nsColor: txtNS))
-
-        if let bgHex = initialStyle.backgroundColorHex, let bgNS = TextLayerRenderer.parseHexColor(bgHex) {
-            let srgb = bgNS.usingColorSpace(.sRGB) ?? bgNS
-            _hasBackgroundBox = State(initialValue: true)
-            _bgBaseColor = State(initialValue: Color(nsColor: NSColor(srgbRed: srgb.redComponent, green: srgb.greenComponent, blue: srgb.blueComponent, alpha: 1.0)))
-            _bgOpacityPercent = State(initialValue: Double(srgb.alphaComponent * 100.0).rounded())
-        } else {
-            _hasBackgroundBox = State(initialValue: false)
-            _bgBaseColor = State(initialValue: .black)
-            _bgOpacityPercent = State(initialValue: 67)
+    private var activeTextLayer: VideoLayer? {
+        guard let selected = appState.selectedLayer,
+              case .text = selected.sourceType else {
+            return nil
         }
+        return selected
     }
 
     private var previewBgColor: Color {
@@ -4301,9 +4266,46 @@ private struct TextStyleSettingsDialogView: View {
         return bgBaseColor.opacity(bgOpacityPercent / 100.0)
     }
 
-    var body: some View {
+    public var body: some View {
+        Group {
+            if let layer = activeTextLayer, snapshotLayer?.id == layer.id {
+                editorBody(for: layer)
+            } else {
+                VStack(spacing: 10) {
+                    Image(systemName: "textformat")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("No text layer selected. Select a text layer to edit its text.")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(minWidth: 460, minHeight: 380)
+        .onAppear {
+            loadCurrentSelection(promptIfDirty: false)
+            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.textSettings) {
+                resolveUnsavedChangesIfNeeded()
+                return true
+            }
+        }
+        .onDisappear {
+            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.textSettings, handler: nil)
+        }
+        .onChange(of: appState.selectedLayerID) { _, _ in
+            loadCurrentSelection(promptIfDirty: true)
+        }
+        .onChange(of: appState.selectedLayerScope) { _, _ in
+            loadCurrentSelection(promptIfDirty: true)
+        }
+    }
+
+    private func editorBody(for layer: VideoLayer) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            // Row 1: Font Family (supports multiple fonts per selection) + Emoji & Symbols
+            // Row 1: Font Family + Emoji & Symbols
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Font Family")
@@ -4315,7 +4317,7 @@ private struct TextStyleSettingsDialogView: View {
                             selectedFontFamily = newFamily
                             draftStyle.fontName = newFamily
                             controller.applyFontFamily(newFamily)
-                            emitLiveChange()
+                            markDirtyAndEmitLive()
                         }
                     )) {
                         ForEach(availableFontFamilies, id: \.self) { fam in
@@ -4350,7 +4352,7 @@ private struct TextStyleSettingsDialogView: View {
                         selectedFontSize = newSize
                         draftStyle.fontSize = CGFloat(newSize)
                         controller.applyFontSize(CGFloat(newSize))
-                        emitLiveChange()
+                        markDirtyAndEmitLive()
                     }
                 )
                 .frame(width: 48, height: 22)
@@ -4390,7 +4392,7 @@ private struct TextStyleSettingsDialogView: View {
                         let ns = NSColor(srgbRed: CGFloat(resolved.red), green: CGFloat(resolved.green), blue: CGFloat(resolved.blue), alpha: 1.0)
                         draftStyle.textColorHex = TextLayerRenderer.hexString(from: ns)
                         controller.applyTextColor(ns)
-                        emitLiveChange()
+                        markDirtyAndEmitLive()
                     }
                 ), supportsOpacity: false)
                 .labelsHidden()
@@ -4403,7 +4405,7 @@ private struct TextStyleSettingsDialogView: View {
                     set: { newAlign in
                         draftStyle.alignment = newAlign
                         controller.applyBlockParagraph(alignment: newAlign, lineHeightMultiple: draftStyle.lineHeightMultiple)
-                        emitLiveChange()
+                        markDirtyAndEmitLive()
                     }
                 )) {
                     Image(systemName: "text.alignleft").tag(TextAlignmentOption.leading)
@@ -4417,13 +4419,18 @@ private struct TextStyleSettingsDialogView: View {
             .padding(6)
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.08)))
 
-            // Rich Text Editor Area
+            // Resizable Rich Text Editor Area
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("Text Content (highlight words to apply per-selection fonts, sizes, styles & colors)")
+                    Text("Text Content — \(layer.name)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
+                    if hasUnsavedChanges {
+                        Text("Unapplied edits")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
                 }
                 ZStack {
                     RoundedRectangle(cornerRadius: 8)
@@ -4433,23 +4440,25 @@ private struct TextStyleSettingsDialogView: View {
                         .padding(8)
                     RichTextEditorView(
                         initialAttributedString: TextLayerRenderer.makeAttributedString(
-                            content: initialContent,
-                            style: initialStyle,
+                            content: draftContent,
+                            style: draftStyle,
                             includeShadow: false
                         ),
                         controller: controller,
                         onContentChanged: { plain, rtf in
+                            guard !isLoadingLayer else { return }
                             draftContent = plain
                             draftStyle.richTextRTFData = rtf
-                            emitLiveChange()
+                            markDirtyAndEmitLive()
                         },
                         onSelectionChanged: { attrs in
                             syncSelectionState(attrs)
                         }
                     )
+                    .id(layer.id)
                     .padding(10)
                 }
-                .frame(height: 145)
+                .frame(minHeight: 120, maxHeight: .infinity)
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
                         .strokeBorder(Color.secondary.opacity(0.3), lineWidth: 1)
@@ -4469,7 +4478,7 @@ private struct TextStyleSettingsDialogView: View {
                                 set: { val in
                                     draftStyle.lineHeightMultiple = CGFloat(val)
                                     controller.applyBlockParagraph(alignment: draftStyle.alignment, lineHeightMultiple: draftStyle.lineHeightMultiple)
-                                    emitLiveChange()
+                                    markDirtyAndEmitLive()
                                 }
                             ),
                             in: 0.8...2.2
@@ -4483,7 +4492,7 @@ private struct TextStyleSettingsDialogView: View {
                         get: { draftStyle.hasDropShadow },
                         set: { val in
                             draftStyle.hasDropShadow = val
-                            emitLiveChange()
+                            markDirtyAndEmitLive()
                         }
                     ))
                     .toggleStyle(.checkbox)
@@ -4543,27 +4552,24 @@ private struct TextStyleSettingsDialogView: View {
 
             Divider()
 
-            // Footer matching Size & Crop Modal Dialogs
+            // Footer: Reset ⌘R & Apply (no Cancel button)
             HStack {
                 Button("Reset ⌘R") {
-                    resetToInitial()
+                    revertChanges()
                 }
+                .keyboardShortcut("r", modifiers: [.command])
+                .disabled(!hasUnsavedChanges)
+
                 Spacer()
-                Button("Cancel - esc") {
-                    onCancel()
-                }
-                Button("OK ⏎") {
-                    onOK(draftContent, draftStyle)
+
+                Button("Apply") {
+                    applyChanges()
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(!hasUnsavedChanges)
             }
         }
         .padding(14)
-        .onAppear {
-            shortcuts.onCancel = { onCancel() }
-            shortcuts.onOK = { onOK(draftContent, draftStyle) }
-            shortcuts.onReset = { resetToInitial() }
-        }
     }
 
     private func styleToggleButton(
@@ -4589,6 +4595,117 @@ private struct TextStyleSettingsDialogView: View {
                 .foregroundStyle(active ? Color.white : Color.primary)
         }
         .buttonStyle(.plain)
+    }
+
+    private func loadCurrentSelection(promptIfDirty: Bool) {
+        let nextLayer = activeTextLayer
+        let nextScope = appState.selectedLayerScope
+
+        // If still on the exact same text layer, nothing to reload.
+        if let currentSnap = snapshotLayer,
+           let nextLayer,
+           currentSnap.id == nextLayer.id,
+           snapshotScope == nextScope {
+            return
+        }
+
+        if promptIfDirty {
+            resolveUnsavedChangesIfNeeded()
+        }
+
+        isLoadingLayer = true
+        defer { isLoadingLayer = false }
+
+        guard let target = nextLayer, case .text(let content, let style) = target.sourceType else {
+            snapshotLayer = nil
+            hasUnsavedChanges = false
+            return
+        }
+
+        snapshotLayer = target
+        snapshotScope = nextScope
+        draftContent = content
+        draftStyle = style
+        hasUnsavedChanges = false
+
+        let baseFont = RichTextEditorController.resolveFont(family: style.fontName, size: style.fontSize, preservingTraitsFrom: nil)
+        if let fam = baseFont.familyName, availableFontFamilies.contains(fam) {
+            selectedFontFamily = fam
+        } else if let first = availableFontFamilies.first {
+            selectedFontFamily = first
+        }
+        selectedFontSize = Int(style.fontSize.rounded())
+        let txtNS = TextLayerRenderer.parseHexColor(style.textColorHex) ?? .white
+        selectionColor = Color(nsColor: txtNS)
+
+        if let bgHex = style.backgroundColorHex, let bgNS = TextLayerRenderer.parseHexColor(bgHex) {
+            let srgb = bgNS.usingColorSpace(.sRGB) ?? bgNS
+            hasBackgroundBox = true
+            bgBaseColor = Color(nsColor: NSColor(srgbRed: srgb.redComponent, green: srgb.greenComponent, blue: srgb.blueComponent, alpha: 1.0))
+            bgOpacityPercent = Double(srgb.alphaComponent * 100.0).rounded()
+        } else {
+            hasBackgroundBox = false
+            bgBaseColor = .black
+            bgOpacityPercent = 67
+        }
+
+        let attr = TextLayerRenderer.makeAttributedString(content: content, style: style, includeShadow: false)
+        controller.replaceContents(with: attr)
+        syncSelectionState(controller.currentSelectionAttributes())
+    }
+
+    private func resolveUnsavedChangesIfNeeded() {
+        guard hasUnsavedChanges, snapshotLayer != nil else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Text has been changed. Apply changes?"
+        alert.addButton(withTitle: "Apply")
+        alert.addButton(withTitle: "Revert")
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            applyChanges()
+        } else {
+            revertChanges()
+        }
+    }
+
+    private func applyChanges() {
+        guard let snap = snapshotLayer else { return }
+        // Restore pre-edit snapshot briefly so Undo captures the pre-edit state cleanly.
+        appState.updateLayer(snap, scope: snapshotScope, persist: false)
+        appState.recordUndoSnapshot()
+        var committed = snap
+        committed.sourceType = .text(content: draftContent, style: draftStyle)
+        appState.updateLayer(committed, scope: snapshotScope, persist: true)
+        snapshotLayer = committed
+        hasUnsavedChanges = false
+    }
+
+    private func revertChanges() {
+        guard let snap = snapshotLayer, case .text(let initialContent, let initialStyle) = snap.sourceType else {
+            hasUnsavedChanges = false
+            return
+        }
+        isLoadingLayer = true
+        draftContent = initialContent
+        draftStyle = initialStyle
+        if let bgHex = initialStyle.backgroundColorHex, let bgNS = TextLayerRenderer.parseHexColor(bgHex) {
+            let srgb = bgNS.usingColorSpace(.sRGB) ?? bgNS
+            hasBackgroundBox = true
+            bgBaseColor = Color(nsColor: NSColor(srgbRed: srgb.redComponent, green: srgb.greenComponent, blue: srgb.blueComponent, alpha: 1.0))
+            bgOpacityPercent = Double(srgb.alphaComponent * 100.0).rounded()
+        } else {
+            hasBackgroundBox = false
+            bgBaseColor = .black
+            bgOpacityPercent = 67
+        }
+        let restored = TextLayerRenderer.makeAttributedString(content: initialContent, style: initialStyle, includeShadow: false)
+        controller.replaceContents(with: restored)
+        syncSelectionState(controller.currentSelectionAttributes())
+        isLoadingLayer = false
+
+        appState.updateLayer(snap, scope: snapshotScope, persist: true)
+        hasUnsavedChanges = false
     }
 
     private func syncSelectionState(_ attrs: [NSAttributedString.Key: Any]) {
@@ -4620,34 +4737,15 @@ private struct TextStyleSettingsDialogView: View {
         } else {
             draftStyle.backgroundColorHex = nil
         }
-        emitLiveChange()
+        markDirtyAndEmitLive()
     }
 
-    private func resetToInitial() {
-        draftContent = initialContent
-        draftStyle = initialStyle
-        if let bgHex = initialStyle.backgroundColorHex, let bgNS = TextLayerRenderer.parseHexColor(bgHex) {
-            let srgb = bgNS.usingColorSpace(.sRGB) ?? bgNS
-            hasBackgroundBox = true
-            bgBaseColor = Color(nsColor: NSColor(srgbRed: srgb.redComponent, green: srgb.greenComponent, blue: srgb.blueComponent, alpha: 1.0))
-            bgOpacityPercent = Double(srgb.alphaComponent * 100.0).rounded()
-        } else {
-            hasBackgroundBox = false
-            bgBaseColor = .black
-            bgOpacityPercent = 67
-        }
-        let restored = TextLayerRenderer.makeAttributedString(
-            content: initialContent,
-            style: initialStyle,
-            includeShadow: false
-        )
-        controller.replaceContents(with: restored)
-        syncSelectionState(controller.currentSelectionAttributes())
-        emitLiveChange()
-    }
-
-    private func emitLiveChange() {
-        onLiveChange(draftContent, draftStyle)
+    private func markDirtyAndEmitLive() {
+        guard !isLoadingLayer, let snap = snapshotLayer else { return }
+        hasUnsavedChanges = true
+        var updated = snap
+        updated.sourceType = .text(content: draftContent, style: draftStyle)
+        appState.updateLayer(updated, scope: snapshotScope, persist: false)
     }
 }
 

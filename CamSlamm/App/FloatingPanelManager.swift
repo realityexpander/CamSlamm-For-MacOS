@@ -1,11 +1,18 @@
 import AppKit
 import SwiftUI
 
+/// Utility panel subclass that ignores `Esc` (`cancelOperation(_:)`) so only `⌘W` or the close button closes floating panels.
+private final class NonEscClosablePanel: NSPanel {
+    override func cancelOperation(_ sender: Any?) {
+        // Intentionally ignored: only ⌘W or clicking the close button should close panels.
+    }
+}
+
 /// Manages CamSlamm's thin-titlebar floating utility panels (`NSPanel` with `.utilityWindow`),
 /// keeping them floating above the main studio window and other windows while preserving
 /// full keyboard focus and window-layout persistence.
 @MainActor
-public final class FloatingPanelManager {
+public final class FloatingPanelManager: NSObject, NSWindowDelegate {
     public static let shared = FloatingPanelManager()
 
     public static let floatingWindowIDs: Set<String> = [
@@ -14,15 +21,35 @@ public final class FloatingPanelManager {
         CamSlammWindowID.soundLevels,
         CamSlammWindowID.soundEffects,
         CamSlammWindowID.cameraSwitcher,
-        CamSlammWindowID.cameraEffects
+        CamSlammWindowID.cameraEffects,
+        CamSlammWindowID.textSettings
     ]
 
     private var panels: [String: NSPanel] = [:]
+    private var shouldCloseHandlers: [String: @MainActor () -> Bool] = [:]
 
-    private init() {}
+    private override init() {
+        super.init()
+    }
 
     public func isFloatingPanel(_ id: String) -> Bool {
         Self.floatingWindowIDs.contains(id)
+    }
+
+    public func setShouldCloseHandler(for id: String, handler: (@MainActor () -> Bool)?) {
+        if let handler {
+            shouldCloseHandlers[id] = handler
+        } else {
+            shouldCloseHandlers.removeValue(forKey: id)
+        }
+    }
+
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if let id = sender.identifier?.rawValue,
+           let handler = shouldCloseHandlers[id] {
+            return handler()
+        }
+        return true
     }
 
     public func showPanel(id: String, appState: AppState) {
@@ -35,7 +62,7 @@ public final class FloatingPanelManager {
             return
         }
 
-        let panel = NSPanel(
+        let panel = NonEscClosablePanel(
             contentRect: NSRect(origin: .zero, size: descriptor.defaultSize),
             styleMask: [.titled, .closable, .resizable, .utilityWindow],
             backing: .buffered,
@@ -43,6 +70,7 @@ public final class FloatingPanelManager {
         )
         panel.title = descriptor.title
         panel.identifier = NSUserInterfaceItemIdentifier(id)
+        panel.delegate = self
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.hidesOnDeactivate = true
@@ -105,6 +133,12 @@ public final class FloatingPanelManager {
                 title: "Camera Effects",
                 defaultSize: NSSize(width: 350, height: 680),
                 rootView: AnyView(CameraEffectsWindowView(appState: appState))
+            )
+        case CamSlammWindowID.textSettings:
+            return PanelDescriptor(
+                title: "Text Settings",
+                defaultSize: NSSize(width: 560, height: 460),
+                rootView: AnyView(TextSettingsWindowView(appState: appState))
             )
         default:
             return nil

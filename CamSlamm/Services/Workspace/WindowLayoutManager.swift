@@ -10,6 +10,7 @@ public enum CamSlammWindowID {
     public static let soundEffects = "sound-effects-panel"
     public static let cameraSwitcher = "camera-switcher-panel"
     public static let cameraEffects = "camera-effects-panel"
+    public static let textSettings = "text-settings-panel"
     public static let uploadQueue = "upload-queue-panel"
     public static let preferences = "preferences-panel"
     public static let profileInfo = "profile-info-panel"

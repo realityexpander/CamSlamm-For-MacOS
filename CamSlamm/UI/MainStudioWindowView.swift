@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 public struct MainStudioWindowView: View {
@@ -43,6 +44,7 @@ public struct MainStudioWindowView: View {
         .task {
             await appState.bootstrap()
         }
+        .background(MainWindowNonClosableAccessor())
     }
 
     // MARK: - Top Toolbar (Ecamm-Parity Order)
@@ -1106,5 +1108,32 @@ private struct OverlayHandleBox: View {
                 isDirectModifierCropDrag = false
                 onDragEnded()
             }
+    }
+}
+
+/// Ensures the Main Studio Window is never closable (disables close button and removes `.closable` style bit).
+private struct MainWindowNonClosableAccessor: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            configure(window: view.window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            configure(window: nsView.window)
+        }
+    }
+
+    @MainActor
+    private func configure(window: NSWindow?) {
+        guard let window else { return }
+        window.identifier = NSUserInterfaceItemIdentifier(CamSlammWindowID.main)
+        if window.styleMask.contains(.closable) {
+            window.styleMask.remove(.closable)
+        }
+        window.standardWindowButton(.closeButton)?.isEnabled = false
     }
 }

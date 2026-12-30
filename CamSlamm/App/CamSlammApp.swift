@@ -97,7 +97,11 @@ private struct CamSlammCommands: Commands {
             Divider()
 
             Button("Close Window") {
-                NSApp.keyWindow?.performClose(nil)
+                if let key = NSApp.keyWindow,
+                   key.identifier?.rawValue != CamSlammWindowID.main,
+                   key.styleMask.contains(.closable) {
+                    key.performClose(nil)
+                }
             }
             .keyboardShortcut("w", modifiers: [.command])
         }
@@ -390,6 +394,10 @@ private struct CamSlammCommands: Commands {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.soundEffects, appState: appState)
             }
                 .keyboardShortcut("'", modifiers: [.command])
+
+            Button("Text Settings Window") {
+                FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.textSettings, appState: appState)
+            }
 
             Button("Hide / Show Window Controls") {
                 appState.isChromeHiddenByToggle.toggle()

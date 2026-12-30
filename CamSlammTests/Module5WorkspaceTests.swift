@@ -1969,4 +1969,21 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertGreaterThan(rendered.image.extent.width, 40)
         XCTAssertGreaterThan(rendered.image.extent.height, 20)
     }
+
+    @MainActor
+    func testBuild41FontFamilyResolutionAndTextSettingsPanelRegistration() {
+        // 1. Text Settings is registered as a floating utility panel
+        XCTAssertTrue(FloatingPanelManager.shared.isFloatingPanel(CamSlammWindowID.textSettings))
+
+        // 2. Font family resolution reliably switches families and preserves point size & bold traits
+        let boldBase = NSFont.boldSystemFont(ofSize: 32)
+        let georgia = RichTextEditorController.resolveFont(family: "Georgia", size: 32, preservingTraitsFrom: boldBase)
+        XCTAssertEqual(georgia.familyName, "Georgia")
+        XCTAssertEqual(georgia.pointSize, 32, accuracy: 0.1)
+        XCTAssertTrue(NSFontManager.shared.traits(of: georgia).contains(.boldFontMask))
+
+        let courier = RichTextEditorController.resolveFont(family: "Courier", size: 24, preservingTraitsFrom: nil)
+        XCTAssertEqual(courier.familyName, "Courier")
+        XCTAssertEqual(courier.pointSize, 24, accuracy: 0.1)
+    }
 }
