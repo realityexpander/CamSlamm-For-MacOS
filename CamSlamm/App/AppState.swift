@@ -1920,7 +1920,8 @@ public final class AppState {
                 profile: latestProfile,
                 variationCount: 1,
                 providerOverride: latestProvider,
-                thumbnailGenerator: generator
+                thumbnailGenerator: generator,
+                useAutoTranscriptPrompt: true
             )
         }
         return updated
@@ -1932,7 +1933,8 @@ public final class AppState {
         profile: Profile,
         variationCount: Int = 1,
         promptDescriptionOverride: String? = nil,
-        promptImagesOverride: [ThumbnailPromptImageRef]? = nil
+        promptImagesOverride: [ThumbnailPromptImageRef]? = nil,
+        useAutoTranscriptPrompt: Bool = false
     ) async throws -> UploadQueueItem {
         refreshConfiguredAIProviders()
         let activeProvider = effectiveAIProvider(for: profile)
@@ -1944,7 +1946,8 @@ public final class AppState {
             providerOverride: activeProvider,
             thumbnailGenerator: generator,
             promptDescriptionOverride: promptDescriptionOverride,
-            promptImagesOverride: promptImagesOverride
+            promptImagesOverride: promptImagesOverride,
+            useAutoTranscriptPrompt: useAutoTranscriptPrompt
         )
     }
 

@@ -440,7 +440,8 @@ public final class UploadQueueManager {
         providerOverride: AIImageProvider? = nil,
         thumbnailGenerator: AIThumbnailGenerator = AIThumbnailGenerator(),
         promptDescriptionOverride: String? = nil,
-        promptImagesOverride: [ThumbnailPromptImageRef]? = nil
+        promptImagesOverride: [ThumbnailPromptImageRef]? = nil,
+        useAutoTranscriptPrompt: Bool = false
     ) async throws -> UploadQueueItem {
         guard let idx = items.firstIndex(where: { $0.id == itemID }) else {
             throw UploadQueueError.itemNotFound(itemID)
@@ -518,7 +519,9 @@ public final class UploadQueueManager {
                     customPromptDescription: promptDescriptionOverride ?? item.thumbnailPromptDescription,
                     numberedPromptImages: numberedPayloads,
                     referenceImageData: referenceData,
-                    cameraFrameJPEGData: cameraFrameData
+                    cameraFrameJPEGData: cameraFrameData,
+                    transcriptText: item.transcript,
+                    useAutoTranscriptPrompt: useAutoTranscriptPrompt
                 )
 
                 let filename = "thumb_\(item.id.uuidString)_var_\(variationIdx)_\(UUID().uuidString.prefix(8)).jpg"
@@ -659,6 +662,36 @@ public final class UploadQueueManager {
         item.localThumbnailFilename = nil
         item.localThumbnailFilePath = nil
         item.thumbnailAttached = false
+        try await saveMutatedItem(item)
+        return item
+    }
+
+    /// Deletes a generated AI thumbnail variation file from disk and removes it from the queue item.
+    /// If that variation was the active main thumbnail, clears the active thumbnail assignment too.
+    @discardableResult
+    public func deleteGeneratedThumbnailVariation(
+        filename: String,
+        forItemID itemID: UUID
+    ) async throws -> UploadQueueItem {
+        guard let idx = items.firstIndex(where: { $0.id == itemID }) else {
+            throw UploadQueueError.itemNotFound(itemID)
+        }
+        let thumbDir = try await store.thumbnailsDirectory()
+        let fileURL = thumbDir.appendingPathComponent(filename, isDirectory: false)
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            try FileManager.default.removeItem(at: fileURL)
+        }
+
+        var item = items[idx]
+        if var existing = item.generatedThumbnailFilenames {
+            existing.removeAll { $0 == filename }
+            item.generatedThumbnailFilenames = existing.isEmpty ? nil : existing
+        }
+        if item.localThumbnailFilename == filename {
+            item.localThumbnailFilename = nil
+            item.localThumbnailFilePath = nil
+            item.thumbnailAttached = false
+        }
         try await saveMutatedItem(item)
         return item
     }

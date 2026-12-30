@@ -1150,6 +1150,175 @@ final class Module4AITests: XCTestCase {
         state.deleteThumbnailPreset(id: thumbPreset.id)
         XCTAssertNil(state.activeProfile.defaultThumbnailPresetID)
     }
+
+    // MARK: - Build 28: Auto-Generate Transcript File Input, Improved Prompt & Delete Generated Variation
+
+    @MainActor
+    func testBuild28AutoGenerateTranscriptFilePromptAndDeleteGeneratedVariation() async throws {
+        defer { Module4MockURLProtocol.setHandler(nil) }
+
+        let syntheticPNG = try Self.makeSyntheticPNG(width: 640, height: 360)
+        let syntheticB64 = syntheticPNG.base64EncodedString()
+        let sampleTranscript = "Welcome to CamSlamm! Today we cut our editing time in half with live scene overlays."
+
+        // 1. Verify improved auto-generate prompt contents
+        let builtPrompt = AIThumbnailGenerator.buildAutoGenerateThumbnailPrompt(
+            topic: "Live Overlays Demo",
+            transcriptSummary: nil,
+            hasAttachedTranscriptFile: true,
+            template: ThumbnailTemplate(),
+            hasReferenceImage: false,
+            hasCameraFrame: false
+        )
+        XCTAssertTrue(builtPrompt.contains("1280×720"))
+        XCTAssertTrue(builtPrompt.contains("bottom-right corner"))
+        XCTAssertTrue(builtPrompt.contains("attached video transcript file"))
+
+        final class LockedCapture<Value>: @unchecked Sendable {
+            private let lock = NSLock()
+            private var storage: Value
+            init(_ initial: Value) { self.storage = initial }
+            func get() -> Value { lock.withLock { storage } }
+            func set(_ newValue: Value) { lock.withLock { storage = newValue } }
+        }
+
+        // 2. Gemini auto-generate attaches the transcript as text/plain inline_data
+        let geminiStorage = InMemoryAPIKeyStorage(keys: [.gemini: "test-gemini-key"])
+        let geminiGenerator = AIThumbnailGenerator(apiKeyStorage: geminiStorage, urlSession: makeMockSession())
+
+        let capturedGeminiTranscript = LockedCapture<String?>(nil)
+
+        Module4MockURLProtocol.setHandler { request in
+            let body = Self.drainRequestBody(request)
+            if let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+               let contents = json["contents"] as? [[String: Any]],
+               let parts = contents.first?["parts"] as? [[String: Any]] {
+                for part in parts {
+                    if let inline = part["inline_data"] as? [String: Any],
+                       inline["mime_type"] as? String == "text/plain",
+                       let b64 = inline["data"] as? String,
+                       let decodedData = Data(base64Encoded: b64),
+                       let text = String(data: decodedData, encoding: .utf8) {
+                        capturedGeminiTranscript.set(text)
+                    }
+                }
+            }
+            let responseJSON: [String: Any] = [
+                "candidates": [
+                    [
+                        "content": [
+                            "parts": [
+                                ["inlineData": ["mimeType": "image/png", "data": syntheticB64]]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+            let responseData = try JSONSerialization.data(withJSONObject: responseJSON)
+            let http = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (http, responseData)
+        }
+
+        let geminiJPEG = try await geminiGenerator.generateThumbnailJPEG(
+            topic: "Live Overlays",
+            template: ThumbnailTemplate(provider: .gemini),
+            transcriptText: sampleTranscript,
+            useAutoTranscriptPrompt: true
+        )
+        XCTAssertFalse(geminiJPEG.isEmpty)
+        XCTAssertEqual(capturedGeminiTranscript.get(), sampleTranscript)
+
+        // 3. OpenAI auto-generate summarizes transcript via chat/completions, then calls images/generations
+        let openAIStorage = InMemoryAPIKeyStorage(keys: [.openAI: "test-openai-key"])
+        let openAIGenerator = AIThumbnailGenerator(apiKeyStorage: openAIStorage, urlSession: makeMockSession())
+
+        let sawOpenAISummaryCall = LockedCapture<Bool>(false)
+        let capturedOpenAIImagePrompt = LockedCapture<String?>(nil)
+
+        Module4MockURLProtocol.setHandler { request in
+            let urlStr = request.url?.absoluteString ?? ""
+            let body = Self.drainRequestBody(request)
+            if urlStr.contains("/v1/chat/completions") {
+                sawOpenAISummaryCall.set(true)
+                let summaryResp: [String: Any] = [
+                    "choices": [
+                        ["message": ["content": "Cut video editing time in half with real-time overlays."]]
+                    ]
+                ]
+                let data = try JSONSerialization.data(withJSONObject: summaryResp)
+                let http = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (http, data)
+            } else {
+                if let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                   let prompt = json["prompt"] as? String {
+                    capturedOpenAIImagePrompt.set(prompt)
+                }
+                let imgResp: [String: Any] = ["data": [["b64_json": syntheticB64]]]
+                let data = try JSONSerialization.data(withJSONObject: imgResp)
+                let http = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (http, data)
+            }
+        }
+
+        let openAIJPEG = try await openAIGenerator.generateThumbnailJPEG(
+            topic: "Live Overlays",
+            template: ThumbnailTemplate(provider: .openAI),
+            transcriptText: sampleTranscript,
+            useAutoTranscriptPrompt: true
+        )
+        XCTAssertFalse(openAIJPEG.isEmpty)
+        XCTAssertTrue(sawOpenAISummaryCall.get())
+        let promptUsed = capturedOpenAIImagePrompt.get() ?? ""
+        XCTAssertTrue(promptUsed.contains("Cut video editing time in half with real-time overlays."))
+
+        // 4. Delete generated variation deletes file from disk and clears active thumbnail if selected
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild28Test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = JSONStore(baseDirectory: tempDir)
+        let state = AppState(store: store, apiKeyStorage: InMemoryAPIKeyStorage())
+        let thumbDir = try await store.thumbnailsDirectory()
+
+        let var1 = "thumb_var1.jpg"
+        let var2 = "thumb_var2.jpg"
+        let var1URL = thumbDir.appendingPathComponent(var1)
+        let var2URL = thumbDir.appendingPathComponent(var2)
+        try syntheticPNG.write(to: var1URL)
+        try syntheticPNG.write(to: var2URL)
+
+        let item = UploadQueueItem(
+            profileID: state.activeProfile.id,
+            videoFileBookmark: Data("/tmp/demo28.mov".utf8),
+            sourceFilename: "demo28.mov",
+            durationSeconds: 30,
+            fileSizeBytes: 1_000_000,
+            localThumbnailFilename: var1,
+            localThumbnailFilePath: var1URL.path,
+            generatedThumbnailFilenames: [var1, var2]
+        )
+        try await state.uploadQueueManager.enqueue(item)
+
+        // Deleting non-active var2 keeps var1 active
+        let afterDeleteVar2 = try await state.uploadQueueManager.deleteGeneratedThumbnailVariation(
+            filename: var2,
+            forItemID: item.id
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: var2URL.path))
+        XCTAssertEqual(afterDeleteVar2.generatedThumbnailFilenames, [var1])
+        XCTAssertEqual(afterDeleteVar2.localThumbnailFilename, var1)
+
+        // Deleting active var1 removes file and clears localThumbnailFilename
+        let afterDeleteVar1 = try await state.uploadQueueManager.deleteGeneratedThumbnailVariation(
+            filename: var1,
+            forItemID: item.id
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: var1URL.path))
+        XCTAssertNil(afterDeleteVar1.generatedThumbnailFilenames)
+        XCTAssertNil(afterDeleteVar1.localThumbnailFilename)
+        XCTAssertNil(afterDeleteVar1.localThumbnailFilePath)
+    }
 }
 
 

@@ -502,6 +502,12 @@ private struct PendingThumbnailImageImport: Identifiable {
     let height: Int
 }
 
+private struct PendingDeleteGeneratedThumbnail: Identifiable {
+    var id: String { filename }
+    let filename: String
+    let filePath: String
+}
+
 private struct UploadQueueItemInspector: View {
     @Bindable var appState: AppState
     let item: UploadQueueItem
@@ -522,7 +528,9 @@ private struct UploadQueueItemInspector: View {
     @State private var thumbnailNSImage: NSImage?
     @State private var resolvedThumbnailPath: String?
     @State private var thumbnailVariationCount: Int = 1
-    @State private var generatedVariationImages: [(filename: String, image: NSImage)] = []
+    @State private var generatedVariationImages: [(filename: String, filePath: String, image: NSImage)] = []
+    @State private var hoveredGeneratedVariationFilename: String?
+    @State private var pendingDeleteGeneratedVariation: PendingDeleteGeneratedThumbnail?
     @State private var thumbnailSavedBanner: String?
     @State private var isSyncingFields: Bool = false
     @State private var moviePickerTarget: MovieFramePickerTarget?
@@ -674,9 +682,17 @@ private struct UploadQueueItemInspector: View {
                         }
 
                         HStack(spacing: 10) {
-                            Button("Generate AI Thumbnail") {
-                                runGenerateThumbnail()
+                            Button {
+                                runAutoGenerateThumbnail()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text("Auto-Generate AI Thumbnail")
+                                    Text("⌘⌥G")
+                                        .font(.caption.weight(.semibold))
+                                        .opacity(0.75)
+                                }
                             }
+                            .keyboardShortcut("g", modifiers: [.command, .option])
                             .disabled(item.status == .generatingThumbnail || item.status == .uploading)
 
                             Toggle("Auto-generate thumbnail after transcription", isOn: Binding(
@@ -1053,6 +1069,25 @@ private struct UploadQueueItemInspector: View {
         } message: {
             Text(tenImageLimitWarningMessage ?? "")
         }
+        .alert(
+            "Delete Generated Image?",
+            isPresented: Binding(
+                get: { pendingDeleteGeneratedVariation != nil },
+                set: { if !$0 { pendingDeleteGeneratedVariation = nil } }
+            ),
+            presenting: pendingDeleteGeneratedVariation
+        ) { target in
+            Button("Delete", role: .destructive) {
+                let filename = target.filename
+                pendingDeleteGeneratedVariation = nil
+                deleteGeneratedVariation(filename)
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDeleteGeneratedVariation = nil
+            }
+        } message: { target in
+            Text("Delete \"\(target.filename)\" from disk? This cannot be undone.")
+        }
     }
 
     // MARK: - Video Content Description Section (Live YouTube Validation + Per-Profile Presets)
@@ -1422,15 +1457,21 @@ private struct UploadQueueItemInspector: View {
             // Full file path (or old filename when missing) shown below the image on hover
             hoveredImageCaptionView
 
-            // 7g: Generate AI Thumbnail button + Variations to generate (1..5) popup
+            // 7g: Generate AI Thumbnail button (⌘G) + Variations to generate (1..5) popup
             HStack(spacing: 12) {
                 Button {
                     runGenerateThumbnail()
                 } label: {
-                    Label("Generate AI Thumbnail", systemImage: "sparkles")
-                        .fontWeight(.semibold)
+                    HStack(spacing: 6) {
+                        Label("Generate AI Thumbnail", systemImage: "sparkles")
+                            .fontWeight(.semibold)
+                        Text("⌘G")
+                            .font(.caption.weight(.semibold))
+                            .opacity(0.85)
+                    }
                 }
                 .buttonStyle(.borderedProminent)
+                .keyboardShortcut("g", modifiers: [.command])
                 .disabled(item.status == .generatingThumbnail || item.status == .uploading)
 
                 Picker("Variations to generate:", selection: $thumbnailVariationCount) {
@@ -1463,6 +1504,7 @@ private struct UploadQueueItemInspector: View {
                         HStack(spacing: 10) {
                             ForEach(Array(generatedVariationImages.enumerated()), id: \.element.filename) { idx, entry in
                                 let isSelected = (item.localThumbnailFilename == entry.filename)
+                                let isHovered = (hoveredGeneratedVariationFilename == entry.filename)
                                 Button {
                                     selectGeneratedVariation(entry.filename)
                                 } label: {
@@ -1489,15 +1531,62 @@ private struct UploadQueueItemInspector: View {
                                     )
                                 }
                                 .buttonStyle(.plain)
-                                .help("Click to use variation #\(idx + 1) and save <title>_thumb.jpg (1280×720) into the recording folder")
+                                .overlay(alignment: .topTrailing) {
+                                    if isHovered {
+                                        Button {
+                                            pendingDeleteGeneratedVariation = PendingDeleteGeneratedThumbnail(
+                                                filename: entry.filename,
+                                                filePath: entry.filePath
+                                            )
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .font(.system(size: 16, weight: .bold))
+                                                .symbolRenderingMode(.palette)
+                                                .foregroundStyle(.white, Color.black.opacity(0.78))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .padding(4)
+                                        .help("Delete Generated Image")
+                                    }
+                                }
+                                .onHover { hovering in
+                                    if hovering {
+                                        hoveredGeneratedVariationFilename = entry.filename
+                                    } else if hoveredGeneratedVariationFilename == entry.filename {
+                                        hoveredGeneratedVariationFilename = nil
+                                    }
+                                }
+                                .help(entry.filePath)
                                 .contextMenu {
-                                    Button("Reveal in Finder...") {
+                                    Button("Delete Generated Image...", role: .destructive) {
+                                        pendingDeleteGeneratedVariation = PendingDeleteGeneratedThumbnail(
+                                            filename: entry.filename,
+                                            filePath: entry.filePath
+                                        )
+                                    }
+                                    Divider()
+                                    Button("Reveal In Finder...") {
                                         revealGeneratedVariationInFinder(entry.filename)
                                     }
                                 }
                             }
                         }
                         .padding(.vertical, 2)
+                    }
+
+                    if let hoveredName = hoveredGeneratedVariationFilename,
+                       let match = generatedVariationImages.first(where: { $0.filename == hoveredName }) {
+                        Text(match.filePath)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
+                    } else {
+                        Text("Hover a generated thumbnail to view its file path or delete it.")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
                     }
 
                     if let thumbnailSavedBanner {
@@ -1851,6 +1940,7 @@ private struct UploadQueueItemInspector: View {
         selectedDescriptionPresetID = item.selectedVideoDescriptionPresetID
         selectedTagsPresetID = item.selectedVideoTagsPresetID
         hoveredPromptImageID = nil
+        hoveredGeneratedVariationFilename = nil
         thumbnailSavedBanner = nil
         actionError = nil
         isSyncingFields = false
@@ -1939,6 +2029,30 @@ private struct UploadQueueItemInspector: View {
         }
     }
 
+    private func runAutoGenerateThumbnail() {
+        guard appState.requireProAccess() else {
+            return
+        }
+        actionError = nil
+        thumbnailSavedBanner = nil
+        let profile = itemProfile
+        let count = thumbnailVariationCount
+        Task {
+            do {
+                _ = try await appState.runGenerateAIThumbnail(
+                    itemID: item.id,
+                    profile: profile,
+                    variationCount: count,
+                    useAutoTranscriptPrompt: true
+                )
+                loadThumbnailPreview()
+                loadGeneratedVariationPreviews()
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
     private func runGenerateThumbnail() {
         guard appState.requireProAccess() else {
             return
@@ -1959,10 +2073,30 @@ private struct UploadQueueItemInspector: View {
                     profile: profile,
                     variationCount: count,
                     promptDescriptionOverride: promptOverride,
-                    promptImagesOverride: imagesOverride
+                    promptImagesOverride: imagesOverride,
+                    useAutoTranscriptPrompt: false
                 )
                 loadThumbnailPreview()
                 loadGeneratedVariationPreviews()
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func deleteGeneratedVariation(_ filename: String) {
+        Task {
+            do {
+                _ = try await appState.uploadQueueManager.deleteGeneratedThumbnailVariation(
+                    filename: filename,
+                    forItemID: item.id
+                )
+                if hoveredGeneratedVariationFilename == filename {
+                    hoveredGeneratedVariationFilename = nil
+                }
+                loadThumbnailPreview()
+                loadGeneratedVariationPreviews()
+                actionError = nil
             } catch {
                 actionError = error.localizedDescription
             }
@@ -2145,16 +2279,24 @@ private struct UploadQueueItemInspector: View {
             generatedVariationImages = []
             return
         }
+        let activeFilename = item.localThumbnailFilename
+        let activeExplicitPath = item.localThumbnailFilePath
         Task {
             guard let dir = try? await appState.store.thumbnailsDirectory() else {
                 generatedVariationImages = []
                 return
             }
-            var loaded: [(filename: String, image: NSImage)] = []
+            var loaded: [(filename: String, filePath: String, image: NSImage)] = []
             for name in filenames {
                 let url = dir.appendingPathComponent(name)
                 if let img = NSImage(contentsOf: url) {
-                    loaded.append((filename: name, image: img))
+                    let displayPath: String
+                    if activeFilename == name, let explicit = activeExplicitPath, !explicit.isEmpty {
+                        displayPath = explicit
+                    } else {
+                        displayPath = url.path
+                    }
+                    loaded.append((filename: name, filePath: displayPath, image: img))
                 }
             }
             generatedVariationImages = loaded

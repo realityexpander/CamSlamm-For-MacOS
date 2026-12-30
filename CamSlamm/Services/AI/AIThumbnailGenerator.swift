@@ -274,14 +274,16 @@ public final class AIThumbnailGenerator: Sendable {
 
     /// Generates a YouTube-ready `1280×720` JPEG (`< 2 MB`) thumbnail using the profile's `ThumbnailTemplate`,
     /// video topic/summary, optional custom `promptDescription`, up to 10 numbered prompt images (`1...10`),
-    /// optional reference image bytes, and optional captured camera frame JPEG bytes.
+    /// optional reference image bytes, optional captured camera frame JPEG bytes, and optional transcript file input.
     public func generateThumbnailJPEG(
         topic: String,
         template: ThumbnailTemplate,
         customPromptDescription: String? = nil,
         numberedPromptImages: [NumberedPromptImagePayload] = [],
         referenceImageData: Data? = nil,
-        cameraFrameJPEGData: Data? = nil
+        cameraFrameJPEGData: Data? = nil,
+        transcriptText: String? = nil,
+        useAutoTranscriptPrompt: Bool = false
     ) async throws -> Data {
         let effectiveProvider = apiKeyStorage.resolveProvider(preferred: template.provider) ?? template.provider
         guard let apiKey = try apiKeyStorage.loadAPIKey(for: effectiveProvider)?
@@ -290,35 +292,100 @@ public final class AIThumbnailGenerator: Sendable {
             throw AIServiceError.missingAPIKey(effectiveProvider)
         }
 
+        let cleanTranscript = transcriptText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTranscript = (cleanTranscript?.isEmpty == false) ? cleanTranscript : nil
+
         let cappedPromptImages = Array(numberedPromptImages.prefix(ThumbnailPromptImageRef.maxAllowedCount))
-        let prompt = Self.buildThumbnailPrompt(
-            topic: topic,
-            template: template,
-            customPromptDescription: customPromptDescription,
-            numberedImageNumbers: cappedPromptImages.map(\.number),
-            hasReferenceImage: referenceImageData != nil,
-            hasCameraFrame: cameraFrameJPEGData != nil
-        )
+        let prompt: String
+        if useAutoTranscriptPrompt {
+            var openAISummary: String?
+            if effectiveProvider == .openAI, let transcript = effectiveTranscript {
+                openAISummary = try await summarizeTranscriptForOpenAIThumbnail(
+                    transcript: transcript,
+                    apiKey: apiKey
+                )
+            }
+            prompt = Self.buildAutoGenerateThumbnailPrompt(
+                topic: topic,
+                transcriptSummary: openAISummary,
+                hasAttachedTranscriptFile: effectiveProvider == .gemini && effectiveTranscript != nil,
+                template: template,
+                hasReferenceImage: referenceImageData != nil,
+                hasCameraFrame: cameraFrameJPEGData != nil
+            )
+        } else {
+            prompt = Self.buildThumbnailPrompt(
+                topic: topic,
+                template: template,
+                customPromptDescription: customPromptDescription,
+                numberedImageNumbers: cappedPromptImages.map(\.number),
+                hasReferenceImage: referenceImageData != nil,
+                hasCameraFrame: cameraFrameJPEGData != nil
+            )
+        }
 
         let rawImageData: Data
         switch effectiveProvider {
         case .gemini:
+            let transcriptAttachmentData: Data? = (useAutoTranscriptPrompt && effectiveTranscript != nil)
+                ? effectiveTranscript?.data(using: .utf8)
+                : nil
             rawImageData = try await generateWithGemini(
                 prompt: prompt,
                 apiKey: apiKey,
-                numberedPromptImages: cappedPromptImages,
+                numberedPromptImages: useAutoTranscriptPrompt ? [] : cappedPromptImages,
                 referenceImageData: referenceImageData,
-                cameraFrameJPEGData: cameraFrameJPEGData
+                cameraFrameJPEGData: cameraFrameJPEGData,
+                transcriptFileData: transcriptAttachmentData
             )
         case .openAI:
             rawImageData = try await generateWithOpenAI(
                 prompt: prompt,
                 apiKey: apiKey,
-                numberedPromptImages: cappedPromptImages
+                numberedPromptImages: useAutoTranscriptPrompt ? [] : cappedPromptImages
             )
         }
 
         return try ThumbnailImageProcessor.processToYouTubeJPEG(rawImageData: rawImageData)
+    }
+
+    public static func buildAutoGenerateThumbnailPrompt(
+        topic: String,
+        transcriptSummary: String? = nil,
+        hasAttachedTranscriptFile: Bool = false,
+        template: ThumbnailTemplate,
+        hasReferenceImage: Bool,
+        hasCameraFrame: Bool
+    ) -> String {
+        var lines: [String] = []
+        if hasAttachedTranscriptFile {
+            lines.append("Analyze the attached video transcript file to identify the single most compelling takeaway, problem, or transformation in the video, then design a high-click-through 16:9 (1280×720) YouTube thumbnail built around that single hook:")
+        } else {
+            lines.append("Based on the video summary below, identify the single most compelling takeaway, problem, or transformation in the video, then design a high-click-through 16:9 (1280×720) YouTube thumbnail built around that single hook:")
+        }
+        lines.append("- Focal point: One clear, dominant subject (expressive face, hero object, or bold visual contrast) framed cleanly using the rule of thirds—never a busy collage.")
+        lines.append("- Text: Include at most 2–4 punchy, high-contrast words (large sans-serif, thick outline/drop shadow, instantly readable at small mobile sizes)—or zero text if the visual tells the story alone. Never repeat the full video title.")
+        lines.append("- Visual clarity & YouTube safe zones: High saturation and strong foreground/background separation; keep the bottom-right corner clear of key text or details so YouTube's duration badge does not cover it.")
+        lines.append("- Quality: Crisp studio lighting, clean composition, no watermarks, no tiny unreadable UI or paragraph text.")
+
+        if let summary = transcriptSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+            lines.append("Video transcript summary & visual hook: \(summary)")
+        }
+        let cleanTopic = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTopic.isEmpty {
+            lines.append("Video context: \(cleanTopic)")
+        }
+        let style = template.stylePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !style.isEmpty {
+            lines.append("Channel visual style: \(style)")
+        }
+        if hasReferenceImage {
+            lines.append("Match the layout aesthetic and branding cues from the provided reference image.")
+        }
+        if hasCameraFrame {
+            lines.append("Feature the presenter from the provided camera frame cleanly lit and framed.")
+        }
+        return lines.joined(separator: "\n")
     }
 
     public static func buildThumbnailPrompt(
@@ -378,7 +445,8 @@ public final class AIThumbnailGenerator: Sendable {
         apiKey: String,
         numberedPromptImages: [NumberedPromptImagePayload],
         referenceImageData: Data?,
-        cameraFrameJPEGData: Data?
+        cameraFrameJPEGData: Data?,
+        transcriptFileData: Data? = nil
     ) async throws -> Data {
         let urlString = "https://generativelanguage.googleapis.com/v1beta/models/\(geminiImageModel):generateContent"
         guard let url = URL(string: urlString) else {
@@ -386,6 +454,14 @@ public final class AIThumbnailGenerator: Sendable {
         }
 
         var parts: [[String: Any]] = [["text": prompt]]
+        if let transcriptFileData, !transcriptFileData.isEmpty {
+            parts.append([
+                "inline_data": [
+                    "mime_type": "text/plain",
+                    "data": transcriptFileData.base64EncodedString()
+                ]
+            ])
+        }
         for item in numberedPromptImages {
             let normalized = try ThumbnailImageProcessor.normalizePromptImageForAPI(item.data)
             parts.append(["text": "Image \(item.number):"])
@@ -449,7 +525,47 @@ public final class AIThumbnailGenerator: Sendable {
         return imageData
     }
 
-    // MARK: - OpenAI Image API (`images/generations` & `images/edits` for multi-image prompts)
+    // MARK: - OpenAI Transcript Summarization + Image API (`images/generations` & `images/edits`)
+
+    private func summarizeTranscriptForOpenAIThumbnail(
+        transcript: String,
+        apiKey: String
+    ) async throws -> String {
+        guard let url = URL(string: "https://api.openai.com/v1/chat/completions") else {
+            throw AIServiceError.invalidResponse
+        }
+        let condensed = BYOKMetadataDrafter.condenseTranscript(transcript, maxCharacters: 12_000)
+        let payload: [String: Any] = [
+            "model": "gpt-4o-mini",
+            "temperature": 0.4,
+            "messages": [
+                [
+                    "role": "system",
+                    "content": "Summarize the video transcript in 2–3 concise sentences focusing on the single most compelling takeaway and concrete visual hook for a 16:9 YouTube thumbnail."
+                ],
+                [
+                    "role": "user",
+                    "content": condensed
+                ]
+            ]
+        ]
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await urlSession.data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(OpenAITextSummaryResponse.self, from: data),
+              let content = decoded.choices.first?.message.content?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !content.isEmpty else {
+            return BYOKMetadataDrafter.condenseTranscript(transcript, maxCharacters: 600)
+        }
+        return content
+    }
 
     private func generateWithOpenAI(
         prompt: String,
@@ -624,4 +740,14 @@ private struct OpenAIImageResponse: Decodable {
         }
     }
     let data: [Item]
+}
+
+private struct OpenAITextSummaryResponse: Decodable {
+    struct Choice: Decodable {
+        struct Message: Decodable {
+            let content: String?
+        }
+        let message: Message
+    }
+    let choices: [Choice]
 }
