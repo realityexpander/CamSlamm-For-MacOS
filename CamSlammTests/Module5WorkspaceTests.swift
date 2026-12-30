@@ -1076,4 +1076,72 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertFalse(state.isInCropMode)
         XCTAssertEqual(state.editableScene.layers.first?.cropInsets, keptCrop)
     }
+
+    // MARK: - Build 30: Inspect Panel & Dialog Size/Crop Pixel Conversions & Aspect Lock
+
+    func testBuild30LayerGeometryMathSizeCropAndAspectLock() {
+        let canvas = CGSize(width: 1920, height: 1080)
+
+        // 1. Size pixels round-trip & edge updates
+        let initialFrame = LayerGeometryMath.frame(fromSizeX: 192, y: 108, width: 960, height: 540, canvasSize: canvas)
+        let box = LayerGeometryMath.sizePixels(for: initialFrame, canvasSize: canvas)
+        XCTAssertEqual(box, LayerPixelBox(top: 108, left: 192, right: 1152, bottom: 648, width: 960, height: 540))
+
+        // Updating right edge updates width while keeping left anchored
+        let widenedFrame = LayerGeometryMath.updatingSize(frame: initialFrame, canvasSize: canvas, right: 1392)
+        let widenedBox = LayerGeometryMath.sizePixels(for: widenedFrame, canvasSize: canvas)
+        XCTAssertEqual(widenedBox.left, 192)
+        XCTAssertEqual(widenedBox.width, 1200)
+        XCTAssertEqual(widenedBox.right, 1392)
+
+        // Updating width with Lock Aspect Ratio scales height proportionally (16:9)
+        let aspectLockedFrame = LayerGeometryMath.updatingSize(
+            frame: initialFrame,
+            canvasSize: canvas,
+            width: 640,
+            lockAspectRatio: true,
+            aspectRatio: 16.0 / 9.0
+        )
+        let lockedBox = LayerGeometryMath.sizePixels(for: aspectLockedFrame, canvasSize: canvas)
+        XCTAssertEqual(lockedBox.width, 640)
+        XCTAssertEqual(lockedBox.height, 360)
+
+        // 2. Crop pixels conversion & synced width/height updates
+        // Layer is 960x540 px; crop left=96, top=54, right=96, bottom=54 => visible 768x432
+        let cropped1 = LayerGeometryMath.updatingCrop(
+            crop: .zero,
+            frame: initialFrame,
+            canvasSize: canvas,
+            top: 54,
+            left: 96,
+            right: 96,
+            bottom: 54
+        )
+        let cropBox1 = LayerGeometryMath.cropPixels(for: cropped1, frame: initialFrame, canvasSize: canvas)
+        XCTAssertEqual(cropBox1, LayerPixelBox(top: 54, left: 96, right: 96, bottom: 54, width: 768, height: 432))
+
+        // Setting visible Width = 500 keeps left=96 and adjusts right = 960 - 96 - 500 = 364
+        let cropped2 = LayerGeometryMath.updatingCrop(
+            crop: cropped1,
+            frame: initialFrame,
+            canvasSize: canvas,
+            width: 500
+        )
+        let cropBox2 = LayerGeometryMath.cropPixels(for: cropped2, frame: initialFrame, canvasSize: canvas)
+        XCTAssertEqual(cropBox2.left, 96)
+        XCTAssertEqual(cropBox2.width, 500)
+        XCTAssertEqual(cropBox2.right, 364)
+
+        // Clamping prevents invisible 0-px crop
+        let extremeCrop = LayerGeometryMath.updatingCrop(
+            crop: .zero,
+            frame: initialFrame,
+            canvasSize: canvas,
+            left: 5000,
+            top: 5000
+        )
+        let extremeBox = LayerGeometryMath.cropPixels(for: extremeCrop, frame: initialFrame, canvasSize: canvas)
+        XCTAssertGreaterThan(extremeBox.width, 0)
+        XCTAssertGreaterThan(extremeBox.height, 0)
+    }
 }

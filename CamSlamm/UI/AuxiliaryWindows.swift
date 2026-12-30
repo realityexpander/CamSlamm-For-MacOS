@@ -338,6 +338,7 @@ public struct OverlaysWindowView: View {
                     } else if let selected = appState.selectedLayer {
                         Divider()
                         OverlayInspectorSection(
+                            appState: appState,
                             layer: selected,
                             scope: appState.selectedLayerScope,
                             onUpdate: { updated in
@@ -1193,6 +1194,7 @@ private struct NumericSliderRow: View {
 }
 
 private struct OverlayInspectorSection: View {
+    @Bindable var appState: AppState
     let layer: VideoLayer
     let scope: OverlayScope
     let onUpdate: (VideoLayer) -> Void
@@ -1204,7 +1206,17 @@ private struct OverlayInspectorSection: View {
         layer.borderColorHex.flatMap { TextLayerRenderer.parseHexColor($0) } ?? .white
     }
 
+    private var canvasPixelSize: CGSize {
+        appState.activeProfile.resolution.pixelSize
+    }
+
     var body: some View {
+        let sizeBox = LayerGeometryMath.sizePixels(for: layer.frame, canvasSize: canvasPixelSize)
+        let cropBox = LayerGeometryMath.cropPixels(for: layer.cropInsets, frame: layer.frame, canvasSize: canvasPixelSize)
+        let layerPx = LayerGeometryMath.layerPixelSize(for: layer.frame, canvasSize: canvasPixelSize)
+        let canvasW = max(1, Int(canvasPixelSize.width.rounded()))
+        let canvasH = max(1, Int(canvasPixelSize.height.rounded()))
+
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text("Inspect (\(scope == .global ? "All Scenes" : "Current Scene")): \(layer.name)")
@@ -1224,6 +1236,78 @@ private struct OverlayInspectorSection: View {
             }
 
             Group {
+                // Size inline X / Y / W / H + Size... draggable modal dialog
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Size")
+                            .font(.caption.bold())
+                        Spacer()
+                        Button("Size...") {
+                            presentSizeDialog()
+                        }
+                        .controlSize(.mini)
+                    }
+
+                    HStack(spacing: 5) {
+                        inlinePixelField(label: "X", value: sizeBox.left, range: 0...canvasW) { newVal in
+                            var copy = layer
+                            copy.frame = LayerGeometryMath.updatingSize(frame: layer.frame, canvasSize: canvasPixelSize, left: newVal)
+                            onUpdate(copy)
+                        }
+                        inlinePixelField(label: "Y", value: sizeBox.top, range: 0...canvasH) { newVal in
+                            var copy = layer
+                            copy.frame = LayerGeometryMath.updatingSize(frame: layer.frame, canvasSize: canvasPixelSize, top: newVal)
+                            onUpdate(copy)
+                        }
+                        inlinePixelField(label: "W", value: sizeBox.width, range: 1...canvasW) { newVal in
+                            var copy = layer
+                            copy.frame = LayerGeometryMath.updatingSize(frame: layer.frame, canvasSize: canvasPixelSize, width: newVal)
+                            onUpdate(copy)
+                        }
+                        inlinePixelField(label: "H", value: sizeBox.height, range: 1...canvasH) { newVal in
+                            var copy = layer
+                            copy.frame = LayerGeometryMath.updatingSize(frame: layer.frame, canvasSize: canvasPixelSize, height: newVal)
+                            onUpdate(copy)
+                        }
+                    }
+                }
+
+                // Crop inline X / Y / W / H + Crop... draggable modal dialog
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Crop")
+                            .font(.caption.bold())
+                        Spacer()
+                        Button("Crop...") {
+                            presentCropDialog()
+                        }
+                        .controlSize(.mini)
+                    }
+
+                    HStack(spacing: 5) {
+                        inlinePixelField(label: "X", value: cropBox.left, range: 0...layerPx.width) { newVal in
+                            var copy = layer
+                            copy.cropInsets = LayerGeometryMath.updatingCrop(crop: layer.cropInsets, frame: layer.frame, canvasSize: canvasPixelSize, left: newVal)
+                            onUpdate(copy)
+                        }
+                        inlinePixelField(label: "Y", value: cropBox.top, range: 0...layerPx.height) { newVal in
+                            var copy = layer
+                            copy.cropInsets = LayerGeometryMath.updatingCrop(crop: layer.cropInsets, frame: layer.frame, canvasSize: canvasPixelSize, top: newVal)
+                            onUpdate(copy)
+                        }
+                        inlinePixelField(label: "W", value: cropBox.width, range: 1...layerPx.width) { newVal in
+                            var copy = layer
+                            copy.cropInsets = LayerGeometryMath.updatingCrop(crop: layer.cropInsets, frame: layer.frame, canvasSize: canvasPixelSize, width: newVal)
+                            onUpdate(copy)
+                        }
+                        inlinePixelField(label: "H", value: cropBox.height, range: 1...layerPx.height) { newVal in
+                            var copy = layer
+                            copy.cropInsets = LayerGeometryMath.updatingCrop(crop: layer.cropInsets, frame: layer.frame, canvasSize: canvasPixelSize, height: newVal)
+                            onUpdate(copy)
+                        }
+                    }
+                }
+
                 NumericSliderRow(
                     title: "Opacity",
                     value: Binding(
@@ -1362,6 +1446,613 @@ private struct OverlayInspectorSection: View {
             .opacity(layer.isLocked ? 0.55 : 1.0)
         }
         .padding(10)
+    }
+
+    private func inlinePixelField(
+        label: String,
+        value: Int,
+        range: ClosedRange<Int>,
+        onChange: @escaping (Int) -> Void
+    ) -> some View {
+        HStack(spacing: 3) {
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 11, alignment: .trailing)
+            PixelStepperTextField(value: value, range: range, onChange: onChange)
+                .frame(minWidth: 40, maxWidth: .infinity, minHeight: 21, maxHeight: 21)
+        }
+    }
+
+    private func presentCropDialog() {
+        let initialLayer = layer
+        let targetScope = scope
+        let canvasSize = canvasPixelSize
+        appState.recordUndoSnapshot()
+
+        DraggableModalPanelPresenter.present(
+            title: "Crop — \(initialLayer.name)",
+            contentSize: NSSize(width: 460, height: 390),
+            onCancelClose: {
+                appState.updateLayer(initialLayer, scope: targetScope, persist: true)
+            }
+        ) { dismiss in
+            LayerCropDialogView(
+                initialLayer: initialLayer,
+                canvasSize: canvasSize,
+                onLiveChange: { newCrop in
+                    var updated = initialLayer
+                    updated.cropInsets = newCrop.clamped()
+                    appState.updateLayer(updated, scope: targetScope, persist: false)
+                },
+                onOK: { finalCrop in
+                    var updated = initialLayer
+                    updated.cropInsets = finalCrop.clamped()
+                    appState.updateLayer(updated, scope: targetScope, persist: true)
+                    dismiss(true)
+                },
+                onCancel: {
+                    appState.updateLayer(initialLayer, scope: targetScope, persist: true)
+                    dismiss(false)
+                }
+            )
+        }
+    }
+
+    private func presentSizeDialog() {
+        let initialLayer = layer
+        let targetScope = scope
+        let canvasSize = canvasPixelSize
+        appState.recordUndoSnapshot()
+
+        DraggableModalPanelPresenter.present(
+            title: "Size & Position — \(initialLayer.name)",
+            contentSize: NSSize(width: 460, height: 420),
+            onCancelClose: {
+                appState.updateLayer(initialLayer, scope: targetScope, persist: true)
+            }
+        ) { dismiss in
+            LayerSizeDialogView(
+                initialLayer: initialLayer,
+                canvasSize: canvasSize,
+                onLiveChange: { newFrame in
+                    var updated = initialLayer
+                    updated.frame = newFrame
+                    appState.updateLayer(updated, scope: targetScope, persist: false)
+                },
+                onOK: { finalFrame in
+                    var updated = initialLayer
+                    updated.frame = finalFrame
+                    appState.updateLayer(updated, scope: targetScope, persist: true)
+                    dismiss(true)
+                },
+                onCancel: {
+                    appState.updateLayer(initialLayer, scope: targetScope, persist: true)
+                    dismiss(false)
+                }
+            )
+        }
+    }
+}
+
+// MARK: - Arrow-Steppable Pixel Text Field (`↑`/`↓` ±1, `⇧↑`/`⇧↓` ±10)
+
+private struct PixelStepperTextField: NSViewRepresentable {
+    let value: Int
+    let range: ClosedRange<Int>
+    let onChange: (Int) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.delegate = context.coordinator
+        field.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        field.alignment = .right
+        field.bezelStyle = .roundedBezel
+        field.isBordered = true
+        field.isEditable = true
+        field.lineBreakMode = .byClipping
+        field.usesSingleLineMode = true
+        field.stringValue = "\(value)"
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        let formatted = "\(value)"
+        if nsView.currentEditor() == nil {
+            if nsView.stringValue != formatted {
+                nsView.stringValue = formatted
+            }
+        } else if context.coordinator.didJustStepWithArrow,
+                  let editor = nsView.currentEditor() {
+            nsView.stringValue = formatted
+            editor.string = formatted
+            context.coordinator.didJustStepWithArrow = false
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: PixelStepperTextField
+        var didJustStepWithArrow: Bool = false
+
+        init(parent: PixelStepperTextField) {
+            self.parent = parent
+        }
+
+        private func commitParsedValue(from raw: String, field: NSTextField) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let parsed = Int(trimmed) {
+                let clamped = min(max(parsed, parent.range.lowerBound), parent.range.upperBound)
+                if clamped != parent.value {
+                    parent.onChange(clamped)
+                }
+                field.stringValue = "\(clamped)"
+            } else {
+                field.stringValue = "\(parent.value)"
+            }
+        }
+
+        private func step(up: Bool, shiftHeld: Bool, field: NSTextField) {
+            let current = Int(field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) ?? parent.value
+            let delta = (shiftHeld ? 10 : 1) * (up ? 1 : -1)
+            let next = min(max(current + delta, parent.range.lowerBound), parent.range.upperBound)
+            didJustStepWithArrow = true
+            field.stringValue = "\(next)"
+            field.currentEditor()?.string = "\(next)"
+            if next != parent.value {
+                parent.onChange(next)
+            }
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            commitParsedValue(from: field.stringValue, field: field)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard let field = control as? NSTextField else { return false }
+            let event = NSApp.currentEvent
+            let shiftHeld = event?.modifierFlags.contains(.shift) ?? false
+
+            if let keyCode = event?.keyCode, event?.type == .keyDown {
+                if keyCode == 126 { // Up Arrow
+                    step(up: true, shiftHeld: shiftHeld, field: field)
+                    return true
+                }
+                if keyCode == 125 { // Down Arrow
+                    step(up: false, shiftHeld: shiftHeld, field: field)
+                    return true
+                }
+            }
+
+            switch commandSelector {
+            case #selector(NSResponder.moveUp(_:)):
+                step(up: true, shiftHeld: false, field: field)
+                return true
+            case #selector(NSResponder.moveUpAndModifySelection(_:)):
+                step(up: true, shiftHeld: true, field: field)
+                return true
+            case #selector(NSResponder.moveDown(_:)):
+                step(up: false, shiftHeld: false, field: field)
+                return true
+            case #selector(NSResponder.moveDownAndModifySelection(_:)):
+                step(up: false, shiftHeld: true, field: field)
+                return true
+            case #selector(NSResponder.insertNewline(_:)):
+                commitParsedValue(from: field.stringValue, field: field)
+                return true
+            default:
+                return false
+            }
+        }
+    }
+}
+
+// MARK: - Draggable Modal Panel Presenter & Live Crop / Size Dialogs
+
+@MainActor
+private enum DraggableModalPanelPresenter {
+    final class CloseDelegate: NSObject, NSWindowDelegate {
+        var didDismissExplicitly: Bool = false
+        let onCancelClose: @MainActor () -> Void
+
+        init(onCancelClose: @escaping @MainActor () -> Void) {
+            self.onCancelClose = onCancelClose
+        }
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            if !didDismissExplicitly {
+                onCancelClose()
+                NSApp.stopModal(withCode: .cancel)
+            }
+            return true
+        }
+    }
+
+    static func present<Content: View>(
+        title: String,
+        contentSize: NSSize,
+        onCancelClose: @escaping @MainActor () -> Void,
+        @ViewBuilder content: @escaping (@escaping @MainActor (Bool) -> Void) -> Content
+    ) {
+        let panel = NSPanel(
+            contentRect: NSRect(origin: .zero, size: contentSize),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        panel.title = title
+        panel.isFloatingPanel = true
+        panel.becomesKeyOnlyIfNeeded = false
+        panel.isMovableByWindowBackground = true
+        panel.level = .modalPanel
+
+        let delegate = CloseDelegate(onCancelClose: onCancelClose)
+        panel.delegate = delegate
+
+        let dismiss: @MainActor (Bool) -> Void = { accepted in
+            delegate.didDismissExplicitly = true
+            NSApp.stopModal(withCode: accepted ? .OK : .cancel)
+            panel.orderOut(nil)
+        }
+
+        let hosting = NSHostingController(rootView: content(dismiss))
+        panel.contentViewController = hosting
+        panel.setContentSize(contentSize)
+        panel.center()
+
+        NSApp.runModal(for: panel)
+        panel.delegate = nil
+    }
+}
+
+private struct LayerCropDialogView: View {
+    let initialLayer: VideoLayer
+    let canvasSize: CGSize
+    let onLiveChange: (LayerCropInsets) -> Void
+    let onOK: (LayerCropInsets) -> Void
+    let onCancel: () -> Void
+
+    @State private var crop: LayerCropInsets
+
+    init(
+        initialLayer: VideoLayer,
+        canvasSize: CGSize,
+        onLiveChange: @escaping (LayerCropInsets) -> Void,
+        onOK: @escaping (LayerCropInsets) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.initialLayer = initialLayer
+        self.canvasSize = canvasSize
+        self.onLiveChange = onLiveChange
+        self.onOK = onOK
+        self.onCancel = onCancel
+        _crop = State(initialValue: initialLayer.cropInsets.clamped())
+    }
+
+    var body: some View {
+        let layerPx = LayerGeometryMath.layerPixelSize(for: initialLayer.frame, canvasSize: canvasSize)
+        let box = LayerGeometryMath.cropPixels(for: crop, frame: initialLayer.frame, canvasSize: canvasSize)
+        let aspect = CGFloat(layerPx.width) / CGFloat(max(1, layerPx.height))
+
+        VStack(alignment: .leading, spacing: 14) {
+            // Live Visual Crop Preview
+            GeometryReader { geo in
+                let maxW = max(40, geo.size.width)
+                let maxH = max(40, geo.size.height)
+                let previewW = min(maxW, maxH * aspect)
+                let previewH = previewW / max(0.05, aspect)
+                let c = crop.clamped()
+                let cropX = previewW * c.left
+                let cropY = previewH * c.top
+                let cropW = max(6, previewW * (1.0 - c.left - c.right))
+                let cropH = max(6, previewH * (1.0 - c.top - c.bottom))
+
+                ZStack {
+                    Color.black.opacity(0.28)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                    ZStack(alignment: .topLeading) {
+                        // Full uncropped layer area (dimmed)
+                        Rectangle()
+                            .fill(Color.secondary.opacity(0.28))
+                            .overlay(
+                                Rectangle()
+                                    .strokeBorder(Color.white.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                            )
+
+                        // Active visible cropped region
+                        Rectangle()
+                            .fill(Color.accentColor.opacity(0.35))
+                            .overlay(
+                                Rectangle()
+                                    .strokeBorder(Color.yellow, lineWidth: 2)
+                            )
+                            .frame(width: cropW, height: cropH)
+                            .offset(x: cropX, y: cropY)
+                    }
+                    .frame(width: previewW, height: previewH)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(height: 165)
+
+            HStack {
+                Text("Layer: \(layerPx.width) × \(layerPx.height) px")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("Visible: \(box.width) × \(box.height) px")
+                    .font(.caption.monospacedDigit().weight(.medium))
+            }
+
+            // 6 Numeric Fields: Top, Left, Right, Bottom, Width, Height (px)
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
+                GridRow {
+                    labeledField("Top", value: box.top, range: 0...layerPx.height) { val in
+                        applyCrop(LayerGeometryMath.updatingCrop(crop: crop, frame: initialLayer.frame, canvasSize: canvasSize, top: val))
+                    }
+                    labeledField("Left", value: box.left, range: 0...layerPx.width) { val in
+                        applyCrop(LayerGeometryMath.updatingCrop(crop: crop, frame: initialLayer.frame, canvasSize: canvasSize, left: val))
+                    }
+                }
+                GridRow {
+                    labeledField("Bottom", value: box.bottom, range: 0...layerPx.height) { val in
+                        applyCrop(LayerGeometryMath.updatingCrop(crop: crop, frame: initialLayer.frame, canvasSize: canvasSize, bottom: val))
+                    }
+                    labeledField("Right", value: box.right, range: 0...layerPx.width) { val in
+                        applyCrop(LayerGeometryMath.updatingCrop(crop: crop, frame: initialLayer.frame, canvasSize: canvasSize, right: val))
+                    }
+                }
+                GridRow {
+                    labeledField("Width", value: box.width, range: 1...layerPx.width) { val in
+                        applyCrop(LayerGeometryMath.updatingCrop(crop: crop, frame: initialLayer.frame, canvasSize: canvasSize, width: val))
+                    }
+                    labeledField("Height", value: box.height, range: 1...layerPx.height) { val in
+                        applyCrop(LayerGeometryMath.updatingCrop(crop: crop, frame: initialLayer.frame, canvasSize: canvasSize, height: val))
+                    }
+                }
+            }
+
+            HStack {
+                Button("Reset") {
+                    applyCrop(.zero)
+                }
+                .disabled(crop.isZero)
+
+                Spacer()
+
+                Button("Cancel") {
+                    onCancel()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("OK") {
+                    onOK(crop)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+    }
+
+    private func applyCrop(_ updated: LayerCropInsets) {
+        crop = updated.clamped()
+        onLiveChange(crop)
+    }
+
+    private func labeledField(
+        _ title: String,
+        value: Int,
+        range: ClosedRange<Int>,
+        onChange: @escaping (Int) -> Void
+    ) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.caption)
+                .frame(width: 48, alignment: .trailing)
+            PixelStepperTextField(value: value, range: range, onChange: onChange)
+                .frame(width: 90, height: 22)
+            Text("px")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct LayerSizeDialogView: View {
+    let initialLayer: VideoLayer
+    let canvasSize: CGSize
+    let onLiveChange: (CGRect) -> Void
+    let onOK: (CGRect) -> Void
+    let onCancel: () -> Void
+
+    @State private var frame: CGRect
+    @State private var lockAspectRatio: Bool = false
+    @State private var lockedRatio: CGFloat
+
+    init(
+        initialLayer: VideoLayer,
+        canvasSize: CGSize,
+        onLiveChange: @escaping (CGRect) -> Void,
+        onOK: @escaping (CGRect) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.initialLayer = initialLayer
+        self.canvasSize = canvasSize
+        self.onLiveChange = onLiveChange
+        self.onOK = onOK
+        self.onCancel = onCancel
+        _frame = State(initialValue: initialLayer.frame)
+        let box = LayerGeometryMath.sizePixels(for: initialLayer.frame, canvasSize: canvasSize)
+        _lockedRatio = State(initialValue: max(0.05, CGFloat(box.width) / CGFloat(max(1, box.height))))
+    }
+
+    var body: some View {
+        let cw = max(1, Int(canvasSize.width.rounded()))
+        let ch = max(1, Int(canvasSize.height.rounded()))
+        let box = LayerGeometryMath.sizePixels(for: frame, canvasSize: canvasSize)
+        let canvasAspect = CGFloat(cw) / CGFloat(ch)
+
+        VStack(alignment: .leading, spacing: 14) {
+            // Live 16:9 Canvas Position & Size Preview
+            GeometryReader { geo in
+                let maxW = max(40, geo.size.width)
+                let maxH = max(40, geo.size.height)
+                let previewW = min(maxW, maxH * canvasAspect)
+                let previewH = previewW / max(0.1, canvasAspect)
+
+                let rectX = previewW * frame.minX
+                let rectY = previewH * frame.minY
+                let rectW = max(6, previewW * frame.width)
+                let rectH = max(6, previewH * frame.height)
+
+                ZStack {
+                    Color.black.opacity(0.28)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                    ZStack(alignment: .topLeading) {
+                        Rectangle()
+                            .fill(Color.black.opacity(0.65))
+                            .overlay(
+                                Rectangle()
+                                    .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+                            )
+
+                        Rectangle()
+                            .fill(Color.accentColor.opacity(0.4))
+                            .overlay(
+                                Rectangle()
+                                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                            )
+                            .frame(width: rectW, height: rectH)
+                            .offset(x: rectX, y: rectY)
+                    }
+                    .frame(width: previewW, height: previewH)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(height: 165)
+
+            HStack {
+                Text("Canvas: \(cw) × \(ch) px")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("(\(box.left), \(box.top)) — \(box.width) × \(box.height) px")
+                    .font(.caption.monospacedDigit().weight(.medium))
+            }
+
+            // 6 Numeric Fields: Top, Left, Right, Bottom, Width, Height (px)
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
+                GridRow {
+                    labeledField("Top", value: box.top, range: 0...ch) { val in
+                        applyFrame(LayerGeometryMath.updatingSize(frame: frame, canvasSize: canvasSize, top: val))
+                    }
+                    labeledField("Left", value: box.left, range: 0...cw) { val in
+                        applyFrame(LayerGeometryMath.updatingSize(frame: frame, canvasSize: canvasSize, left: val))
+                    }
+                }
+                GridRow {
+                    labeledField("Bottom", value: box.bottom, range: 1...ch) { val in
+                        applyFrame(LayerGeometryMath.updatingSize(
+                            frame: frame,
+                            canvasSize: canvasSize,
+                            bottom: val,
+                            lockAspectRatio: lockAspectRatio,
+                            aspectRatio: lockedRatio
+                        ))
+                    }
+                    labeledField("Right", value: box.right, range: 1...cw) { val in
+                        applyFrame(LayerGeometryMath.updatingSize(
+                            frame: frame,
+                            canvasSize: canvasSize,
+                            right: val,
+                            lockAspectRatio: lockAspectRatio,
+                            aspectRatio: lockedRatio
+                        ))
+                    }
+                }
+                GridRow {
+                    labeledField("Width", value: box.width, range: 1...cw) { val in
+                        applyFrame(LayerGeometryMath.updatingSize(
+                            frame: frame,
+                            canvasSize: canvasSize,
+                            width: val,
+                            lockAspectRatio: lockAspectRatio,
+                            aspectRatio: lockedRatio
+                        ))
+                    }
+                    labeledField("Height", value: box.height, range: 1...ch) { val in
+                        applyFrame(LayerGeometryMath.updatingSize(
+                            frame: frame,
+                            canvasSize: canvasSize,
+                            height: val,
+                            lockAspectRatio: lockAspectRatio,
+                            aspectRatio: lockedRatio
+                        ))
+                    }
+                }
+            }
+
+            Toggle("Lock Aspect Ratio", isOn: Binding(
+                get: { lockAspectRatio },
+                set: { enabled in
+                    lockAspectRatio = enabled
+                    if enabled {
+                        let currentBox = LayerGeometryMath.sizePixels(for: frame, canvasSize: canvasSize)
+                        lockedRatio = max(0.05, CGFloat(currentBox.width) / CGFloat(max(1, currentBox.height)))
+                    }
+                }
+            ))
+            .toggleStyle(.checkbox)
+            .font(.callout)
+
+            HStack {
+                Spacer()
+
+                Button("Cancel") {
+                    onCancel()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("OK") {
+                    onOK(frame)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+    }
+
+    private func applyFrame(_ updated: CGRect) {
+        frame = updated
+        onLiveChange(frame)
+    }
+
+    private func labeledField(
+        _ title: String,
+        value: Int,
+        range: ClosedRange<Int>,
+        onChange: @escaping (Int) -> Void
+    ) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.caption)
+                .frame(width: 48, alignment: .trailing)
+            PixelStepperTextField(value: value, range: range, onChange: onChange)
+                .frame(width: 90, height: 22)
+            Text("px")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
     }
 }
 

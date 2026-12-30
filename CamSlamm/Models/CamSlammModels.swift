@@ -349,6 +349,225 @@ public struct LayerCropInsets: Codable, Hashable, Sendable {
     }
 }
 
+/// Integer pixel representation of either a layer's canvas bounds (Size) or crop box (Crop).
+public struct LayerPixelBox: Equatable, Sendable {
+    public var top: Int
+    public var left: Int
+    public var right: Int
+    public var bottom: Int
+    public var width: Int
+    public var height: Int
+
+    public init(top: Int, left: Int, right: Int, bottom: Int, width: Int, height: Int) {
+        self.top = top
+        self.left = left
+        self.right = right
+        self.bottom = bottom
+        self.width = width
+        self.height = height
+    }
+}
+
+/// Pixel-space conversion and clamping helpers for the Inspect Panel inline X/Y/W/H editors
+/// and the live numeric `Crop...` and `Size...` dialogs.
+public enum LayerGeometryMath {
+    public static let minNormalizedSize: CGFloat = 0.05
+
+    // MARK: - Size & Position (canvas pixels)
+
+    public static func sizePixels(for frame: CGRect, canvasSize: CGSize) -> LayerPixelBox {
+        let cw = max(1, Int(canvasSize.width.rounded()))
+        let ch = max(1, Int(canvasSize.height.rounded()))
+        let left = max(0, min(cw, Int((frame.minX * CGFloat(cw)).rounded())))
+        let top = max(0, min(ch, Int((frame.minY * CGFloat(ch)).rounded())))
+        let width = max(1, min(cw, Int((frame.width * CGFloat(cw)).rounded())))
+        let height = max(1, min(ch, Int((frame.height * CGFloat(ch)).rounded())))
+        let right = min(cw, left + width)
+        let bottom = min(ch, top + height)
+        return LayerPixelBox(top: top, left: left, right: right, bottom: bottom, width: width, height: height)
+    }
+
+    public static func frame(
+        fromSizeX x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        canvasSize: CGSize
+    ) -> CGRect {
+        let cw = max(1, Int(canvasSize.width.rounded()))
+        let ch = max(1, Int(canvasSize.height.rounded()))
+        let minW = max(1, Int((CGFloat(cw) * minNormalizedSize).rounded()))
+        let minH = max(1, Int((CGFloat(ch) * minNormalizedSize).rounded()))
+
+        let clampedW = max(minW, min(cw, width))
+        let clampedH = max(minH, min(ch, height))
+        let clampedX = max(0, min(cw - clampedW, x))
+        let clampedY = max(0, min(ch - clampedH, y))
+
+        return CGRect(
+            x: CGFloat(clampedX) / CGFloat(cw),
+            y: CGFloat(clampedY) / CGFloat(ch),
+            width: CGFloat(clampedW) / CGFloat(cw),
+            height: CGFloat(clampedH) / CGFloat(ch)
+        )
+    }
+
+    public static func updatingSize(
+        frame current: CGRect,
+        canvasSize: CGSize,
+        top: Int? = nil,
+        left: Int? = nil,
+        right: Int? = nil,
+        bottom: Int? = nil,
+        width: Int? = nil,
+        height: Int? = nil,
+        lockAspectRatio: Bool = false,
+        aspectRatio: CGFloat? = nil
+    ) -> CGRect {
+        let cw = max(1, Int(canvasSize.width.rounded()))
+        let ch = max(1, Int(canvasSize.height.rounded()))
+        let minW = max(1, Int((CGFloat(cw) * minNormalizedSize).rounded()))
+        let minH = max(1, Int((CGFloat(ch) * minNormalizedSize).rounded()))
+        let box = sizePixels(for: current, canvasSize: canvasSize)
+        let ratio = max(0.05, aspectRatio ?? (CGFloat(box.width) / CGFloat(max(1, box.height))))
+
+        var newLeft = box.left
+        var newTop = box.top
+        var newWidth = box.width
+        var newHeight = box.height
+
+        if let l = left {
+            newLeft = max(0, min(cw - minW, l))
+            if newLeft + newWidth > cw {
+                newWidth = max(minW, cw - newLeft)
+            }
+        }
+        if let t = top {
+            newTop = max(0, min(ch - minH, t))
+            if newTop + newHeight > ch {
+                newHeight = max(minH, ch - newTop)
+            }
+        }
+        if let r = right {
+            let clampedR = max(newLeft + minW, min(cw, r))
+            newWidth = max(minW, clampedR - newLeft)
+            if lockAspectRatio {
+                newHeight = max(minH, min(ch - newTop, Int((CGFloat(newWidth) / ratio).rounded())))
+            }
+        }
+        if let b = bottom {
+            let clampedB = max(newTop + minH, min(ch, b))
+            newHeight = max(minH, clampedB - newTop)
+            if lockAspectRatio {
+                newWidth = max(minW, min(cw - newLeft, Int((CGFloat(newHeight) * ratio).rounded())))
+            }
+        }
+        if let w = width {
+            newWidth = max(minW, min(cw, w))
+            if lockAspectRatio {
+                newHeight = max(minH, min(ch, Int((CGFloat(newWidth) / ratio).rounded())))
+            }
+        }
+        if let h = height {
+            newHeight = max(minH, min(ch, h))
+            if lockAspectRatio {
+                newWidth = max(minW, min(cw, Int((CGFloat(newHeight) * ratio).rounded())))
+            }
+        }
+
+        return frame(fromSizeX: newLeft, y: newTop, width: newWidth, height: newHeight, canvasSize: canvasSize)
+    }
+
+    // MARK: - Crop (layer pixels)
+
+    public static func layerPixelSize(for frame: CGRect, canvasSize: CGSize) -> (width: Int, height: Int) {
+        let lw = max(1, Int((frame.width * max(1, canvasSize.width)).rounded()))
+        let lh = max(1, Int((frame.height * max(1, canvasSize.height)).rounded()))
+        return (lw, lh)
+    }
+
+    /// Returns pixel crop metrics relative to the layer's full uncropped pixel dimensions:
+    /// `top`, `left`, `right`, `bottom` are inset pixels trimmed from each edge;
+    /// `width` and `height` are the remaining visible cropped dimensions in pixels.
+    public static func cropPixels(
+        for crop: LayerCropInsets,
+        frame: CGRect,
+        canvasSize: CGSize
+    ) -> LayerPixelBox {
+        let (lw, lh) = layerPixelSize(for: frame, canvasSize: canvasSize)
+        let c = crop.clamped()
+        let left = max(0, min(lw - 1, Int((c.left * CGFloat(lw)).rounded())))
+        let right = max(0, min(lw - 1 - left, Int((c.right * CGFloat(lw)).rounded())))
+        let top = max(0, min(lh - 1, Int((c.top * CGFloat(lh)).rounded())))
+        let bottom = max(0, min(lh - 1 - top, Int((c.bottom * CGFloat(lh)).rounded())))
+        let visibleW = max(1, lw - left - right)
+        let visibleH = max(1, lh - top - bottom)
+        return LayerPixelBox(top: top, left: left, right: right, bottom: bottom, width: visibleW, height: visibleH)
+    }
+
+    public static func updatingCrop(
+        crop current: LayerCropInsets,
+        frame: CGRect,
+        canvasSize: CGSize,
+        top: Int? = nil,
+        left: Int? = nil,
+        right: Int? = nil,
+        bottom: Int? = nil,
+        width: Int? = nil,
+        height: Int? = nil
+    ) -> LayerCropInsets {
+        let (lw, lh) = layerPixelSize(for: frame, canvasSize: canvasSize)
+        let minVisibleW = max(1, Int((CGFloat(lw) * LayerCropInsets.minVisibleFraction).rounded(.up)))
+        let minVisibleH = max(1, Int((CGFloat(lh) * LayerCropInsets.minVisibleFraction).rounded(.up)))
+        let box = cropPixels(for: current, frame: frame, canvasSize: canvasSize)
+
+        var newTop = box.top
+        var newLeft = box.left
+        var newRight = box.right
+        var newBottom = box.bottom
+
+        if let t = top {
+            newTop = max(0, min(lh - minVisibleH - newBottom, t))
+        }
+        if let b = bottom {
+            newBottom = max(0, min(lh - minVisibleH - newTop, b))
+        }
+        if let l = left {
+            newLeft = max(0, min(lw - minVisibleW - newRight, l))
+        }
+        if let r = right {
+            newRight = max(0, min(lw - minVisibleW - newLeft, r))
+        }
+        if let w = width {
+            let clampedW = max(minVisibleW, min(lw, w))
+            let proposedRight = lw - newLeft - clampedW
+            if proposedRight >= 0 {
+                newRight = proposedRight
+            } else {
+                newRight = 0
+                newLeft = max(0, lw - clampedW)
+            }
+        }
+        if let h = height {
+            let clampedH = max(minVisibleH, min(lh, h))
+            let proposedBottom = lh - newTop - clampedH
+            if proposedBottom >= 0 {
+                newBottom = proposedBottom
+            } else {
+                newBottom = 0
+                newTop = max(0, lh - clampedH)
+            }
+        }
+
+        return LayerCropInsets(
+            top: CGFloat(newTop) / CGFloat(lh),
+            left: CGFloat(newLeft) / CGFloat(lw),
+            right: CGFloat(newRight) / CGFloat(lw),
+            bottom: CGFloat(newBottom) / CGFloat(lh)
+        ).clamped()
+    }
+}
+
 public struct VideoLayer: Identifiable, Codable, Sendable {
     public var id: UUID
     public var name: String
