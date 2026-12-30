@@ -116,6 +116,10 @@ public struct UploadQueueWindowView: View {
                         )
                         .tag(item.id)
                         .contextMenu {
+                            Button("Reveal Recording in Finder...") {
+                                revealVideoInFinder(item)
+                            }
+                            Divider()
                             Button("Remove from Queue...") {
                                 itemPendingRemoveOnly = item
                             }
@@ -304,6 +308,21 @@ public struct UploadQueueWindowView: View {
             if let lastAddedID, !hasUnsavedInspectorEdits || selectedItemID == nil {
                 selectedItemID = lastAddedID
             }
+        }
+    }
+
+    private func revealVideoInFinder(_ item: UploadQueueItem) {
+        var isStale = false
+        if let url = try? URL(
+            resolvingBookmarkData: item.videoFileBookmark,
+            options: .withSecurityScope,
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else if let str = String(data: item.videoFileBookmark, encoding: .utf8),
+                  let url = URL(string: str) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
         }
     }
 
@@ -527,6 +546,7 @@ private struct UploadQueueItemInspector: View {
     @State private var promptImagesRevision: Int = 0
     @State private var thumbnailNSImage: NSImage?
     @State private var resolvedThumbnailPath: String?
+    @State private var isHoveringMainThumbnail: Bool = false
     @State private var thumbnailVariationCount: Int = 1
     @State private var generatedVariationImages: [(filename: String, filePath: String, image: NSImage)] = []
     @State private var hoveredGeneratedVariationFilename: String?
@@ -644,6 +664,9 @@ private struct UploadQueueItemInspector: View {
                             RoundedRectangle(cornerRadius: 8)
                                 .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
                         )
+                        .onHover { hovering in
+                            isHoveringMainThumbnail = hovering
+                        }
 
                         if thumbnailNSImage != nil {
                             Button("Set Thumbnail Image...") {
@@ -718,6 +741,21 @@ private struct UploadQueueItemInspector: View {
                             }
                         }
                     }
+                }
+
+                // Bottom caption for Top Thumbnail section: shows full file path on hover, otherwise default hint
+                if isHoveringMainThumbnail && thumbnailNSImage != nil && !thumbnailHoverPath.isEmpty {
+                    Text(thumbnailHoverPath)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
+                } else {
+                    Text("Hover over thumbnail to view its file path, right click to remove it.")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
                 }
 
                 Divider()
@@ -1865,25 +1903,36 @@ private struct UploadQueueItemInspector: View {
             .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
         } else if providers.count == 1, let single = providers.first {
             HStack(spacing: 6) {
+                Button {
+                    appState.openPreferences(tab: .aiThumbnails)
+                    openWindow(id: CamSlammWindowID.preferences)
+                } label: {
+                    Text("⚙️")
+                        .font(.callout)
+                }
+                .buttonStyle(.borderless)
+                .help("Open AI & Thumbnails Preferences")
+
                 Image(systemName: "sparkles")
                     .foregroundStyle(Color.accentColor)
                 Text("Using AI Key: \(single.displayName)")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
-                Button {
-                    appState.openPreferences(tab: .aiThumbnails)
-                    openWindow(id: CamSlammWindowID.preferences)
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.caption)
-                }
-                .buttonStyle(.borderless)
-                .help("Open AI & Thumbnails Preferences")
                 Spacer()
             }
         } else {
             let active = appState.effectiveAIProvider(for: itemProfile) ?? providers[0]
             HStack(spacing: 8) {
+                Button {
+                    appState.openPreferences(tab: .aiThumbnails)
+                    openWindow(id: CamSlammWindowID.preferences)
+                } label: {
+                    Text("⚙️")
+                        .font(.callout)
+                }
+                .buttonStyle(.borderless)
+                .help("Open AI & Thumbnails Preferences")
+
                 Image(systemName: "sparkles")
                     .foregroundStyle(Color.accentColor)
                 Picker("AI Key", selection: Binding(
@@ -1897,15 +1946,6 @@ private struct UploadQueueItemInspector: View {
                     }
                 }
                 .frame(maxWidth: 260)
-                Button {
-                    appState.openPreferences(tab: .aiThumbnails)
-                    openWindow(id: CamSlammWindowID.preferences)
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.caption)
-                }
-                .buttonStyle(.borderless)
-                .help("Open AI & Thumbnails Preferences")
                 Spacer()
             }
         }

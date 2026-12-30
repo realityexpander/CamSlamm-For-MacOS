@@ -93,6 +93,13 @@ private struct CamSlammCommands: Commands {
             Button("Open Profile...") {
                 appState.importProfileFromFile()
             }
+
+            Divider()
+
+            Button("Close Window") {
+                NSApp.keyWindow?.performClose(nil)
+            }
+            .keyboardShortcut("w", modifiers: [.command])
         }
 
         // Preferences (⌘,), Studio Permissions & Subscription / Free Trial Status

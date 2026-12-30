@@ -7,6 +7,7 @@ import SwiftUI
 
 public struct ScenesWindowView: View {
     @Bindable var appState: AppState
+    @State private var scenePendingDelete: Scene?
 
     public init(appState: AppState) {
         self.appState = appState
@@ -23,12 +24,6 @@ public struct ScenesWindowView: View {
             HStack {
                 TextField("Search Scenes...", text: $appState.activeSceneSearchText)
                     .textFieldStyle(.roundedBorder)
-                Button {
-                    appState.toggleLockCurrentScene()
-                } label: {
-                    Image(systemName: appState.editableScene.isLocked ? "lock.fill" : "lock.open")
-                }
-                .help("Lock / Unlock Current Scene (⇧⌘L)")
             }
             .padding(10)
 
@@ -36,17 +31,22 @@ public struct ScenesWindowView: View {
 
             List {
                 ForEach(filteredScenes) { scene in
-                    HStack {
+                    HStack(spacing: 8) {
                         Image(systemName: iconForSourceMode(scene.sourceMode))
                             .foregroundStyle(.secondary)
                         Text(scene.name)
                             .fontWeight(scene.id == appState.editableScene.id ? .semibold : .regular)
+                            .lineLimit(1)
                         Spacer()
-                        if scene.isLocked {
-                            Image(systemName: "lock.fill")
+                        Button {
+                            appState.toggleLockScene(id: scene.id)
+                        } label: {
+                            Image(systemName: scene.isLocked ? "lock.fill" : "lock.open")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(scene.isLocked ? Color.orange : Color.secondary.opacity(0.65))
                         }
+                        .buttonStyle(.borderless)
+                        .help(scene.isLocked ? "Unlock Scene" : "Lock Scene")
                     }
                     .padding(.vertical, 4)
                     .contentShape(Rectangle())
@@ -61,12 +61,15 @@ public struct ScenesWindowView: View {
                             appState.exportSceneToFile(scene)
                         }
                         Divider()
+                        Button(scene.isLocked ? "Unlock Scene" : "Lock Scene") {
+                            appState.toggleLockScene(id: scene.id)
+                        }
                         Button("Duplicate Scene") {
                             appState.selectScene(scene)
                             appState.duplicateCurrentScene()
                         }
-                        Button("Delete Scene", role: .destructive) {
-                            appState.deleteScene(id: scene.id)
+                        Button("Delete Scene...", role: .destructive) {
+                            scenePendingDelete = scene
                         }
                         .disabled(appState.activeProfile.scenes.count <= 1)
                     }
@@ -112,7 +115,7 @@ public struct ScenesWindowView: View {
                 Spacer()
 
                 Button(role: .destructive) {
-                    appState.deleteScene(id: appState.editableScene.id)
+                    scenePendingDelete = appState.editableScene
                 } label: {
                     Image(systemName: "trash")
                 }
@@ -122,6 +125,26 @@ public struct ScenesWindowView: View {
             .padding(8)
         }
         .frame(minWidth: 260, minHeight: 340)
+        .alert(
+            "Delete Scene?",
+            isPresented: Binding(
+                get: { scenePendingDelete != nil },
+                set: { if !$0 { scenePendingDelete = nil } }
+            ),
+            presenting: scenePendingDelete
+        ) { target in
+            Button("Cancel", role: .cancel) {
+                scenePendingDelete = nil
+            }
+            Button("OK") {
+                let id = target.id
+                scenePendingDelete = nil
+                appState.deleteScene(id: id)
+            }
+            .keyboardShortcut(.defaultAction)
+        } message: { target in
+            Text("Are you sure you want to delete \(target.name)?")
+        }
     }
 
     private func iconForSourceMode(_ mode: SceneSourceMode) -> String {

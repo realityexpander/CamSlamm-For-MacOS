@@ -217,6 +217,7 @@ public struct MainStudioWindowView: View {
                 }
                 Divider()
                 Button("Manage Profiles & YouTube...") {
+                    appState.openPreferences(tab: .profiles)
                     openWindow(id: CamSlammWindowID.preferences)
                 }
             } label: {
@@ -246,13 +247,11 @@ public struct MainStudioWindowView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "eye")
                         Text("Cancel Edits ⌘-esc")
-                        Text("␛")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
                     }
                 }
                 .buttonStyle(.bordered)
                 .tint(.orange)
+                .keyboardShortcut(.escape, modifiers: [.command])
                 .help("Cancel Preview Mode and revert staged edits (⌘-esc)")
 
                 Button {

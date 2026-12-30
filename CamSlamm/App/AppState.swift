@@ -717,6 +717,18 @@ public final class AppState {
         commitEditableSceneIntoProfileIfLive()
     }
 
+    public func toggleLockScene(id: UUID) {
+        if editableScene.id == id {
+            toggleLockCurrentScene()
+            return
+        }
+        var profile = activeProfile
+        guard let idx = profile.scenes.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
+        profile.scenes[idx].isLocked.toggle()
+        activeProfile = profile
+    }
+
     public func selectPreviousScene() {
         let scenes = activeProfile.scenes
         guard scenes.count > 1,
