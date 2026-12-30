@@ -65,6 +65,22 @@ public enum MediaImageAsset: Sendable {
     case staticImage(SendableCIImage)
     case animatedGIF(AnimatedGIFAsset)
 
+    public var isAnimatedGIF: Bool {
+        if case .animatedGIF = self { return true }
+        return false
+    }
+
+    /// Returns the static image or the 50% middle frame of an animated GIF (for compact UI mini-previews).
+    public var middleFrameImage: CIImage? {
+        switch self {
+        case .staticImage(let wrapped):
+            return wrapped.image
+        case .animatedGIF(let gif):
+            guard !gif.frames.isEmpty else { return nil }
+            return gif.frames[gif.frames.count / 2].image
+        }
+    }
+
     public func image(at elapsedTime: TimeInterval) -> CIImage? {
         switch self {
         case .staticImage(let wrapped):

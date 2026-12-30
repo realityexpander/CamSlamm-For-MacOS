@@ -105,6 +105,7 @@ public final class AppState {
     public private(set) var hasCopiedOverlay: Bool = false
     public var isSearchLayersFocused: Bool = false
     public var isCameraSwitcherVisible: Bool = false
+    public var selectedCameraEffectsDeviceID: String? = nil
     public private(set) var configuredAIProviders: [AIImageProvider] = []
     public private(set) var thumbnailPromptPresets: [ThumbnailPromptPreset] = []
 
@@ -922,8 +923,12 @@ public final class AppState {
         return nil
     }
 
-    /// Checks whether `candidate` conflicts with any built-in shortcut, another scene, or any sound effect.
-    public func findHotkeyConflict(_ candidate: SoundEffectHotkey, excludingSceneID: UUID? = nil) -> HotkeyConflict? {
+    /// Checks whether `candidate` conflicts with any built-in shortcut, scene, layer, or sound effect.
+    public func findHotkeyConflict(
+        _ candidate: SoundEffectHotkey,
+        excludingSceneID: UUID? = nil,
+        excludingLayerID: UUID? = nil
+    ) -> HotkeyConflict? {
         if let builtIn = Self.builtInHotkeyConflictDescription(
             keyCode: candidate.keyCode,
             modifierMask: candidate.modifierMask
@@ -937,6 +942,22 @@ public final class AppState {
         }) {
             return .scene(id: scene.id, name: scene.name)
         }
+        if let layer = activeProfile.globalLayers.first(where: {
+            $0.id != excludingLayerID &&
+            $0.hotkey?.keyCode == candidate.keyCode &&
+            $0.hotkey?.modifierMask == candidate.modifierMask
+        }) {
+            return .layer(id: layer.id, name: layer.name)
+        }
+        for scene in activeProfile.scenes {
+            if let layer = scene.layers.first(where: {
+                $0.id != excludingLayerID &&
+                $0.hotkey?.keyCode == candidate.keyCode &&
+                $0.hotkey?.modifierMask == candidate.modifierMask
+            }) {
+                return .layer(id: layer.id, name: layer.name)
+            }
+        }
         if let sfx = activeProfile.soundEffects.first(where: {
             $0.hotkey?.keyCode == candidate.keyCode &&
             $0.hotkey?.modifierMask == candidate.modifierMask
@@ -946,46 +967,58 @@ public final class AppState {
         return nil
     }
 
+    private func clearConflictingUserHotkey(_ conflict: HotkeyConflict, in profile: inout Profile) {
+        switch conflict {
+        case .builtIn:
+            break
+        case .scene(let conflictID, _):
+            if let cIdx = profile.scenes.firstIndex(where: { $0.id == conflictID }) {
+                profile.scenes[cIdx].hotkey = nil
+            }
+            if editableScene.id == conflictID {
+                _ = presentation.updateEditableScene(ignoreLock: true) { $0.hotkey = nil }
+            }
+        case .soundEffect(let conflictID, _):
+            if let sIdx = profile.soundEffects.firstIndex(where: { $0.id == conflictID }) {
+                profile.soundEffects[sIdx].hotkey = nil
+            }
+        case .layer(let conflictLayerID, _):
+            for idx in profile.globalLayers.indices where profile.globalLayers[idx].id == conflictLayerID {
+                profile.globalLayers[idx].hotkey = nil
+            }
+            for sIdx in profile.scenes.indices {
+                for lIdx in profile.scenes[sIdx].layers.indices where profile.scenes[sIdx].layers[lIdx].id == conflictLayerID {
+                    profile.scenes[sIdx].layers[lIdx].hotkey = nil
+                }
+            }
+            if editableScene.layers.contains(where: { $0.id == conflictLayerID }) {
+                _ = presentation.updateEditableScene(ignoreLock: true) { scene in
+                    for idx in scene.layers.indices where scene.layers[idx].id == conflictLayerID {
+                        scene.layers[idx].hotkey = nil
+                    }
+                }
+            }
+        }
+    }
+
     /// Assigns or clears a hotkey for a scene. Returns a `HotkeyConflict` if blocked (or not overridden), or `nil` on success.
     @discardableResult
     public func setSceneHotkey(id: UUID, hotkey: SoundEffectHotkey?, overrideConflict: Bool = false) -> HotkeyConflict? {
         var profile = activeProfile
         guard let targetIdx = profile.scenes.firstIndex(where: { $0.id == id }) else { return nil }
 
-        if let hotkey {
-            if let conflict = findHotkeyConflict(hotkey, excludingSceneID: id) {
-                switch conflict {
-                case .builtIn:
-                    return conflict
-                case .scene(let conflictID, _):
-                    guard overrideConflict else { return conflict }
-                    recordUndoSnapshot()
-                    if let cIdx = profile.scenes.firstIndex(where: { $0.id == conflictID }) {
-                        profile.scenes[cIdx].hotkey = nil
-                    }
-                    if editableScene.id == conflictID {
-                        _ = presentation.updateEditableScene(ignoreLock: true) { $0.hotkey = nil }
-                    }
-                    profile.scenes[targetIdx].hotkey = hotkey
-                    if editableScene.id == id {
-                        _ = presentation.updateEditableScene(ignoreLock: true) { $0.hotkey = hotkey }
-                    }
-                    activeProfile = profile
-                    return nil
-                case .soundEffect(let conflictID, _):
-                    guard overrideConflict else { return conflict }
-                    recordUndoSnapshot()
-                    if let sIdx = profile.soundEffects.firstIndex(where: { $0.id == conflictID }) {
-                        profile.soundEffects[sIdx].hotkey = nil
-                    }
-                    profile.scenes[targetIdx].hotkey = hotkey
-                    if editableScene.id == id {
-                        _ = presentation.updateEditableScene(ignoreLock: true) { $0.hotkey = hotkey }
-                    }
-                    activeProfile = profile
-                    return nil
-                }
+        if let hotkey, let conflict = findHotkeyConflict(hotkey, excludingSceneID: id) {
+            if !conflict.isUserAssigned || !overrideConflict {
+                return conflict
             }
+            recordUndoSnapshot()
+            clearConflictingUserHotkey(conflict, in: &profile)
+            profile.scenes[targetIdx].hotkey = hotkey
+            if editableScene.id == id {
+                _ = presentation.updateEditableScene(ignoreLock: true) { $0.hotkey = hotkey }
+            }
+            activeProfile = profile
+            return nil
         }
 
         recordUndoSnapshot()
@@ -997,7 +1030,49 @@ public final class AppState {
         return nil
     }
 
-    /// Unified custom hotkey dispatcher: checks Scene hotkeys first, then Sound Effect hotkeys.
+    /// Assigns or clears a visibility-toggle hotkey for a compositing layer.
+    /// Returns a `HotkeyConflict` if blocked (or not overridden), or `nil` on success.
+    @discardableResult
+    public func setLayerHotkey(
+        id: UUID,
+        scope: OverlayScope,
+        hotkey: SoundEffectHotkey?,
+        overrideConflict: Bool = false
+    ) -> HotkeyConflict? {
+        var profile = activeProfile
+
+        if let hotkey, let conflict = findHotkeyConflict(hotkey, excludingLayerID: id) {
+            if !conflict.isUserAssigned || !overrideConflict {
+                return conflict
+            }
+            recordUndoSnapshot()
+            clearConflictingUserHotkey(conflict, in: &profile)
+        } else {
+            recordUndoSnapshot()
+        }
+
+        switch scope {
+        case .global:
+            guard let idx = profile.globalLayers.firstIndex(where: { $0.id == id }) else { return nil }
+            profile.globalLayers[idx].hotkey = hotkey
+            activeProfile = profile
+        case .scene:
+            _ = presentation.updateEditableScene(ignoreLock: true) { scene in
+                if let idx = scene.layers.firstIndex(where: { $0.id == id }) {
+                    scene.layers[idx].hotkey = hotkey
+                }
+            }
+            if !presentation.isPreviewMode,
+               let sIdx = profile.scenes.firstIndex(where: { $0.id == editableScene.id }),
+               let lIdx = profile.scenes[sIdx].layers.firstIndex(where: { $0.id == id }) {
+                profile.scenes[sIdx].layers[lIdx].hotkey = hotkey
+            }
+            activeProfile = profile
+        }
+        return nil
+    }
+
+    /// Unified custom hotkey dispatcher: checks Scene hotkeys, then active Layer visibility hotkeys, then Sound Effect hotkeys.
     @discardableResult
     public func handleCustomHotkey(keyCode: UInt16, modifierMask: UInt32, isRepeat: Bool) -> Bool {
         if let matchedScene = activeProfile.scenes.first(where: {
@@ -1005,6 +1080,22 @@ public final class AppState {
         }) {
             if !isRepeat {
                 selectScene(matchedScene)
+            }
+            return true
+        }
+        if let matchedSceneLayer = editableScene.layers.first(where: {
+            $0.hotkey?.keyCode == keyCode && $0.hotkey?.modifierMask == modifierMask
+        }) {
+            if !isRepeat {
+                toggleLayerVisibility(id: matchedSceneLayer.id, scope: .scene)
+            }
+            return true
+        }
+        if let matchedGlobalLayer = activeProfile.globalLayers.first(where: {
+            $0.hotkey?.keyCode == keyCode && $0.hotkey?.modifierMask == modifierMask
+        }) {
+            if !isRepeat {
+                toggleLayerVisibility(id: matchedGlobalLayer.id, scope: .global)
             }
             return true
         }

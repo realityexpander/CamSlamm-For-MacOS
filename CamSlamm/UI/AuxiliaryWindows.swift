@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import CoreImage
 import os
 import SwiftUI
@@ -1422,6 +1423,150 @@ private struct DesktopPickerRequest: Identifiable {
     let retargetScope: OverlayScope
 }
 
+private struct LayerTargetRequest: Identifiable {
+    let id = UUID()
+    let layerID: UUID
+    let scope: OverlayScope
+}
+
+/// Caches compact `56×36` mini-previews for Compositing layer rows:
+/// - Static images: scaled image
+/// - Animated GIFs: 50% middle frame + `isGIF` flag
+/// - Movies: `AVAssetImageGenerator` poster frame
+/// - Live cameras: refreshed at 1 fps while the Compositing panel is visible
+@Observable
+@MainActor
+private final class LayerMiniPreviewStore {
+    struct MediaThumbnail {
+        let bookmarkHash: Int
+        let cgImage: CGImage
+        let isAnimatedGIF: Bool
+    }
+
+    var mediaThumbnails: [UUID: MediaThumbnail] = [:]
+    var cameraThumbnails: [String: CGImage] = [:]
+
+    @ObservationIgnored private var inFlightMediaKeys: Set<String> = []
+    @ObservationIgnored private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    func refresh(appState: AppState) {
+        let allLayers = appState.editableScene.layers + appState.activeProfile.globalLayers
+
+        // 1. Live camera thumbnails (called on a 1.0s cadence -> 1 update/sec)
+        var cameraIDs = Set<String>()
+        for layer in allLayers {
+            if case .camera(let deviceID) = layer.sourceType {
+                cameraIDs.insert(deviceID)
+            }
+        }
+        var updatedCams: [String: CGImage] = [:]
+        for deviceID in cameraIDs {
+            if let frame = appState.cameraManager.frameStore.frame(for: deviceID),
+               let cg = Self.makeMiniCGImage(from: CIImage(cvPixelBuffer: frame.pixelBuffer)) {
+                updatedCams[deviceID] = cg
+            }
+        }
+        cameraThumbnails = updatedCams
+
+        // 2. Image / GIF / Movie thumbnails (cached per layerID + bookmarkHash)
+        for layer in allLayers {
+            switch layer.sourceType {
+            case .image(let bookmark):
+                let hash = bookmark.hashValue
+                if let existing = mediaThumbnails[layer.id], existing.bookmarkHash == hash {
+                    continue
+                }
+                if let cachedAsset = appState.imageLoader.cachedAsset(for: layer.id),
+                   let midCI = cachedAsset.middleFrameImage,
+                   let cg = Self.makeMiniCGImage(from: midCI) {
+                    mediaThumbnails[layer.id] = MediaThumbnail(
+                        bookmarkHash: hash,
+                        cgImage: cg,
+                        isAnimatedGIF: cachedAsset.isAnimatedGIF
+                    )
+                    continue
+                }
+                let flightKey = "img:\(layer.id.uuidString):\(hash)"
+                guard !inFlightMediaKeys.contains(flightKey) else { continue }
+                inFlightMediaKeys.insert(flightKey)
+                let layerID = layer.id
+                Task.detached(priority: .utility) {
+                    let result: (CGImage, Bool)? = try? BookmarkHelper.withResolvedBookmark(bookmark) { url in
+                        let ext = url.pathExtension.lowercased()
+                        if ext == "gif", let asset = try? AnimatedGIFLoader.load(from: url),
+                           let midCI = asset.middleFrameImage,
+                           let cg = Self.makeMiniCGImage(from: midCI) {
+                            return (cg, asset.isAnimatedGIF)
+                        }
+                        if let ci = CIImage(contentsOf: url),
+                           let cg = Self.makeMiniCGImage(from: ci) {
+                            return (cg, false)
+                        }
+                        return nil
+                    }.result
+                    await MainActor.run {
+                        self.inFlightMediaKeys.remove(flightKey)
+                        if let (cg, isGIF) = result {
+                            self.mediaThumbnails[layerID] = MediaThumbnail(
+                                bookmarkHash: hash,
+                                cgImage: cg,
+                                isAnimatedGIF: isGIF
+                            )
+                        }
+                    }
+                }
+
+            case .video(let bookmark, _):
+                let hash = bookmark.hashValue
+                if let existing = mediaThumbnails[layer.id], existing.bookmarkHash == hash {
+                    continue
+                }
+                let flightKey = "vid:\(layer.id.uuidString):\(hash)"
+                guard !inFlightMediaKeys.contains(flightKey) else { continue }
+                inFlightMediaKeys.insert(flightKey)
+                let layerID = layer.id
+                Task.detached(priority: .utility) {
+                    let cg: CGImage? = try? BookmarkHelper.withResolvedBookmark(bookmark) { url in
+                        let asset = AVURLAsset(url: url)
+                        let generator = AVAssetImageGenerator(asset: asset)
+                        generator.appliesPreferredTrackTransform = true
+                        generator.maximumSize = CGSize(width: 96, height: 64)
+                        let targetTime = CMTime(seconds: 0.5, preferredTimescale: 600)
+                        if let img = try? generator.copyCGImage(at: targetTime, actualTime: nil) {
+                            return img
+                        }
+                        return try? generator.copyCGImage(at: .zero, actualTime: nil)
+                    }.result
+                    await MainActor.run {
+                        self.inFlightMediaKeys.remove(flightKey)
+                        if let cg {
+                            self.mediaThumbnails[layerID] = MediaThumbnail(
+                                bookmarkHash: hash,
+                                cgImage: cg,
+                                isAnimatedGIF: false
+                            )
+                        }
+                    }
+                }
+
+            default:
+                break
+            }
+        }
+    }
+
+    private nonisolated static func makeMiniCGImage(from ciImage: CIImage) -> CGImage? {
+        let extent = ciImage.extent
+        guard extent.width > 0, extent.height > 0 else { return nil }
+        let maxDim: CGFloat = 64
+        let scale = min(1.0, maxDim / max(extent.width, extent.height))
+        let scaled = scale < 0.99
+            ? ciImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            : ciImage
+        return Self.ciContext.createCGImage(scaled, from: scaled.extent)
+    }
+}
+
 public struct OverlaysWindowView: View {
     @Bindable var appState: AppState
     @State private var rowFrames: [LayerRowKey: CGRect] = [:]
@@ -1435,6 +1580,9 @@ public struct OverlaysWindowView: View {
     @State private var externalDropTargetScope: OverlayScope?
     @State private var escapeMonitor = DragEscapeMonitor()
     @State private var desktopPickerRequest: DesktopPickerRequest?
+    @State private var hotkeyEditingLayer: LayerTargetRequest?
+    @State private var settingsEditingLayer: LayerTargetRequest?
+    @State private var miniPreviewStore = LayerMiniPreviewStore()
     @State private var renamingLayerKey: LayerRowKey?
     @State private var renameDraftText: String = ""
     @State private var didCancelRename: Bool = false
@@ -1700,7 +1848,13 @@ public struct OverlaysWindowView: View {
                 appState.isSearchLayersFocused = false
             }
         }
-        .frame(minWidth: 340, minHeight: 460)
+        .frame(minWidth: 380, minHeight: 460)
+        .task {
+            while !Task.isCancelled {
+                miniPreviewStore.refresh(appState: appState)
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
         .sheet(item: $desktopPickerRequest) { request in
             DesktopSourcePickerSheet(
                 appState: appState,
@@ -1722,6 +1876,12 @@ public struct OverlaysWindowView: View {
                     desktopPickerRequest = nil
                 }
             )
+        }
+        .sheet(item: $hotkeyEditingLayer) { request in
+            LayerHotkeySheet(appState: appState, layerID: request.layerID, scope: request.scope)
+        }
+        .sheet(item: $settingsEditingLayer) { request in
+            LayerObjectSettingsSheet(appState: appState, layerID: request.layerID, scope: request.scope)
         }
     }
 
@@ -1914,26 +2074,28 @@ public struct OverlaysWindowView: View {
             return false
         }()
 
-        return HStack(spacing: 6) {
-            HStack(spacing: 8) {
-                if !isFiltering {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                if case .shape(let fillColorHex) = layer.sourceType {
-                    let fillNSColor = TextLayerRenderer.parseHexColor(fillColorHex) ?? .systemBlue
-                    Image(systemName: "rectangle.fill")
-                        .foregroundStyle(Color(nsColor: fillNSColor))
-                        .overlay(
-                            Image(systemName: "rectangle")
-                                .foregroundStyle(Color.primary.opacity(0.35))
-                        )
-                } else {
-                    Image(systemName: iconForLayer(layer.sourceType))
-                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-                }
+        let hasSettings = hasObjectSettings(for: layer.sourceType)
 
+        return HStack(spacing: 6) {
+            // Left draggable region: 1. Grab + 2. B&W Type Icon + 3. Mini Preview + 4. Layer Name
+            HStack(spacing: 6) {
+                // 1. Grab 3-lines icon (fixed width so all columns align vertically)
+                Image(systemName: "line.3.horizontal")
+                    .font(.caption2)
+                    .foregroundStyle(isFiltering ? .clear : .tertiary)
+                    .frame(width: 12, alignment: .center)
+
+                // 2. Simplified B&W Object-type Icon (fixed width)
+                Image(systemName: iconForLayer(layer.sourceType))
+                    .font(.caption)
+                    .foregroundStyle(.primary.opacity(0.75))
+                    .frame(width: 16, alignment: .center)
+
+                // 3. Mini Preview (fixed 28×18)
+                miniPreviewView(for: layer)
+                    .frame(width: 28, height: 18)
+
+                // 4. Layer Name
                 if isRenaming {
                     TextField("Layer Name", text: $renameDraftText)
                         .textFieldStyle(.roundedBorder)
@@ -1957,8 +2119,11 @@ public struct OverlaysWindowView: View {
                 } else {
                     Text(layer.name)
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                        .opacity(layer.isVisible ? 1.0 : 0.55)
                 }
-                Spacer()
+
+                Spacer(minLength: 2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
@@ -1982,24 +2147,61 @@ public struct OverlaysWindowView: View {
                     }
             )
 
+            // 5. Lock / Unlock icon (fixed width 20)
             Button {
                 appState.toggleLayerLock(id: layer.id, scope: scope)
             } label: {
                 Image(systemName: layer.isLocked ? "lock.fill" : "lock.open")
                     .font(.caption)
-                    .foregroundStyle(layer.isLocked ? .orange : .secondary)
+                    .foregroundStyle(layer.isLocked ? Color.orange : Color.secondary.opacity(0.65))
+                    .frame(width: 20, height: 18, alignment: .center)
             }
             .buttonStyle(.plain)
             .help(layer.isLocked ? "Unlock Layer" : "Lock Layer")
 
+            // 6. Gear Settings icon (fixed width 20; subtle inactive placeholder when object has no settings)
+            Button {
+                openObjectSettings(for: layer, scope: scope)
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.caption)
+                    .foregroundStyle(hasSettings ? Color.secondary : Color.secondary.opacity(0.18))
+                    .frame(width: 20, height: 18, alignment: .center)
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasSettings)
+            .help(hasSettings ? "Layer Object Settings…" : "No Object Settings")
+
+            // 7. Visible / Invisible Eye icon (fixed width 20)
             Button {
                 appState.toggleLayerVisibility(id: layer.id, scope: scope)
             } label: {
                 Image(systemName: layer.isVisible ? "eye" : "eye.slash")
-                    .foregroundStyle(layer.isVisible ? .primary : .secondary)
+                    .font(.caption)
+                    .foregroundStyle(layer.isVisible ? Color.primary : Color.secondary.opacity(0.55))
+                    .frame(width: 20, height: 18, alignment: .center)
             }
             .buttonStyle(.plain)
             .help(layer.isVisible ? "Hide Layer" : "Show Layer")
+
+            // 8. Hot Key icon ⌘ / assigned key (fixed width 48 so right column aligns vertically)
+            Button {
+                hotkeyEditingLayer = LayerTargetRequest(layerID: layer.id, scope: scope)
+            } label: {
+                Text(layer.hotkey?.displayString ?? "⌘")
+                    .font(.caption2.monospaced())
+                    .lineLimit(1)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .frame(width: 48, alignment: .center)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(layer.hotkey != nil ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12))
+                    )
+                    .foregroundStyle(layer.hotkey != nil ? Color.primary : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(layer.hotkey.map { "Layer Hot Key: \($0.displayString) (Click to change)" } ?? "Set Layer Hot Key…")
         }
         .padding(.vertical, 5)
         .padding(.horizontal, 8)
@@ -2279,8 +2481,489 @@ public struct OverlaysWindowView: View {
         case .image: return "photo"
         case .video: return "film"
         case .text: return "textformat"
-        case .shape: return "rectangle.fill"
+        case .shape: return "rectangle"
         }
+    }
+
+    private func hasObjectSettings(for source: SourceType) -> Bool {
+        switch source {
+        case .camera, .video, .screenShare, .text:
+            return true
+        case .image, .shape:
+            return false
+        }
+    }
+
+    private func openObjectSettings(for layer: VideoLayer, scope: OverlayScope) {
+        switch layer.sourceType {
+        case .camera(let deviceID):
+            appState.selectedCameraEffectsDeviceID = deviceID
+            FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.cameraEffects, appState: appState)
+        case .screenShare:
+            desktopPickerRequest = DesktopPickerRequest(retargetLayerID: layer.id, retargetScope: scope)
+        case .video, .text:
+            settingsEditingLayer = LayerTargetRequest(layerID: layer.id, scope: scope)
+        case .image, .shape:
+            break
+        }
+    }
+
+    @ViewBuilder
+    private func miniPreviewView(for layer: VideoLayer) -> some View {
+        switch layer.sourceType {
+        case .shape(let fillColorHex):
+            let fillNSColor = TextLayerRenderer.parseHexColor(fillColorHex) ?? .systemBlue
+            RoundedRectangle(cornerRadius: 3)
+                .fill(Color(nsColor: fillNSColor))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 3)
+                        .strokeBorder(Color.primary.opacity(0.35), lineWidth: 0.75)
+                )
+
+        case .screenShare(let displayHint):
+            let isWindow = displayHint?.hasPrefix(ScreenCaptureManager.windowKeyPrefix) ?? false
+            ZStack {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color.secondary.opacity(0.14))
+                Image(systemName: isWindow ? "macwindow" : "display")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.8))
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 3)
+                    .strokeBorder(Color.primary.opacity(0.2), lineWidth: 0.5)
+            )
+
+        case .camera(let deviceID):
+            ZStack {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color.black.opacity(0.35))
+                if let cg = miniPreviewStore.cameraThumbnails[deviceID] {
+                    Image(decorative: cg, scale: 1.0)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 28, height: 18)
+                        .clipped()
+                } else {
+                    Image(systemName: "video")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 3))
+            .overlay(
+                RoundedRectangle(cornerRadius: 3)
+                    .strokeBorder(Color.primary.opacity(0.25), lineWidth: 0.5)
+            )
+
+        case .image:
+            let thumb = miniPreviewStore.mediaThumbnails[layer.id]
+            ZStack(alignment: .bottomTrailing) {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color.black.opacity(0.25))
+                if let thumb {
+                    Image(decorative: thumb.cgImage, scale: 1.0)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 28, height: 18)
+                        .clipped()
+                } else {
+                    Image(systemName: "photo")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                if thumb?.isAnimatedGIF == true {
+                    Text("GIF")
+                        .font(.system(size: 6, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 2)
+                        .padding(.vertical, 0.5)
+                        .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 2))
+                        .padding(1)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 3))
+            .overlay(
+                RoundedRectangle(cornerRadius: 3)
+                    .strokeBorder(Color.primary.opacity(0.25), lineWidth: 0.5)
+            )
+
+        case .video:
+            let thumb = miniPreviewStore.mediaThumbnails[layer.id]
+            ZStack {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color.black.opacity(0.35))
+                if let thumb {
+                    Image(decorative: thumb.cgImage, scale: 1.0)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 28, height: 18)
+                        .clipped()
+                } else {
+                    Image(systemName: "film")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 3))
+            .overlay(
+                RoundedRectangle(cornerRadius: 3)
+                    .strokeBorder(Color.primary.opacity(0.25), lineWidth: 0.5)
+            )
+
+        case .text:
+            ZStack {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color.secondary.opacity(0.14))
+                Text("Aa")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.8))
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 3)
+                    .strokeBorder(Color.primary.opacity(0.2), lineWidth: 0.5)
+            )
+        }
+    }
+}
+
+// MARK: - Layer Visibility Hotkey Sheet
+
+private struct LayerHotkeySheet: View {
+    @Bindable var appState: AppState
+    let layerID: UUID
+    let scope: OverlayScope
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isRecording: Bool = false
+    @State private var captureMonitor = SceneHotkeyCaptureMonitor()
+    @State private var pendingConflictHotkey: SoundEffectHotkey?
+    @State private var pendingConflict: HotkeyConflict?
+    @State private var showOverrideConfirmation: Bool = false
+
+    private var layer: VideoLayer? {
+        let source = scope == .global ? appState.activeProfile.globalLayers : appState.editableScene.layers
+        return source.first(where: { $0.id == layerID })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Image(systemName: "command")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Layer Visibility Hot Key")
+                        .font(.headline)
+                    Text(layer?.name ?? "Layer")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                Text("Current Key:")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                Text(layer?.hotkey?.displayString ?? "None")
+                    .font(.body.monospaced().weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Color.secondary.opacity(0.14))
+                    )
+
+                Spacer()
+
+                if layer?.hotkey != nil {
+                    Button("Clear") {
+                        stopRecording()
+                        clearConflict()
+                        appState.setLayerHotkey(id: layerID, scope: scope, hotkey: nil)
+                    }
+                    .controlSize(.small)
+                }
+
+                Button(isRecording ? "Press Keys… (Esc to Cancel)" : "Set Key…") {
+                    if isRecording {
+                        stopRecording()
+                    } else {
+                        startRecording()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(isRecording ? .orange : .accentColor)
+            }
+
+            if let conflict = pendingConflict, let candidate = pendingConflictHotkey {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(conflict.warningMessage(for: candidate))
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if conflict.isUserAssigned {
+                        HStack {
+                            Spacer()
+                            Button("Override") {
+                                showOverrideConfirmation = true
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.orange.opacity(0.12))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Color.orange.opacity(0.4), lineWidth: 1)
+                )
+            }
+
+            Text("Tip: Use ⌘⌥ and a letter or number to toggle this layer's visibility without conflicting with built-in shortcuts.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+
+            HStack {
+                Spacer()
+                Button("Done") {
+                    stopRecording()
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 440)
+        .onDisappear {
+            stopRecording()
+        }
+        .alert("Override Hotkey?", isPresented: $showOverrideConfirmation) {
+            Button("Cancel", role: .cancel) {
+                showOverrideConfirmation = false
+            }
+            Button("Remove & Assign") {
+                if let candidate = pendingConflictHotkey {
+                    _ = appState.setLayerHotkey(id: layerID, scope: scope, hotkey: candidate, overrideConflict: true)
+                    clearConflict()
+                }
+                showOverrideConfirmation = false
+            }
+            .keyboardShortcut(.defaultAction)
+        } message: {
+            if let conflict = pendingConflict {
+                Text("Remove hot key from \(conflict.itemName)?")
+            }
+        }
+    }
+
+    private func startRecording() {
+        clearConflict()
+        isRecording = true
+        appState.hotkeyMonitor.isCapturingCustomHotkey = true
+        captureMonitor.start(
+            onCaptured: { captured in
+                stopRecording()
+                if let conflict = appState.setLayerHotkey(id: layerID, scope: scope, hotkey: captured, overrideConflict: false) {
+                    pendingConflictHotkey = captured
+                    pendingConflict = conflict
+                } else {
+                    clearConflict()
+                }
+            },
+            onCancel: {
+                stopRecording()
+            }
+        )
+    }
+
+    private func stopRecording() {
+        captureMonitor.stop()
+        isRecording = false
+        appState.hotkeyMonitor.isCapturingCustomHotkey = false
+    }
+
+    private func clearConflict() {
+        pendingConflictHotkey = nil
+        pendingConflict = nil
+    }
+}
+
+// MARK: - Layer Object Settings Sheet (Video Playback & Text Style)
+
+private struct LayerObjectSettingsSheet: View {
+    @Bindable var appState: AppState
+    let layerID: UUID
+    let scope: OverlayScope
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.self) private var environment
+
+    private var layer: VideoLayer? {
+        let source = scope == .global ? appState.activeProfile.globalLayers : appState.editableScene.layers
+        return source.first(where: { $0.id == layerID })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Image(systemName: "gearshape.fill")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Layer Settings")
+                        .font(.headline)
+                    Text(layer?.name ?? "Layer")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            Divider()
+
+            if let layer {
+                switch layer.sourceType {
+                case .video(let bookmark, let options):
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("Auto-Play When Visible", isOn: videoOptionBinding(layer: layer, bookmark: bookmark, options: options, keyPath: \.autoPlay))
+                        Toggle("Loop Playback", isOn: videoOptionBinding(layer: layer, bookmark: bookmark, options: options, keyPath: \.loop))
+                        Toggle("Hide When Finished", isOn: videoOptionBinding(layer: layer, bookmark: bookmark, options: options, keyPath: \.hideOnFinish))
+                        Toggle("Reset to Start When Shown", isOn: videoOptionBinding(layer: layer, bookmark: bookmark, options: options, keyPath: \.resetOnShow))
+                        Toggle("Mute Video Audio", isOn: videoOptionBinding(layer: layer, bookmark: bookmark, options: options, keyPath: \.isMuted))
+                    }
+
+                case .text(let content, let style):
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Font Size")
+                                .frame(width: 90, alignment: .leading)
+                            Slider(value: Binding(
+                                get: { Double(style.fontSize) },
+                                set: { newSize in
+                                    var updatedStyle = style
+                                    updatedStyle.fontSize = CGFloat(newSize)
+                                    var copy = layer
+                                    copy.sourceType = .text(content: content, style: updatedStyle)
+                                    appState.updateLayer(copy, scope: scope)
+                                }
+                            ), in: 12...144)
+                            Text("\(Int(style.fontSize.rounded())) pt")
+                                .font(.caption.monospacedDigit())
+                                .frame(width: 44, alignment: .trailing)
+                        }
+
+                        HStack {
+                            Text("Text Color")
+                                .frame(width: 90, alignment: .leading)
+                            let textNS = TextLayerRenderer.parseHexColor(style.textColorHex) ?? .white
+                            ColorPicker("", selection: Binding(
+                                get: { Color(nsColor: textNS) },
+                                set: { newColor in
+                                    let r = newColor.resolve(in: environment)
+                                    var updatedStyle = style
+                                    updatedStyle.textColorHex = TextLayerRenderer.hexString(
+                                        red: CGFloat(r.red),
+                                        green: CGFloat(r.green),
+                                        blue: CGFloat(r.blue),
+                                        alpha: CGFloat(r.opacity)
+                                    )
+                                    var copy = layer
+                                    copy.sourceType = .text(content: content, style: updatedStyle)
+                                    appState.updateLayer(copy, scope: scope)
+                                }
+                            ), supportsOpacity: true)
+                            .labelsHidden()
+                            Spacer()
+                        }
+
+                        HStack {
+                            Text("Background")
+                                .frame(width: 90, alignment: .leading)
+                            let bgNS = style.backgroundColorHex.flatMap { TextLayerRenderer.parseHexColor($0) } ?? NSColor.black.withAlphaComponent(0.65)
+                            ColorPicker("", selection: Binding(
+                                get: { Color(nsColor: bgNS) },
+                                set: { newColor in
+                                    let r = newColor.resolve(in: environment)
+                                    var updatedStyle = style
+                                    updatedStyle.backgroundColorHex = TextLayerRenderer.hexString(
+                                        red: CGFloat(r.red),
+                                        green: CGFloat(r.green),
+                                        blue: CGFloat(r.blue),
+                                        alpha: CGFloat(r.opacity)
+                                    )
+                                    var copy = layer
+                                    copy.sourceType = .text(content: content, style: updatedStyle)
+                                    appState.updateLayer(copy, scope: scope)
+                                }
+                            ), supportsOpacity: true)
+                            .labelsHidden()
+                            Spacer()
+                        }
+
+                        Toggle("Lower-Third Style", isOn: Binding(
+                            get: { style.isLowerThird },
+                            set: { val in
+                                var updatedStyle = style
+                                updatedStyle.isLowerThird = val
+                                var copy = layer
+                                copy.sourceType = .text(content: content, style: updatedStyle)
+                                appState.updateLayer(copy, scope: scope)
+                            }
+                        ))
+                    }
+
+                default:
+                    Text("No additional settings for this layer type.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
+
+            HStack {
+                Spacer()
+                Button("Done") {
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 360)
+    }
+
+    private func videoOptionBinding(
+        layer: VideoLayer,
+        bookmark: Data,
+        options: VideoPlaybackOptions,
+        keyPath: WritableKeyPath<VideoPlaybackOptions, Bool>
+    ) -> Binding<Bool> {
+        Binding(
+            get: { options[keyPath: keyPath] },
+            set: { newVal in
+                var updated = options
+                updated[keyPath: keyPath] = newVal
+                var copy = layer
+                copy.sourceType = .video(bookmark: bookmark, options: updated)
+                appState.updateLayer(copy, scope: scope)
+            }
+        )
     }
 }
 
@@ -2662,14 +3345,15 @@ private struct OverlayInspectorSection: View {
 
         DraggableModalPanelPresenter.present(
             title: "Crop — \(initialLayer.name)",
-            contentSize: NSSize(width: 460, height: 390),
+            contentSize: NSSize(width: 480, height: 395),
             onCancelClose: {
                 appState.updateLayer(initialLayer, scope: targetScope, persist: true)
             }
-        ) { dismiss in
+        ) { dismiss, shortcuts in
             LayerCropDialogView(
                 initialLayer: initialLayer,
                 canvasSize: canvasSize,
+                shortcuts: shortcuts,
                 onLiveChange: { newCrop in
                     var updated = initialLayer
                     updated.cropInsets = newCrop.clamped()
@@ -2697,14 +3381,15 @@ private struct OverlayInspectorSection: View {
 
         DraggableModalPanelPresenter.present(
             title: "Size & Position — \(initialLayer.name)",
-            contentSize: NSSize(width: 460, height: 420),
+            contentSize: NSSize(width: 480, height: 425),
             onCancelClose: {
                 appState.updateLayer(initialLayer, scope: targetScope, persist: true)
             }
-        ) { dismiss in
+        ) { dismiss, shortcuts in
             LayerSizeDialogView(
                 initialLayer: initialLayer,
                 canvasSize: canvasSize,
+                shortcuts: shortcuts,
                 onLiveChange: { newFrame in
                     var updated = initialLayer
                     updated.frame = newFrame
@@ -2846,6 +3531,13 @@ private struct PixelStepperTextField: NSViewRepresentable {
 // MARK: - Draggable Modal Panel Presenter & Live Crop / Size Dialogs
 
 @MainActor
+private final class ModalShortcutBridge {
+    var onOK: (() -> Void)?
+    var onCancel: (() -> Void)?
+    var onReset: (() -> Void)?
+}
+
+@MainActor
 private enum DraggableModalPanelPresenter {
     final class CloseDelegate: NSObject, NSWindowDelegate {
         var didDismissExplicitly: Bool = false
@@ -2868,7 +3560,7 @@ private enum DraggableModalPanelPresenter {
         title: String,
         contentSize: NSSize,
         onCancelClose: @escaping @MainActor () -> Void,
-        @ViewBuilder content: @escaping (@escaping @MainActor (Bool) -> Void) -> Content
+        @ViewBuilder content: @escaping (@escaping @MainActor (Bool) -> Void, ModalShortcutBridge) -> Content
     ) {
         let panel = NSPanel(
             contentRect: NSRect(origin: .zero, size: contentSize),
@@ -2885,16 +3577,49 @@ private enum DraggableModalPanelPresenter {
         let delegate = CloseDelegate(onCancelClose: onCancelClose)
         panel.delegate = delegate
 
+        let shortcuts = ModalShortcutBridge()
+
         let dismiss: @MainActor (Bool) -> Void = { accepted in
             delegate.didDismissExplicitly = true
             NSApp.stopModal(withCode: accepted ? .OK : .cancel)
             panel.orderOut(nil)
         }
 
-        let hosting = NSHostingController(rootView: content(dismiss))
+        let hosting = NSHostingController(rootView: content(dismiss, shortcuts))
         panel.contentViewController = hosting
         panel.setContentSize(contentSize)
         panel.center()
+
+        let keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Cancel
+                MainActor.assumeIsolated {
+                    panel.makeFirstResponder(nil)
+                    shortcuts.onCancel?()
+                }
+                return nil
+            }
+            if (event.keyCode == 36 || event.keyCode == 76) && cleanMods.isEmpty { // Return / Enter -> OK
+                MainActor.assumeIsolated {
+                    panel.makeFirstResponder(nil)
+                    shortcuts.onOK?()
+                }
+                return nil
+            }
+            if event.keyCode == 15 && cleanMods == .command { // ⌘R -> Reset (keep dialog open)
+                MainActor.assumeIsolated {
+                    panel.makeFirstResponder(nil)
+                    shortcuts.onReset?()
+                }
+                return nil
+            }
+            return event
+        }
+        defer {
+            if let keyMonitor {
+                NSEvent.removeMonitor(keyMonitor)
+            }
+        }
 
         NSApp.runModal(for: panel)
         panel.delegate = nil
@@ -2904,21 +3629,28 @@ private enum DraggableModalPanelPresenter {
 private struct LayerCropDialogView: View {
     let initialLayer: VideoLayer
     let canvasSize: CGSize
+    let shortcuts: ModalShortcutBridge
     let onLiveChange: (LayerCropInsets) -> Void
     let onOK: (LayerCropInsets) -> Void
     let onCancel: () -> Void
 
     @State private var crop: LayerCropInsets
 
+    private var initialCrop: LayerCropInsets {
+        initialLayer.cropInsets.clamped()
+    }
+
     init(
         initialLayer: VideoLayer,
         canvasSize: CGSize,
+        shortcuts: ModalShortcutBridge,
         onLiveChange: @escaping (LayerCropInsets) -> Void,
         onOK: @escaping (LayerCropInsets) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.initialLayer = initialLayer
         self.canvasSize = canvasSize
+        self.shortcuts = shortcuts
         self.onLiveChange = onLiveChange
         self.onOK = onOK
         self.onCancel = onCancel
@@ -3009,32 +3741,46 @@ private struct LayerCropDialogView: View {
                 }
             }
 
-            HStack {
-                Button("Reset") {
+            HStack(spacing: 8) {
+                Button("Reset ⌘R") {
+                    applyCrop(initialCrop)
+                }
+                .disabled(crop == initialCrop)
+
+                Button("Clear Crop") {
                     applyCrop(.zero)
                 }
                 .disabled(crop.isZero)
 
                 Spacer()
 
-                Button("Cancel") {
+                Button("Cancel - esc") {
                     onCancel()
                 }
-                .keyboardShortcut(.cancelAction)
 
-                Button("OK") {
+                Button("OK ⏎") {
                     onOK(crop)
                 }
                 .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(16)
+        .onAppear {
+            syncShortcuts()
+        }
+    }
+
+    private func syncShortcuts() {
+        shortcuts.onOK = { onOK(crop) }
+        shortcuts.onCancel = { onCancel() }
+        shortcuts.onReset = { applyCrop(initialCrop) }
     }
 
     private func applyCrop(_ updated: LayerCropInsets) {
-        crop = updated.clamped()
-        onLiveChange(crop)
+        let clamped = updated.clamped()
+        crop = clamped
+        shortcuts.onOK = { onOK(clamped) }
+        onLiveChange(clamped)
     }
 
     private func labeledField(
@@ -3059,6 +3805,7 @@ private struct LayerCropDialogView: View {
 private struct LayerSizeDialogView: View {
     let initialLayer: VideoLayer
     let canvasSize: CGSize
+    let shortcuts: ModalShortcutBridge
     let onLiveChange: (CGRect) -> Void
     let onOK: (CGRect) -> Void
     let onCancel: () -> Void
@@ -3070,12 +3817,14 @@ private struct LayerSizeDialogView: View {
     init(
         initialLayer: VideoLayer,
         canvasSize: CGSize,
+        shortcuts: ModalShortcutBridge,
         onLiveChange: @escaping (CGRect) -> Void,
         onOK: @escaping (CGRect) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.initialLayer = initialLayer
         self.canvasSize = canvasSize
+        self.shortcuts = shortcuts
         self.onLiveChange = onLiveChange
         self.onOK = onOK
         self.onCancel = onCancel
@@ -3204,27 +3953,47 @@ private struct LayerSizeDialogView: View {
             .toggleStyle(.checkbox)
             .font(.callout)
 
-            HStack {
+            HStack(spacing: 8) {
+                Button("Reset ⌘R") {
+                    resetFrame()
+                }
+                .disabled(frame == initialLayer.frame)
+
                 Spacer()
 
-                Button("Cancel") {
+                Button("Cancel - esc") {
                     onCancel()
                 }
-                .keyboardShortcut(.cancelAction)
 
-                Button("OK") {
+                Button("OK ⏎") {
                     onOK(frame)
                 }
                 .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(16)
+        .onAppear {
+            syncShortcuts()
+        }
+    }
+
+    private func syncShortcuts() {
+        shortcuts.onOK = { onOK(frame) }
+        shortcuts.onCancel = { onCancel() }
+        shortcuts.onReset = { resetFrame() }
+    }
+
+    private func resetFrame() {
+        let orig = initialLayer.frame
+        let box = LayerGeometryMath.sizePixels(for: orig, canvasSize: canvasSize)
+        lockedRatio = max(0.05, CGFloat(box.width) / CGFloat(max(1, box.height)))
+        applyFrame(orig)
     }
 
     private func applyFrame(_ updated: CGRect) {
         frame = updated
-        onLiveChange(frame)
+        shortcuts.onOK = { onOK(updated) }
+        onLiveChange(updated)
     }
 
     private func labeledField(
@@ -3876,6 +4645,9 @@ public struct CameraEffectsWindowView: View {
     }
 
     private var effectiveCameraID: String {
+        if let requested = appState.selectedCameraEffectsDeviceID, !requested.isEmpty {
+            return requested
+        }
         if !selectedCameraID.isEmpty { return selectedCameraID }
         return appState.editableScene.primaryCameraDeviceIDs.first
             ?? appState.cameraManager.availableCameras.first?.id
@@ -3894,7 +4666,10 @@ public struct CameraEffectsWindowView: View {
             } else {
                 Picker("Camera", selection: Binding(
                     get: { effectiveCameraID },
-                    set: { selectedCameraID = $0 }
+                    set: {
+                        selectedCameraID = $0
+                        appState.selectedCameraEffectsDeviceID = $0
+                    }
                 )) {
                     ForEach(appState.cameraManager.availableCameras) { cam in
                         Text(cam.name).tag(cam.id)

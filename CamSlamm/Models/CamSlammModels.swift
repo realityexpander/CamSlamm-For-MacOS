@@ -744,6 +744,8 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
     public var borderColorHex: String?
     public var enterTransition: LayerTransition
     public var exitTransition: LayerTransition
+    /// Optional user-definable visibility toggle hotkey.
+    public var hotkey: SoundEffectHotkey?
 
     public init(
         id: UUID = UUID(),
@@ -760,7 +762,8 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         borderWidth: CGFloat = 0.0,
         borderColorHex: String? = nil,
         enterTransition: LayerTransition = .fade(duration: 0.25, easing: .easeOut),
-        exitTransition: LayerTransition = .fade(duration: 0.25, easing: .easeIn)
+        exitTransition: LayerTransition = .fade(duration: 0.25, easing: .easeIn),
+        hotkey: SoundEffectHotkey? = nil
     ) {
         self.id = id
         self.name = name
@@ -777,12 +780,13 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         self.borderColorHex = borderColorHex
         self.enterTransition = enterTransition
         self.exitTransition = exitTransition
+        self.hotkey = hotkey
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, sourceType, frame, cropInsets, zIndex, isVisible, isLocked
         case opacity, cornerRadius, rotationDegrees, borderWidth, borderColorHex
-        case enterTransition, exitTransition
+        case enterTransition, exitTransition, hotkey
     }
 
     public init(from decoder: Decoder) throws {
@@ -802,6 +806,7 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         borderColorHex = try c.decodeIfPresent(String.self, forKey: .borderColorHex)
         enterTransition = try c.decode(LayerTransition.self, forKey: .enterTransition)
         exitTransition = try c.decode(LayerTransition.self, forKey: .exitTransition)
+        hotkey = try c.decodeIfPresent(SoundEffectHotkey.self, forKey: .hotkey)
     }
 }
 
@@ -1602,11 +1607,12 @@ public enum HotkeyConflict: Equatable, Sendable {
     case builtIn(description: String)
     case scene(id: UUID, name: String)
     case soundEffect(id: UUID, name: String)
+    case layer(id: UUID, name: String)
 
     public var isUserAssigned: Bool {
         switch self {
         case .builtIn: return false
-        case .scene, .soundEffect: return true
+        case .scene, .soundEffect, .layer: return true
         }
     }
 
@@ -1615,6 +1621,7 @@ public enum HotkeyConflict: Equatable, Sendable {
         case .builtIn(let desc): return desc
         case .scene(_, let name): return "Scene \"\(name)\""
         case .soundEffect(_, let name): return "Sound Effect \"\(name)\""
+        case .layer(_, let name): return "Layer \"\(name)\""
         }
     }
 
@@ -1626,6 +1633,8 @@ public enum HotkeyConflict: Equatable, Sendable {
             return "\"\(hotkey.displayString)\" is already associated with Scene \"\(name)\"."
         case .soundEffect(_, let name):
             return "\"\(hotkey.displayString)\" is already associated with Sound Effect \"\(name)\"."
+        case .layer(_, let name):
+            return "\"\(hotkey.displayString)\" is already associated with Layer \"\(name)\"."
         }
     }
 }

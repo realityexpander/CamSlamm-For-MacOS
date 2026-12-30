@@ -1607,4 +1607,75 @@ final class Module5WorkspaceTests: XCTestCase {
         capture.stopAllMicrophones()
         XCTAssertTrue(capture.echoCancellationModes.isEmpty)
     }
+
+    // MARK: - Build 36: Layer Hotkeys, Cross-Entity Conflicts, Visibility Toggle & 50% GIF Middle Frame
+
+    @MainActor
+    func testBuild36LayerHotkeysConflictsVisibilityToggleAndGIFMiddleFrame() throws {
+        // 1. MediaImageAsset.middleFrameImage returns 50% middle frame for GIFs
+        let f0 = SendableCIImage(image: CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 10, height: 10)))
+        let f1 = SendableCIImage(image: CIImage(color: .green).cropped(to: CGRect(x: 0, y: 0, width: 20, height: 20)))
+        let f2 = SendableCIImage(image: CIImage(color: .blue).cropped(to: CGRect(x: 0, y: 0, width: 30, height: 30)))
+        let gifAsset = MediaImageAsset.animatedGIF(AnimatedGIFAsset(frames: [f0, f1, f2], frameDurations: [0.1, 0.1, 0.1]))
+        XCTAssertTrue(gifAsset.isAnimatedGIF)
+        XCTAssertEqual(gifAsset.middleFrameImage?.extent.width, 20)
+
+        let staticAsset = MediaImageAsset.staticImage(f0)
+        XCTAssertFalse(staticAsset.isAnimatedGIF)
+        XCTAssertEqual(staticAsset.middleFrameImage?.extent.width, 10)
+
+        // 2. Layer hotkey assignment, conflict detection (built-in / scene / layer), override, and visibility toggle
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild36Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        state.addTextOverlay(scope: .scene)
+        state.addShapeOverlay(scope: .global)
+
+        let sceneLayer = try XCTUnwrap(state.editableScene.layers.first)
+        let globalLayer = try XCTUnwrap(state.activeProfile.globalLayers.first)
+        XCTAssertTrue(sceneLayer.isVisible)
+        XCTAssertTrue(globalLayer.isVisible)
+
+        // Built-in ⌘W cannot be overridden
+        let cmdW = SoundEffectHotkey(keyCode: 13, modifierMask: SoundEffectHotkey.commandBit, keyLabel: "W")
+        XCTAssertEqual(
+            state.setLayerHotkey(id: sceneLayer.id, scope: .scene, hotkey: cmdW, overrideConflict: true),
+            .builtIn(description: "Close Window")
+        )
+
+        // Assign ⌘⌥L to sceneLayer
+        let cmdOptL = SoundEffectHotkey(
+            keyCode: 37,
+            modifierMask: SoundEffectHotkey.commandBit | SoundEffectHotkey.optionBit,
+            keyLabel: "L"
+        )
+        XCTAssertNil(state.setLayerHotkey(id: sceneLayer.id, scope: .scene, hotkey: cmdOptL))
+        XCTAssertEqual(state.editableScene.layers.first(where: { $0.id == sceneLayer.id })?.hotkey, cmdOptL)
+
+        // Round-trip Codable preserves VideoLayer.hotkey
+        let encodedLayer = try JSONEncoder().encode(try XCTUnwrap(state.editableScene.layers.first(where: { $0.id == sceneLayer.id })))
+        let decodedLayer = try JSONDecoder().decode(VideoLayer.self, from: encodedLayer)
+        XCTAssertEqual(decodedLayer.hotkey, cmdOptL)
+
+        // Assigning ⌘⌥L to globalLayer detects conflict with sceneLayer; override moves it
+        let layerConflict = state.setLayerHotkey(id: globalLayer.id, scope: .global, hotkey: cmdOptL, overrideConflict: false)
+        XCTAssertEqual(layerConflict, .layer(id: sceneLayer.id, name: sceneLayer.name))
+
+        XCTAssertNil(state.setLayerHotkey(id: globalLayer.id, scope: .global, hotkey: cmdOptL, overrideConflict: true))
+        XCTAssertNil(state.editableScene.layers.first(where: { $0.id == sceneLayer.id })?.hotkey)
+        XCTAssertEqual(state.activeProfile.globalLayers.first(where: { $0.id == globalLayer.id })?.hotkey, cmdOptL)
+
+        // Pressing ⌘⌥L toggles globalLayer visibility (and ignores key repeat)
+        XCTAssertTrue(state.handleCustomHotkey(keyCode: cmdOptL.keyCode, modifierMask: cmdOptL.modifierMask, isRepeat: false))
+        XCTAssertEqual(state.activeProfile.globalLayers.first(where: { $0.id == globalLayer.id })?.isVisible, false)
+
+        XCTAssertTrue(state.handleCustomHotkey(keyCode: cmdOptL.keyCode, modifierMask: cmdOptL.modifierMask, isRepeat: true))
+        XCTAssertEqual(state.activeProfile.globalLayers.first(where: { $0.id == globalLayer.id })?.isVisible, false)
+
+        XCTAssertTrue(state.handleCustomHotkey(keyCode: cmdOptL.keyCode, modifierMask: cmdOptL.modifierMask, isRepeat: false))
+        XCTAssertEqual(state.activeProfile.globalLayers.first(where: { $0.id == globalLayer.id })?.isVisible, true)
+    }
 }
