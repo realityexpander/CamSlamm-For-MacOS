@@ -908,6 +908,21 @@ private struct OverlayHandleBox: View {
                     Button(layer.isLocked ? "Unlock" : "Lock") {
                         appState.toggleLayerLock(id: layer.id, scope: scope)
                     }
+
+                    Divider()
+
+                    Button("Delete", role: .destructive) {
+                        if isSelected {
+                            appState.deleteSelectedLayer()
+                        } else {
+                            appState.deleteLayers(ids: [layer.id], scope: scope)
+                        }
+                    }
+                    .disabled(
+                        isSelected
+                            ? !appState.selectedLayersInDisplayOrder.contains(where: { !$0.isLocked })
+                            : layer.isLocked
+                    )
                 }
 
             // Crop Mode handles: L-shaped edge-rectangle corners + long rectangle edge bars

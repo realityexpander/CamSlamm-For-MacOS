@@ -51,7 +51,8 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
         CamSlammWindowID.greenScreen,
         CamSlammWindowID.cropSettings,
         CamSlammWindowID.sizeSettings,
-        CamSlammWindowID.movieSettings
+        CamSlammWindowID.movieSettings,
+        CamSlammWindowID.sceneTransitions
     ]
 
     private var panels: [String: NonEscClosablePanel] = [:]
@@ -246,6 +247,12 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
                 title: "Movie Settings",
                 defaultSize: NSSize(width: 440, height: 380),
                 rootView: AnyView(MovieLayerSettingsWindowView(appState: appState))
+            )
+        case CamSlammWindowID.sceneTransitions:
+            return PanelDescriptor(
+                title: "Scene Transitions",
+                defaultSize: NSSize(width: 480, height: 500),
+                rootView: AnyView(SceneTransitionsSettingsWindowView(appState: appState))
             )
         default:
             return nil

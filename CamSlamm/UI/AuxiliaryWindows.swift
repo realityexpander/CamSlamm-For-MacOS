@@ -10,6 +10,7 @@ private enum SceneListRowTarget: Hashable, Sendable {
     case scene(UUID)
     case folderHeader(UUID)
     case topLevelFooter
+    case trashTarget
 }
 
 private struct SceneRowFramesPreferenceKey: PreferenceKey {
@@ -143,15 +144,22 @@ public struct ScenesWindowView: View {
     @Bindable var appState: AppState
     @State private var scenePendingDelete: Scene?
     @State private var hotkeyEditingScene: IdentifiableSceneID?
-    @State private var transitionEditingScene: IdentifiableSceneID?
     @State private var renamingFolderID: UUID?
     @State private var folderRenameDraft: String = ""
+    @State private var renamingSceneID: UUID?
+    @State private var sceneRenameDraft: String = ""
+    @State private var showDuplicateSceneNameAlert: Bool = false
+
+    // Multi-selection state
+    @State private var selectedSceneIDs: Set<UUID> = []
+    @State private var selectionAnchorSceneID: UUID?
 
     // Drag & Drop state
     @State private var rowFrames: [SceneListRowTarget: CGRect] = [:]
     @State private var draggingSceneID: UUID?
     @State private var dragLocation: CGPoint = .zero
     @State private var isOptionCopyDrag: Bool = false
+    @State private var isHoveringTrashDrop: Bool = false
     @State private var currentDropTarget: SceneDropTarget?
     @State private var dragModifierMonitor = SceneDragModifierMonitor()
 
@@ -178,6 +186,43 @@ public struct ScenesWindowView: View {
 
     private func scenes(in folder: SceneFolder) -> [Scene] {
         filteredScenes.filter { $0.folderID == folder.id }
+    }
+
+    private var visibleScenesInOrder: [Scene] {
+        var result: [Scene] = topLevelScenes
+        for folder in appState.activeProfile.sceneFolders where folder.isExpanded || !searchQuery.isEmpty {
+            result.append(contentsOf: scenes(in: folder))
+        }
+        return result
+    }
+
+    private var effectiveSelectedSceneIDs: Set<UUID> {
+        let validIDs = Set(appState.activeProfile.scenes.map(\.id))
+        let pruned = selectedSceneIDs.intersection(validIDs)
+        return pruned.isEmpty ? [appState.editableScene.id] : pruned
+    }
+
+    private var effectiveSelectedScenes: [Scene] {
+        let ids = effectiveSelectedSceneIDs
+        let matched = appState.activeProfile.scenes.filter { ids.contains($0.id) }
+        return matched.isEmpty ? [appState.editableScene] : matched
+    }
+
+    private func draggedSceneIDs(for draggedID: UUID) -> Set<UUID> {
+        if effectiveSelectedSceneIDs.contains(draggedID) && effectiveSelectedSceneIDs.count > 1 {
+            return effectiveSelectedSceneIDs
+        }
+        return [draggedID]
+    }
+
+    private func openTransitionsPanel(for scene: Scene) {
+        selectedSceneIDs = [scene.id]
+        selectionAnchorSceneID = scene.id
+        if appState.editableScene.id != scene.id {
+            appState.selectScene(scene)
+        }
+        appState.sceneTransitionsPanelSceneID = scene.id
+        FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.sceneTransitions, appState: appState)
     }
 
     public var body: some View {
@@ -221,7 +266,7 @@ public struct ScenesWindowView: View {
                         .background(
                             RoundedRectangle(cornerRadius: 6)
                                 .strokeBorder(
-                                    (currentDropTarget?.folderID == nil && currentDropTarget?.beforeSceneID == nil)
+                                    (!isHoveringTrashDrop && currentDropTarget?.folderID == nil && currentDropTarget?.beforeSceneID == nil)
                                         ? Color.accentColor
                                         : Color.secondary.opacity(0.25),
                                     style: StrokeStyle(lineWidth: 1, dash: [4, 3])
@@ -241,65 +286,14 @@ public struct ScenesWindowView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
             }
-            .coordinateSpace(name: "scenesList")
-            .onPreferenceChange(SceneRowFramesPreferenceKey.self) { frames in
-                rowFrames = frames
-            }
-            .overlay(alignment: .topLeading) {
-                // Dividing-line drop insertion indicator
-                if draggingSceneID != nil, let y = currentDropTarget?.indicatorY {
-                    HStack(spacing: 0) {
-                        Circle()
-                            .fill(isOptionCopyDrag ? Color.green : Color.accentColor)
-                            .frame(width: 6, height: 6)
-                        Rectangle()
-                            .fill(isOptionCopyDrag ? Color.green : Color.accentColor)
-                            .frame(height: 2)
-                    }
-                    .padding(.horizontal, 8)
-                    .offset(y: max(0, y - 3))
-                    .allowsHitTesting(false)
-                }
-            }
-            .overlay(alignment: .topLeading) {
-                // Floating drag badge (with green "+" icon while holding Option)
-                if let draggedID = draggingSceneID,
-                   let draggedScene = appState.activeProfile.scenes.first(where: { $0.id == draggedID }) {
-                    HStack(spacing: 6) {
-                        if isOptionCopyDrag {
-                            Image(systemName: "plus.circle.fill")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(.white, .green)
-                        } else {
-                            Image(systemName: iconForSourceMode(draggedScene.sourceMode))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Text(isOptionCopyDrag ? "Copy \(draggedScene.name)" : draggedScene.name)
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(.ultraThinMaterial)
-                            .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(isOptionCopyDrag ? Color.green : Color.accentColor, lineWidth: 1)
-                    )
-                    .offset(x: max(8, dragLocation.x + 12), y: max(4, dragLocation.y - 14))
-                    .allowsHitTesting(false)
-                }
-            }
 
             Divider()
 
             HStack(spacing: 8) {
                 Button {
                     appState.createEmptyScene()
+                    selectedSceneIDs = [appState.editableScene.id]
+                    selectionAnchorSceneID = appState.editableScene.id
                 } label: {
                     Image(systemName: "plus")
                 }
@@ -307,6 +301,8 @@ public struct ScenesWindowView: View {
 
                 Button {
                     appState.duplicateCurrentScene()
+                    selectedSceneIDs = [appState.editableScene.id]
+                    selectionAnchorSceneID = appState.editableScene.id
                 } label: {
                     Image(systemName: "plus.square.on.square")
                 }
@@ -320,23 +316,20 @@ public struct ScenesWindowView: View {
                 .help("New Scene Folder")
 
                 Menu {
-                    Button("Save Current Scene...") {
-                        appState.exportSceneToFile()
+                    Button("Save Selected Scene(s) as File(s)…") {
+                        appState.exportScenesAsFiles(effectiveSelectedScenes)
                     }
-                    Button("Open Scene...") {
-                        appState.importSingleSceneFromFile()
+                    Button("Load Scene File(s)...") {
+                        appState.loadSceneFiles()
                     }
                     Divider()
-                    Button("Save All Scenes...") {
-                        appState.exportAllScenesToFile()
-                    }
-                    Button("Open Scenes...") {
-                        appState.importAllScenesFromFile()
+                    Button("Save All Scenes as Files...") {
+                        appState.exportScenesAsFiles(appState.activeProfile.scenes)
                     }
                 } label: {
                     Image(systemName: "doc")
                 }
-                .help("Save or Open Scene Files")
+                .help("Save or Load Scene Files")
 
                 Spacer()
 
@@ -344,21 +337,112 @@ public struct ScenesWindowView: View {
                     scenePendingDelete = appState.editableScene
                 } label: {
                     Image(systemName: "trash")
+                        .foregroundStyle(isHoveringTrashDrop ? Color.white : (appState.activeProfile.scenes.count <= 1 ? Color.secondary.opacity(0.4) : Color.primary))
+                        .padding(4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(isHoveringTrashDrop ? Color.red : Color.clear)
+                        )
                 }
                 .disabled(appState.activeProfile.scenes.count <= 1)
-                .help("Delete Current Scene")
+                .help("Delete Current Scene (or drag scene(s) here to delete immediately)")
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: SceneRowFramesPreferenceKey.self,
+                            value: [.trashTarget: geo.frame(in: .named("scenesList"))]
+                        )
+                    }
+                )
             }
             .padding(8)
         }
+        .coordinateSpace(name: "scenesList")
+        .onPreferenceChange(SceneRowFramesPreferenceKey.self) { frames in
+            rowFrames = frames
+        }
+        .overlay(alignment: .topLeading) {
+            // Dividing-line drop insertion indicator
+            if draggingSceneID != nil, !isHoveringTrashDrop, let y = currentDropTarget?.indicatorY {
+                HStack(spacing: 0) {
+                    Circle()
+                        .fill(isOptionCopyDrag ? Color.green : Color.accentColor)
+                        .frame(width: 6, height: 6)
+                    Rectangle()
+                        .fill(isOptionCopyDrag ? Color.green : Color.accentColor)
+                        .frame(height: 2)
+                }
+                .padding(.horizontal, 8)
+                .offset(y: max(0, y - 3))
+                .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            // Floating drag badge (red trash on hover, green "+" on Option-copy, or scene name)
+            if let draggedID = draggingSceneID,
+               let draggedScene = appState.activeProfile.scenes.first(where: { $0.id == draggedID }) {
+                let count = draggedSceneIDs(for: draggedID).count
+                HStack(spacing: 6) {
+                    if isHoveringTrashDrop && !isOptionCopyDrag {
+                        Image(systemName: "trash.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                    } else if isOptionCopyDrag {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white, .green)
+                    } else {
+                        Image(systemName: iconForSourceMode(draggedScene.sourceMode))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(
+                        (isHoveringTrashDrop && !isOptionCopyDrag)
+                            ? (count > 1 ? "Delete \(count) Scenes" : "Delete \(draggedScene.name)")
+                            : (isOptionCopyDrag ? "Copy \(draggedScene.name)" : (count > 1 ? "\(count) Scenes" : draggedScene.name))
+                    )
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle((isHoveringTrashDrop && !isOptionCopyDrag) ? Color.white : Color.primary)
+                    .lineLimit(1)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill((isHoveringTrashDrop && !isOptionCopyDrag) ? AnyShapeStyle(Color.red) : AnyShapeStyle(.ultraThinMaterial))
+                        .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(
+                            (isHoveringTrashDrop && !isOptionCopyDrag)
+                                ? Color.red
+                                : (isOptionCopyDrag ? Color.green : Color.accentColor),
+                            lineWidth: 1
+                        )
+                )
+                .offset(x: max(8, dragLocation.x + 12), y: max(4, dragLocation.y - 14))
+                .allowsHitTesting(false)
+            }
+        }
         .frame(minWidth: 280, minHeight: 340)
+        .onAppear {
+            if selectedSceneIDs.isEmpty {
+                selectedSceneIDs = [appState.editableScene.id]
+                selectionAnchorSceneID = appState.editableScene.id
+            }
+        }
+        .onChange(of: appState.editableScene.id) { _, newID in
+            if !selectedSceneIDs.contains(newID) {
+                selectedSceneIDs = [newID]
+                selectionAnchorSceneID = newID
+            }
+        }
         .onDisappear {
             cancelSceneDrag()
         }
         .sheet(item: $hotkeyEditingScene) { item in
             SceneHotkeySheet(appState: appState, sceneID: item.id)
-        }
-        .sheet(item: $transitionEditingScene) { item in
-            SceneTransitionSheet(appState: appState, sceneID: item.id)
         }
         .alert(
             "Delete Scene?",
@@ -375,16 +459,23 @@ public struct ScenesWindowView: View {
                 let id = target.id
                 scenePendingDelete = nil
                 appState.deleteScene(id: id)
+                selectedSceneIDs.remove(id)
             }
             .keyboardShortcut(.defaultAction)
         } message: { target in
             Text("Are you sure you want to delete \(target.name)?")
         }
+        .alert("Scene name exists, choose another name.", isPresented: $showDuplicateSceneNameAlert) {
+            Button("OK") {
+                showDuplicateSceneNameAlert = false
+            }
+            .keyboardShortcut(.defaultAction)
+        }
     }
 
     @ViewBuilder
     private func folderHeaderRow(_ folder: SceneFolder, sceneCount: Int) -> some View {
-        let isDropHighlighted = currentDropTarget?.highlightedFolderID == folder.id
+        let isDropHighlighted = !isHoveringTrashDrop && currentDropTarget?.highlightedFolderID == folder.id
         HStack(spacing: 6) {
             Button {
                 appState.toggleSceneFolderExpanded(id: folder.id)
@@ -465,23 +556,86 @@ public struct ScenesWindowView: View {
         )
     }
 
+    private func handleSceneTap(_ scene: Scene) {
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.command) {
+            var next = effectiveSelectedSceneIDs
+            if next.contains(scene.id) {
+                if next.count > 1 {
+                    next.remove(scene.id)
+                }
+            } else {
+                next.insert(scene.id)
+                appState.selectScene(scene)
+            }
+            selectedSceneIDs = next
+            selectionAnchorSceneID = scene.id
+        } else if flags.contains(.shift) {
+            let ordered = visibleScenesInOrder
+            let anchorID = selectionAnchorSceneID ?? appState.editableScene.id
+            if let aIdx = ordered.firstIndex(where: { $0.id == anchorID }),
+               let bIdx = ordered.firstIndex(where: { $0.id == scene.id }) {
+                let lo = min(aIdx, bIdx)
+                let hi = max(aIdx, bIdx)
+                selectedSceneIDs = Set(ordered[lo...hi].map(\.id))
+            } else {
+                selectedSceneIDs = [scene.id]
+            }
+            appState.selectScene(scene)
+        } else {
+            selectedSceneIDs = [scene.id]
+            selectionAnchorSceneID = scene.id
+            appState.selectScene(scene)
+        }
+    }
+
+    private func commitSceneRename(for scene: Scene) {
+        let result = appState.renameScene(id: scene.id, newName: sceneRenameDraft)
+        switch result {
+        case .renamed, .unchanged, .empty:
+            renamingSceneID = nil
+        case .duplicate:
+            showDuplicateSceneNameAlert = true
+            // Keep renamingSceneID active so the user can enter a unique name or press Esc to cancel
+        }
+    }
+
     @ViewBuilder
     private func sceneRow(_ scene: Scene, indented: Bool) -> some View {
         let isActive = scene.id == appState.editableScene.id
-        let isBeingDragged = draggingSceneID == scene.id
+        let isSelected = effectiveSelectedSceneIDs.contains(scene.id)
+        let isBeingDragged = draggingSceneID.map { draggedSceneIDs(for: $0).contains(scene.id) } ?? false
+        let isRenaming = renamingSceneID == scene.id
+
         HStack(spacing: 6) {
             Image(systemName: iconForSourceMode(scene.sourceMode))
                 .foregroundStyle(.secondary)
                 .frame(width: 16)
 
-            Text(scene.name)
-                .fontWeight(isActive ? .semibold : .regular)
-                .lineLimit(1)
+            if isRenaming {
+                TextField("Scene Name", text: $sceneRenameDraft, onCommit: {
+                    commitSceneRename(for: scene)
+                })
+                .textFieldStyle(.roundedBorder)
+                .font(.subheadline)
+                .onChange(of: sceneRenameDraft) { _, newVal in
+                    if newVal.count > AppState.maxLayerNameLength {
+                        sceneRenameDraft = String(newVal.prefix(AppState.maxLayerNameLength))
+                    }
+                }
+                .onExitCommand {
+                    renamingSceneID = nil
+                }
+            } else {
+                Text(scene.name)
+                    .fontWeight(isActive ? .semibold : .regular)
+                    .lineLimit(1)
+            }
 
             Spacer(minLength: 4)
 
             Button {
-                transitionEditingScene = IdentifiableSceneID(id: scene.id)
+                openTransitionsPanel(for: scene)
             } label: {
                 Image(systemName: "rectangle.on.rectangle.angled")
                     .font(.caption)
@@ -493,7 +647,7 @@ public struct ScenesWindowView: View {
             Button {
                 hotkeyEditingScene = IdentifiableSceneID(id: scene.id)
             } label: {
-                Text(scene.hotkey?.displayString ?? "Key…")
+                Text(scene.hotkey?.displayString ?? "⌘")
                     .font(.caption2.monospaced())
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
@@ -521,16 +675,26 @@ public struct ScenesWindowView: View {
         .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: 6)
-                .fill(isActive ? Color.accentColor.opacity(0.2) : Color.clear)
+                .fill(
+                    isActive
+                        ? Color.accentColor.opacity(0.24)
+                        : (isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+                )
         )
         .opacity(isBeingDragged && !isOptionCopyDrag ? 0.4 : 1.0)
         .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            guard !isRenaming else { return }
+            openTransitionsPanel(for: scene)
+        }
         .onTapGesture {
-            appState.selectScene(scene)
+            guard !isRenaming else { return }
+            handleSceneTap(scene)
         }
         .highPriorityGesture(
             DragGesture(minimumDistance: 5, coordinateSpace: .named("scenesList"))
                 .onChanged { value in
+                    guard !isRenaming else { return }
                     if draggingSceneID == nil {
                         beginSceneDrag(sceneID: scene.id, location: value.location)
                     }
@@ -540,14 +704,30 @@ public struct ScenesWindowView: View {
                         isOptionCopyDrag = optHeld
                         updateDragCursor(optionHeld: optHeld)
                     }
-                    currentDropTarget = computeDropTarget(at: value.location, draggingID: scene.id)
+                    let overTrash: Bool = {
+                        guard !optHeld, let trashRect = rowFrames[.trashTarget] else { return false }
+                        return trashRect.insetBy(dx: -10, dy: -10).contains(value.location)
+                    }()
+                    isHoveringTrashDrop = overTrash
+                    currentDropTarget = overTrash ? nil : computeDropTarget(at: value.location, draggingID: scene.id)
                 }
                 .onEnded { value in
                     guard let draggedID = draggingSceneID else { return }
                     let finalOption = NSEvent.modifierFlags.contains(.option) || isOptionCopyDrag
-                    let target = computeDropTarget(at: value.location, draggingID: draggedID) ?? currentDropTarget
+                    let overTrash: Bool = {
+                        guard !finalOption, let trashRect = rowFrames[.trashTarget] else { return false }
+                        return trashRect.insetBy(dx: -10, dy: -10).contains(value.location)
+                    }()
+                    let target = overTrash ? nil : (computeDropTarget(at: value.location, draggingID: draggedID) ?? currentDropTarget)
+                    let idsToTrash = draggedSceneIDs(for: draggedID)
                     cancelSceneDrag()
-                    if let target {
+                    if overTrash {
+                        appState.deleteScenes(ids: idsToTrash)
+                        selectedSceneIDs.subtract(idsToTrash)
+                        if selectedSceneIDs.isEmpty {
+                            selectedSceneIDs = [appState.editableScene.id]
+                        }
+                    } else if let target {
                         if finalOption {
                             appState.copyScene(
                                 id: draggedID,
@@ -565,14 +745,26 @@ public struct ScenesWindowView: View {
                 }
         )
         .contextMenu {
+            Button("Rename Scene...") {
+                sceneRenameDraft = scene.name
+                renamingSceneID = scene.id
+            }
             Button("Set Transition...") {
-                transitionEditingScene = IdentifiableSceneID(id: scene.id)
+                openTransitionsPanel(for: scene)
             }
             Button("Set Hotkey...") {
                 hotkeyEditingScene = IdentifiableSceneID(id: scene.id)
             }
-            Button("Save Scene to File...") {
-                appState.exportSceneToFile(scene)
+            Divider()
+            Button("Save Selected Scene(s) as File(s)…") {
+                let toExport = effectiveSelectedSceneIDs.contains(scene.id) ? effectiveSelectedScenes : [scene]
+                appState.exportScenesAsFiles(toExport)
+            }
+            Button("Load Scene File(s)...") {
+                appState.loadSceneFiles()
+            }
+            Button("Save All Scenes as Files...") {
+                appState.exportScenesAsFiles(appState.activeProfile.scenes)
             }
             Divider()
             if !appState.activeProfile.sceneFolders.isEmpty {
@@ -616,6 +808,7 @@ public struct ScenesWindowView: View {
     private func beginSceneDrag(sceneID: UUID, location: CGPoint) {
         draggingSceneID = sceneID
         dragLocation = location
+        isHoveringTrashDrop = false
         let optHeld = NSEvent.modifierFlags.contains(.option)
         isOptionCopyDrag = optHeld
         updateDragCursor(optionHeld: optHeld)
@@ -635,6 +828,7 @@ public struct ScenesWindowView: View {
         draggingSceneID = nil
         currentDropTarget = nil
         isOptionCopyDrag = false
+        isHoveringTrashDrop = false
         NSCursor.arrow.set()
     }
 
@@ -1029,274 +1223,419 @@ private struct TransitionSecondsTextField: NSViewRepresentable {
     }
 }
 
-private struct SceneTransitionSheet: View {
+public struct SceneTransitionsSettingsWindowView: View {
     @Bindable var appState: AppState
-    let sceneID: UUID
-    @Environment(\.dismiss) private var dismiss
 
+    @State private var lockedSceneID: UUID?
+    @State private var baselineIn: SceneTransitionConfig = .none
+    @State private var baselineOut: SceneTransitionConfig = .none
     @State private var draftIn: SceneTransitionConfig = .none
     @State private var draftOut: SceneTransitionConfig = .none
     @State private var previewPhase: SceneTransitionPhase = .in
     @State private var previewStartTime: TimeInterval = Date().timeIntervalSinceReferenceDate
     @State private var isPlayingPreview: Bool = false
+    @State private var isPromptingUnapplied: Bool = false
 
-    private var scene: Scene? {
-        appState.activeProfile.scenes.first(where: { $0.id == sceneID })
+    public init(appState: AppState) {
+        self.appState = appState
+    }
+
+    private var lockedScene: Scene? {
+        guard let id = lockedSceneID else { return nil }
+        return appState.activeProfile.scenes.first(where: { $0.id == id })
+    }
+
+    private var isDirty: Bool {
+        draftIn != baselineIn || draftOut != baselineOut
     }
 
     private var activePreviewConfig: SceneTransitionConfig {
         previewPhase == .in ? draftIn : draftOut
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            // Header
-            HStack(spacing: 10) {
-                Image(systemName: "rectangle.on.rectangle.angled")
-                    .font(.title3)
-                    .foregroundStyle(Color.accentColor)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Scene Transitions")
-                        .font(.headline)
-                    Text(scene?.name ?? "Scene")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-
-            Divider()
-
-            // In & Out Transition Controls
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
-                GridRow {
-                    Text("In Transition:")
-                        .font(.subheadline.weight(.medium))
-                        .frame(width: 96, alignment: .trailing)
-
-                    Picker("", selection: Binding(
-                        get: { draftIn.kind },
-                        set: { newKind in
-                            draftIn.kind = newKind
-                            if newKind != .none && draftIn.durationSeconds <= 0.0001 {
-                                draftIn.durationSeconds = 0.5
-                            }
-                            triggerPreview(phase: .in)
-                        }
-                    )) {
-                        ForEach(SceneTransitionKind.allCases, id: \.self) { kind in
-                            Text(kind.displayName(for: .in)).tag(kind)
-                        }
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let scene = lockedScene {
+                // Header
+                HStack(spacing: 10) {
+                    Image(systemName: "rectangle.on.rectangle.angled")
+                        .font(.title3)
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Scene Transitions")
+                            .font(.headline)
+                        Text(scene.name)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                     }
-                    .labelsHidden()
-                    .frame(width: 140)
+                    Spacer()
+                }
 
-                    HStack(spacing: 4) {
-                        TransitionSecondsTextField(
-                            value: draftIn.durationSeconds,
-                            isDisabled: draftIn.kind == .none
-                        ) { newDuration, replay in
-                            draftIn.durationSeconds = newDuration
-                            if replay {
+                Divider()
+
+                // In & Out Transition Controls
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
+                    GridRow {
+                        Text("In Transition:")
+                            .font(.subheadline.weight(.medium))
+                            .frame(width: 96, alignment: .trailing)
+
+                        Picker("", selection: Binding(
+                            get: { draftIn.kind },
+                            set: { newKind in
+                                draftIn.kind = newKind
+                                if newKind != .none && draftIn.durationSeconds <= 0.0001 {
+                                    draftIn.durationSeconds = 0.5
+                                }
                                 triggerPreview(phase: .in)
                             }
-                        }
-                        .frame(width: 66, height: 22)
-                        Text("sec")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Button("Preview") {
-                        triggerPreview(phase: .in)
-                    }
-                    .controlSize(.small)
-                }
-
-                GridRow {
-                    Text("Out Transition:")
-                        .font(.subheadline.weight(.medium))
-                        .frame(width: 96, alignment: .trailing)
-
-                    Picker("", selection: Binding(
-                        get: { draftOut.kind },
-                        set: { newKind in
-                            draftOut.kind = newKind
-                            if newKind != .none && draftOut.durationSeconds <= 0.0001 {
-                                draftOut.durationSeconds = 0.5
+                        )) {
+                            ForEach(SceneTransitionKind.allCases, id: \.self) { kind in
+                                Text(kind.displayName(for: .in)).tag(kind)
                             }
-                            triggerPreview(phase: .out)
                         }
-                    )) {
-                        ForEach(SceneTransitionKind.allCases, id: \.self) { kind in
-                            Text(kind.displayName(for: .out)).tag(kind)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 140)
+                        .labelsHidden()
+                        .frame(minWidth: 130, maxWidth: 160)
 
-                    HStack(spacing: 4) {
-                        TransitionSecondsTextField(
-                            value: draftOut.durationSeconds,
-                            isDisabled: draftOut.kind == .none
-                        ) { newDuration, replay in
-                            draftOut.durationSeconds = newDuration
-                            if replay {
+                        HStack(spacing: 4) {
+                            TransitionSecondsTextField(
+                                value: draftIn.durationSeconds,
+                                isDisabled: draftIn.kind == .none
+                            ) { newDuration, replay in
+                                draftIn.durationSeconds = newDuration
+                                if replay {
+                                    triggerPreview(phase: .in)
+                                }
+                            }
+                            .frame(width: 66, height: 22)
+                            Text("sec")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Button("Preview") {
+                            triggerPreview(phase: .in)
+                        }
+                        .controlSize(.small)
+                    }
+
+                    GridRow {
+                        Text("Out Transition:")
+                            .font(.subheadline.weight(.medium))
+                            .frame(width: 96, alignment: .trailing)
+
+                        Picker("", selection: Binding(
+                            get: { draftOut.kind },
+                            set: { newKind in
+                                draftOut.kind = newKind
+                                if newKind != .none && draftOut.durationSeconds <= 0.0001 {
+                                    draftOut.durationSeconds = 0.5
+                                }
                                 triggerPreview(phase: .out)
                             }
+                        )) {
+                            ForEach(SceneTransitionKind.allCases, id: \.self) { kind in
+                                Text(kind.displayName(for: .out)).tag(kind)
+                            }
                         }
-                        .frame(width: 66, height: 22)
-                        Text("sec")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                        .labelsHidden()
+                        .frame(minWidth: 130, maxWidth: 160)
 
-                    Button("Preview") {
-                        triggerPreview(phase: .out)
+                        HStack(spacing: 4) {
+                            TransitionSecondsTextField(
+                                value: draftOut.durationSeconds,
+                                isDisabled: draftOut.kind == .none
+                            ) { newDuration, replay in
+                                draftOut.durationSeconds = newDuration
+                                if replay {
+                                    triggerPreview(phase: .out)
+                                }
+                            }
+                            .frame(width: 66, height: 22)
+                            Text("sec")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Button("Preview") {
+                            triggerPreview(phase: .out)
+                        }
+                        .controlSize(.small)
                     }
-                    .controlSize(.small)
                 }
-            }
 
-            // Live Real-Time Transition Preview
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Picker("Preview", selection: $previewPhase) {
-                        Text("In Transition").tag(SceneTransitionPhase.in)
-                        Text("Out Transition").tag(SceneTransitionPhase.out)
+                // Live Real-Time Transition Preview (resizable)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Picker("Preview", selection: $previewPhase) {
+                            Text("In Transition").tag(SceneTransitionPhase.in)
+                            Text("Out Transition").tag(SceneTransitionPhase.out)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 220)
+                        .onChange(of: previewPhase) { _, newPhase in
+                            triggerPreview(phase: newPhase)
+                        }
+
+                        Spacer()
+
+                        Button {
+                            triggerPreview(phase: previewPhase)
+                        } label: {
+                            Label("Replay", systemImage: "arrow.counterclockwise")
+                        }
+                        .controlSize(.small)
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 220)
-                    .onChange(of: previewPhase) { _, newPhase in
-                        triggerPreview(phase: newPhase)
+
+                    TimelineView(.animation(paused: !isPlayingPreview)) { context in
+                        let now = context.date.timeIntervalSinceReferenceDate
+                        let cfg = activePreviewConfig
+                        let duration = cfg.isActive ? cfg.durationSeconds : 0.0
+                        let elapsed = isPlayingPreview ? max(0.0, now - previewStartTime) : duration
+                        let rawProgress: Double = duration > 0 ? min(1.0, elapsed / duration) : 1.0
+                        let easedProgress = TransitionEasing.easeInOut.evaluate(rawProgress)
+                        let clampedElapsed = min(duration, elapsed)
+                        let transitionLabel = cfg.isActive
+                            ? "\(cfg.kind.displayName(for: previewPhase)) • \(SceneTransitionConfig.formatDuration(cfg.durationSeconds))s"
+                            : "Cut"
+
+                        VStack(spacing: 6) {
+                            GeometryReader { geo in
+                                let size = geo.size
+                                let transform = SceneTransitionTransform.evaluate(
+                                    kind: cfg.kind,
+                                    phase: previewPhase,
+                                    progress: easedProgress,
+                                    size: size,
+                                    yAxisPointsUp: false
+                                )
+
+                                ZStack {
+                                    // Underlying card: A (Outgoing) for In Transition; B (Incoming) for Out Transition
+                                    previewSceneCard(
+                                        title: previewPhase == .in ? "A" : "B",
+                                        subtitle: previewPhase == .in ? "Outgoing" : "Incoming",
+                                        colors: [Color(red: 0.16, green: 0.18, blue: 0.25), Color(red: 0.24, green: 0.22, blue: 0.36)]
+                                    )
+
+                                    // Animated card: B (Incoming) for In Transition; A (Outgoing) for Out Transition
+                                    previewSceneCard(
+                                        title: previewPhase == .in ? "B" : "A",
+                                        subtitle: transitionLabel,
+                                        colors: [Color(red: 0.09, green: 0.42, blue: 0.72), Color(red: 0.07, green: 0.58, blue: 0.56)]
+                                    )
+                                    .offset(x: transform.offsetX, y: transform.offsetY)
+                                    .opacity(Double(transform.opacity))
+                                }
+                                .frame(width: size.width, height: size.height)
+                                .clipped()
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .strokeBorder(Color.secondary.opacity(0.35), lineWidth: 1)
+                                )
+                            }
+                            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                            // Hide progress bar for Cut transitions
+                            if cfg.isActive {
+                                HStack(spacing: 8) {
+                                    ProgressView(value: rawProgress, total: 1.0)
+                                        .progressViewStyle(.linear)
+
+                                    Text("\(String(format: "%.1f", clampedElapsed))s / \(SceneTransitionConfig.formatDuration(duration))s")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 96, alignment: .trailing)
+                                }
+                            }
+                        }
+                        .onChange(of: rawProgress >= 1.0) { _, finished in
+                            if finished && isPlayingPreview {
+                                isPlayingPreview = false
+                            }
+                        }
                     }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.secondary.opacity(0.08))
+                )
+
+                Text("Time format: SS.s (0.0–60.0 sec). Use ↑/↓ for ±0.1s and ⇧↑/⇧↓ for ±1.0s.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Divider()
+
+                HStack(spacing: 8) {
+                    Button("Revert ⌘R") {
+                        revertEdits()
+                    }
+                    .disabled(!isDirty)
 
                     Spacer()
 
-                    Button {
-                        triggerPreview(phase: previewPhase)
-                    } label: {
-                        Label("Replay", systemImage: "arrow.counterclockwise")
+                    Button("Discard - esc") {
+                        discardAndClose()
                     }
-                    .controlSize(.small)
-                }
 
-                TimelineView(.animation(paused: !isPlayingPreview)) { context in
-                    let now = context.date.timeIntervalSinceReferenceDate
-                    let cfg = activePreviewConfig
-                    let duration = cfg.isActive ? cfg.durationSeconds : 0.0
-                    let elapsed = isPlayingPreview ? max(0.0, now - previewStartTime) : duration
-                    let rawProgress: Double = duration > 0 ? min(1.0, elapsed / duration) : 1.0
-                    let easedProgress = TransitionEasing.easeInOut.evaluate(rawProgress)
-                    let clampedElapsed = min(duration, elapsed)
-
-                    VStack(spacing: 6) {
-                        GeometryReader { geo in
-                            let size = geo.size
-                            let transform = SceneTransitionTransform.evaluate(
-                                kind: cfg.kind,
-                                phase: previewPhase,
-                                progress: easedProgress,
-                                size: size,
-                                yAxisPointsUp: false
-                            )
-
-                            ZStack {
-                                // Underlying scene card (Previous Scene for In; Next Scene for Out)
-                                previewSceneCard(
-                                    title: previewPhase == .in ? "Previous Scene" : "Next Scene",
-                                    subtitle: previewPhase == .in ? "Outgoing" : "Incoming",
-                                    colors: [Color(red: 0.16, green: 0.18, blue: 0.25), Color(red: 0.24, green: 0.22, blue: 0.36)]
-                                )
-
-                                // Animated current scene card
-                                previewSceneCard(
-                                    title: scene?.name ?? "Current Scene",
-                                    subtitle: cfg.isActive
-                                        ? "\(cfg.kind.displayName(for: previewPhase)) • \(SceneTransitionConfig.formatDuration(cfg.durationSeconds))s"
-                                        : "Cut (No Transition)",
-                                    colors: [Color(red: 0.09, green: 0.42, blue: 0.72), Color(red: 0.07, green: 0.58, blue: 0.56)]
-                                )
-                                .offset(x: transform.offsetX, y: transform.offsetY)
-                                .opacity(Double(transform.opacity))
-                            }
-                            .frame(width: size.width, height: size.height)
-                            .clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .strokeBorder(Color.secondary.opacity(0.35), lineWidth: 1)
-                            )
-                        }
-                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
-
-                        HStack(spacing: 8) {
-                            ProgressView(value: rawProgress, total: 1.0)
-                                .progressViewStyle(.linear)
-
-                            Text(
-                                cfg.isActive
-                                    ? "\(String(format: "%.1f", clampedElapsed))s / \(SceneTransitionConfig.formatDuration(duration))s"
-                                    : "Cut (0.0s)"
-                            )
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(width: 96, alignment: .trailing)
-                        }
+                    Button("Apply ⇧⏎") {
+                        applyAndClose()
                     }
-                    .onChange(of: rawProgress >= 1.0) { _, finished in
-                        if finished && isPlayingPreview {
-                            isPlayingPreview = false
-                        }
-                    }
+                    .buttonStyle(.borderedProminent)
                 }
-            }
-            .padding(10)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.secondary.opacity(0.08))
-            )
-
-            Text("Time format: SS.s (0.0–60.0 sec). Use ↑/↓ for ±0.1s and ⇧↑/⇧↓ for ±1.0s.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            Divider()
-
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) {
-                    dismiss()
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: "rectangle.on.rectangle.angled")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("No scene selected.")
+                        .font(.headline)
+                    Text("Select a scene in the Scenes panel to edit its transitions.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .keyboardShortcut(.cancelAction)
-
-                Button("OK") {
-                    appState.setSceneTransitions(
-                        id: sceneID,
-                        inTransition: draftIn,
-                        outTransition: draftOut
-                    )
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(18)
-        .frame(width: 470)
+        .padding(16)
+        .frame(minWidth: 440, minHeight: 430)
         .onAppear {
-            if let current = scene {
-                draftIn = current.inTransition
-                draftOut = current.outTransition
-                if !draftIn.isActive && draftOut.isActive {
-                    previewPhase = .out
-                } else {
-                    previewPhase = .in
-                }
-                triggerPreview(phase: previewPhase)
+            let initialID = appState.sceneTransitionsPanelSceneID ?? appState.editableScene.id
+            loadScene(id: initialID)
+            installPanelHandlers()
+        }
+        .onDisappear {
+            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.sceneTransitions, handler: nil)
+            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.sceneTransitions, handler: nil)
+        }
+        .onChange(of: appState.sceneTransitionsPanelSceneID) { _, newID in
+            guard let newID else { return }
+            handleSceneTargetChange(to: newID)
+        }
+        .onChange(of: appState.editableScene.id) { _, newID in
+            handleSceneTargetChange(to: newID)
+        }
+        .onChange(of: lockedScene?.name) { _, _ in
+            updatePanelTitle()
+        }
+        .onChange(of: appState.undoRevision) { _, _ in
+            if let id = lockedSceneID {
+                reloadFromStore(id: id)
             }
         }
+    }
+
+    private func installPanelHandlers() {
+        FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.sceneTransitions) {
+            if isDirty {
+                resolveUnappliedEditsForCurrentScene()
+            }
+            return true
+        }
+        FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.sceneTransitions) { event in
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 53 && flags.isEmpty {
+                discardAndClose()
+                return true
+            }
+            if (event.keyCode == 36 || event.keyCode == 76) && flags == .shift {
+                applyAndClose()
+                return true
+            }
+            if flags == .command && event.charactersIgnoringModifiers?.lowercased() == "r" {
+                revertEdits()
+                return true
+            }
+            return false
+        }
+    }
+
+    private func handleSceneTargetChange(to newID: UUID) {
+        guard newID != lockedSceneID else { return }
+        guard appState.activeProfile.scenes.contains(where: { $0.id == newID }) else { return }
+        if isDirty {
+            resolveUnappliedEditsForCurrentScene()
+        }
+        loadScene(id: newID)
+    }
+
+    private func resolveUnappliedEditsForCurrentScene() {
+        guard !isPromptingUnapplied, let prevID = lockedSceneID else { return }
+        isPromptingUnapplied = true
+        defer { isPromptingUnapplied = false }
+
+        let sceneName = appState.activeProfile.scenes.first(where: { $0.id == prevID })?.name ?? "Scene"
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Unapplied Transition Edits"
+        alert.informativeText = "There are unapplied transition edits for scene \(sceneName). Do you want to Discard or Apply them?"
+        alert.addButton(withTitle: "Apply")
+        alert.addButton(withTitle: "Discard")
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            appState.setSceneTransitions(id: prevID, inTransition: draftIn, outTransition: draftOut)
+            baselineIn = draftIn
+            baselineOut = draftOut
+        } else {
+            draftIn = baselineIn
+            draftOut = baselineOut
+        }
+    }
+
+    private func loadScene(id: UUID) {
+        lockedSceneID = id
+        appState.sceneTransitionsPanelSceneID = id
+        reloadFromStore(id: id)
+        updatePanelTitle()
+    }
+
+    private func reloadFromStore(id: UUID) {
+        guard let current = appState.activeProfile.scenes.first(where: { $0.id == id }) else { return }
+        baselineIn = current.inTransition
+        baselineOut = current.outTransition
+        draftIn = current.inTransition
+        draftOut = current.outTransition
+        if !draftIn.isActive && draftOut.isActive {
+            previewPhase = .out
+        } else {
+            previewPhase = .in
+        }
+        triggerPreview(phase: previewPhase)
+    }
+
+    private func updatePanelTitle() {
+        if let name = lockedScene?.name {
+            FloatingPanelManager.shared.setPanelTitle("Scene Transitions for \(name)", for: CamSlammWindowID.sceneTransitions)
+        } else {
+            FloatingPanelManager.shared.setPanelTitle("Scene Transitions", for: CamSlammWindowID.sceneTransitions)
+        }
+    }
+
+    private func revertEdits() {
+        draftIn = baselineIn
+        draftOut = baselineOut
+        triggerPreview(phase: previewPhase)
+    }
+
+    private func discardAndClose() {
+        draftIn = baselineIn
+        draftOut = baselineOut
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.sceneTransitions)
+    }
+
+    private func applyAndClose() {
+        if let id = lockedSceneID {
+            appState.setSceneTransitions(id: id, inTransition: draftIn, outTransition: draftOut)
+            baselineIn = draftIn
+            baselineOut = draftOut
+        }
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.sceneTransitions)
     }
 
     @ViewBuilder
@@ -1305,12 +1644,12 @@ private struct SceneTransitionSheet: View {
             LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
             VStack(spacing: 4) {
                 Text(title)
-                    .font(.headline)
+                    .font(.system(size: 32, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.85))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.9))
                     .lineLimit(1)
             }
             .padding(10)

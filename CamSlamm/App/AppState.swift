@@ -99,6 +99,8 @@ public final class AppState {
     public var pendingLayerSettingsRequest: PendingLayerSettingsRequest?
     /// When non-nil, the Green Screen Settings floating panel targets this camera's CameraEffectConfig instead of a compositing layer.
     public var greenScreenPanelCameraID: String?
+    /// Tracks the scene ID targeted by the sticky Scene Transitions floating panel.
+    public var sceneTransitionsPanelSceneID: UUID?
     public private(set) var screenRecordingGranted: Bool = false
     public var statusBannerMessage: String?
     public var isHeadphoneMonitoringEnabled: Bool = false
@@ -681,6 +683,82 @@ public final class AppState {
         }
     }
 
+    /// Exports 1 scene via `NSSavePanel`, or multiple scenes as individual `.camslammscene` files in a chosen folder.
+    public func exportScenesAsFiles(_ scenes: [Scene]) {
+        let targets = scenes.isEmpty ? [editableScene] : scenes
+        if targets.count == 1, let single = targets.first {
+            exportSceneToFile(single)
+            return
+        }
+
+        let panel = NSOpenPanel()
+        panel.title = "Choose Folder to Save \(targets.count) Scene Files"
+        panel.prompt = "Save Here"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let dirURL = panel.url else { return }
+
+        var savedCount = 0
+        var usedNames: Set<String> = []
+        do {
+            for scene in targets {
+                let rawBase = StudioDocumentExporter.sanitizedFilename(scene.name, fallback: "CamSlammScene")
+                var candidate = rawBase
+                var suffix = 2
+                while usedNames.contains(candidate.lowercased()) {
+                    candidate = "\(rawBase)-\(suffix)"
+                    suffix += 1
+                }
+                usedNames.insert(candidate.lowercased())
+                let fileURL = dirURL.appendingPathComponent("\(candidate).\(CamSlammSceneDocument.fileExtension)")
+                let data = try StudioDocumentExporter.encodeScene(scene)
+                try data.write(to: fileURL, options: .atomic)
+                savedCount += 1
+            }
+            statusBannerMessage = "Saved \(savedCount) scene file(s) to \(dirURL.lastPathComponent)."
+        } catch {
+            statusBannerMessage = "Save scene files failed: \(error.localizedDescription)"
+        }
+    }
+
+    /// Loads one or more `.camslammscene` files (and also supports `.camslammscenes` collection files).
+    public func loadSceneFiles() {
+        let panel = NSOpenPanel()
+        panel.title = "Load Scene File(s)"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [
+            StudioDocumentExporter.sceneContentType,
+            StudioDocumentExporter.sceneCollectionContentType,
+            .json
+        ]
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+
+        var loadedCount = 0
+        var lastError: String?
+        for url in panel.urls {
+            do {
+                let data = try Data(contentsOf: url)
+                if let _ = try? importScene(from: data) {
+                    loadedCount += 1
+                } else {
+                    let imported = try importSceneCollection(from: data, replaceExisting: false)
+                    loadedCount += imported.count
+                }
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+        if loadedCount > 0 {
+            statusBannerMessage = "Loaded \(loadedCount) scene(s)."
+        } else if let lastError {
+            statusBannerMessage = "Load scene files failed: \(lastError)"
+        }
+    }
+
     // MARK: - Scenes (⌘B, ⌘D, ⇧⌘L, ⌘←, ⌘→, ⌘⌫)
 
     public func selectScene(_ scene: Scene) {
@@ -1166,6 +1244,80 @@ public final class AppState {
         if editableScene.id == id, let fallback = profile.scenes.first {
             selectScene(fallback)
         }
+    }
+
+    /// Deletes one or more scenes immediately (undoable, no confirmation — used by drag-to-trash),
+    /// always preserving at least one scene in the profile.
+    @discardableResult
+    public func deleteScenes(ids: Set<UUID>) -> Int {
+        guard activeProfile.scenes.count > 1, !ids.isEmpty else { return 0 }
+        var deletable = ids.intersection(Set(activeProfile.scenes.map(\.id)))
+        guard !deletable.isEmpty else { return 0 }
+        if deletable.count >= activeProfile.scenes.count,
+           let survivor = activeProfile.scenes.first {
+            deletable.remove(survivor.id)
+        }
+        guard !deletable.isEmpty else { return 0 }
+        recordUndoSnapshot()
+        var profile = activeProfile
+        let activeWasDeleted = deletable.contains(editableScene.id)
+        profile.scenes.removeAll { deletable.contains($0.id) }
+        activeProfile = profile
+        if activeWasDeleted, let fallback = profile.scenes.first {
+            selectScene(fallback)
+        }
+        return deletable.count
+    }
+
+    public enum SceneRenameResult: Equatable, Sendable {
+        case renamed(String)
+        case unchanged
+        case empty
+        case duplicate
+    }
+
+    public static func clampedSceneName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count > maxLayerNameLength {
+            return String(trimmed.prefix(maxLayerNameLength))
+        }
+        return trimmed
+    }
+
+    public func isSceneNameDuplicate(_ name: String, excludingSceneID: UUID? = nil) -> Bool {
+        let target = Self.clampedSceneName(name).lowercased()
+        guard !target.isEmpty else { return false }
+        return activeProfile.scenes.contains { scene in
+            scene.id != excludingSceneID &&
+            scene.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target
+        }
+    }
+
+    @discardableResult
+    public func renameScene(id: UUID, newName: String) -> SceneRenameResult {
+        let trimmed = Self.clampedSceneName(newName)
+        guard !trimmed.isEmpty else {
+            return .empty
+        }
+        var profile = activeProfile
+        guard let idx = profile.scenes.firstIndex(where: { $0.id == id }) else {
+            return .unchanged
+        }
+        if profile.scenes[idx].name == trimmed {
+            return .unchanged
+        }
+        if isSceneNameDuplicate(trimmed, excludingSceneID: id) {
+            return .duplicate
+        }
+        recordUndoSnapshot()
+        profile.scenes[idx].name = trimmed
+        if editableScene.id == id {
+            _ = presentation.updateEditableScene(ignoreLock: true) { scene in
+                scene.name = trimmed
+            }
+        }
+        activeProfile = profile
+        return .renamed(trimmed)
     }
 
     public func toggleLockCurrentScene() {

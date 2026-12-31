@@ -2380,4 +2380,48 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertEqual(decodedItem.customAutoThumbnailPrompts?[AIImageProvider.gemini.rawValue], "VIDEO_GEMINI_PROMPT")
         XCTAssertEqual(decodedItem.customAutoThumbnailPrompts?[AIImageProvider.openAI.rawValue], "VIDEO_OPENAI_PROMPT")
     }
+
+    @MainActor
+    func testBuild48SceneRenameMultiDeleteAndTransitionsPanel() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild48Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        state.createEmptyScene()
+        state.createEmptyScene()
+        XCTAssertEqual(state.activeProfile.scenes.count, 3)
+
+        let scene1 = state.activeProfile.scenes[0]
+        let scene2 = state.activeProfile.scenes[1]
+        let scene3 = state.activeProfile.scenes[2]
+
+        // 1. Unique scene rename validation (empty, case-insensitive duplicate, 128-char clamp, undo)
+        XCTAssertEqual(state.renameScene(id: scene2.id, newName: "   "), .empty)
+        XCTAssertEqual(state.renameScene(id: scene2.id, newName: scene1.name.uppercased()), .duplicate)
+        XCTAssertEqual(state.activeProfile.scenes[1].name, scene2.name)
+
+        let overlong = String(repeating: "S", count: 150)
+        let renamed = state.renameScene(id: scene2.id, newName: overlong)
+        XCTAssertEqual(renamed, .renamed(String(repeating: "S", count: 128)))
+        XCTAssertEqual(state.activeProfile.scenes[1].name.count, 128)
+
+        state.undo()
+        XCTAssertEqual(state.activeProfile.scenes[1].name, scene2.name)
+
+        // 2. Multi-scene delete (undoable, always preserves at least 1 scene)
+        let deletedCount = state.deleteScenes(ids: [scene1.id, scene2.id, scene3.id])
+        XCTAssertEqual(deletedCount, 2)
+        XCTAssertEqual(state.activeProfile.scenes.count, 1)
+        XCTAssertEqual(state.activeProfile.scenes.first?.id, scene1.id)
+
+        state.undo()
+        XCTAssertEqual(state.activeProfile.scenes.count, 3)
+
+        // 3. Scene Transitions registered as a sticky floating panel
+        XCTAssertTrue(FloatingPanelManager.shared.isFloatingPanel(CamSlammWindowID.sceneTransitions))
+        state.sceneTransitionsPanelSceneID = scene2.id
+        XCTAssertEqual(state.sceneTransitionsPanelSceneID, scene2.id)
+    }
 }
