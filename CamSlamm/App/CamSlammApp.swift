@@ -6,8 +6,8 @@ struct CamSlammApp: App {
     @State private var appState = AppState()
 
     var body: some SwiftUI.Scene {
-        // Main Studio Window
-        WindowGroup("CamSlamm", id: CamSlammWindowID.main) {
+        // Main Studio Window (single instance, non-closable)
+        Window("CamSlamm", id: CamSlammWindowID.main) {
             MainStudioWindowView(appState: appState)
         }
         .commands {
@@ -45,6 +45,9 @@ private struct CamSlammCommands: Commands {
                 AppUpdateChecker.shared.presentCheckForUpdatesUI()
             }
         }
+
+        // Remove "New CamSlamm Window" since Main Studio is a single non-closable window.
+        CommandGroup(replacing: .newItem) {}
 
         // Replace macOS File -> Save so ⌘S cleanly triggers Screen Share Mode.
         CommandGroup(replacing: .saveItem) {
@@ -89,14 +92,18 @@ private struct CamSlammCommands: Commands {
             Divider()
 
             Button("New Profile...") {
-                let created = appState.createProfile(name: "Channel \(appState.profiles.count + 1)")
+                let created = appState.createProfile(name: "Profile \(appState.profiles.count + 1)")
                 appState.inspectedProfileID = created.id
                 openWindow(id: CamSlammWindowID.profileInfo)
             }
-            Button("Save Profile...") {
+            Button("Choose Profile...") {
+                appState.openPreferences(tab: .profiles)
+                openWindow(id: CamSlammWindowID.preferences)
+            }
+            Button("Save Profile to file...") {
                 appState.exportActiveProfileToFile()
             }
-            Button("Open Profile...") {
+            Button("Open Profile from file...") {
                 appState.importProfileFromFile()
             }
 

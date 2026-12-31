@@ -200,7 +200,7 @@ public struct MainStudioWindowView: View {
                 }
                 Divider()
                 Button("New Profile...") {
-                    let created = appState.createProfile(name: "Channel \(appState.profiles.count + 1)")
+                    let created = appState.createProfile(name: "Profile \(appState.profiles.count + 1)")
                     appState.inspectedProfileID = created.id
                     openWindow(id: CamSlammWindowID.profileInfo)
                 }
@@ -212,10 +212,10 @@ public struct MainStudioWindowView: View {
                     _ = appState.duplicateProfile(id: appState.activeProfileID)
                 }
                 Divider()
-                Button("Save Profile...") {
+                Button("Save Profile to file...") {
                     appState.exportActiveProfileToFile()
                 }
-                Button("Open Profile...") {
+                Button("Open Profile from file...") {
                     appState.importProfileFromFile()
                 }
                 Divider()

@@ -454,7 +454,7 @@ public final class AppState {
     public func createProfile(name: String) -> Profile {
         recordUndoSnapshot()
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalName = trimmed.isEmpty ? "Channel \(profiles.count + 1)" : trimmed
+        let finalName = trimmed.isEmpty ? "Profile \(profiles.count + 1)" : trimmed
         let scene = Scene(
             name: "Main Camera",
             hotkey: SoundEffectHotkey.defaultSceneNumberHotkeys.first,

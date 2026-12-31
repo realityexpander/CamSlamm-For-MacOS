@@ -2462,4 +2462,16 @@ final class Module5WorkspaceTests: XCTestCase {
         let emptyJSON = #"{"resultCount":0,"results":[]}"#.data(using: .utf8)!
         XCTAssertNil(try AppUpdateChecker.parseLookupResponse(emptyJSON))
     }
+
+    @MainActor
+    func testBuild51DefaultProfileNaming() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild51Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        let created = state.createProfile(name: "")
+        XCTAssertEqual(created.name, "Profile \(state.profiles.count)")
+    }
 }

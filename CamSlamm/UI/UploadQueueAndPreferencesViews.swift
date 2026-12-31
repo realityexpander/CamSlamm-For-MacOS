@@ -3828,26 +3828,41 @@ public struct PreferencesWindowView: View {
                         Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
                             .foregroundStyle(isActive ? Color.accentColor : .secondary)
 
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 3) {
                             Text(profile.name)
                                 .fontWeight(isActive ? .semibold : .regular)
-                            HStack(spacing: 8) {
-                                Text("\(profile.scenes.count) scene\(profile.scenes.count == 1 ? "" : "s")")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                            let folderPath = profile.outputFolderBookmark == nil
+                                ? "Not Selected"
+                                : (AppState.outputFolderPath(for: profile.outputFolderBookmark) ?? "Configured")
+                            HStack(spacing: 4) {
                                 if let yt = profile.youtubeChannel {
-                                    Label(
-                                        hasTokens ? yt.channelTitle : "\(yt.channelTitle) (Reconnect Required)",
-                                        systemImage: hasTokens ? "play.rectangle.fill" : "exclamationmark.triangle"
-                                    )
-                                    .font(.caption)
-                                    .foregroundStyle(hasTokens ? .green : .orange)
+                                    Image(systemName: hasTokens ? "play.rectangle.fill" : "exclamationmark.triangle")
+                                        .foregroundStyle(hasTokens ? .red : .orange)
+                                    Text(hasTokens ? yt.channelTitle : "\(yt.channelTitle) (Reconnect)")
+                                        .foregroundStyle(hasTokens ? .primary : .orange)
                                 } else {
-                                    Text("No YouTube channel linked")
-                                        .font(.caption)
+                                    Image(systemName: "play.rectangle")
+                                        .foregroundStyle(.secondary)
+                                    Text("No YouTube")
                                         .foregroundStyle(.secondary)
                                 }
+                                Text("•")
+                                    .foregroundStyle(.secondary)
+                                Text("\(profile.scenes.count) scene\(profile.scenes.count == 1 ? "" : "s")")
+                                    .foregroundStyle(.secondary)
+                                Text("•")
+                                    .foregroundStyle(.secondary)
+                                Text(profile.resolution.displayName)
+                                    .foregroundStyle(.secondary)
+                                Text("•")
+                                    .foregroundStyle(.secondary)
+                                Text(folderPath)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .help(folderPath)
                             }
+                            .font(.caption)
                         }
 
                         Spacer()
@@ -3910,7 +3925,7 @@ public struct PreferencesWindowView: View {
 
                 HStack(spacing: 8) {
                     Button("New Profile...") {
-                        let created = appState.createProfile(name: "Channel \(appState.profiles.count + 1)")
+                        let created = appState.createProfile(name: "Profile \(appState.profiles.count + 1)")
                         appState.inspectedProfileID = created.id
                         openWindow(id: CamSlammWindowID.profileInfo)
                     }
