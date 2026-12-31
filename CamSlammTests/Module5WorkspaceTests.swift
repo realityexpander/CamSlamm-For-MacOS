@@ -2275,4 +2275,109 @@ final class Module5WorkspaceTests: XCTestCase {
         item.privacyStatus = .private
         XCTAssertNil(item.draftSnapshot.scheduledPublishAt)
     }
+
+    @MainActor
+    func testBuild47AutoThumbnailPromptHierarchyAndPromptBuilder() throws {
+        // 1. Default prompt script is non-empty and embedded when customAutoPromptScript is nil
+        XCTAssertFalse(AIThumbnailGenerator.defaultAutoThumbnailPromptScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        let template = ThumbnailTemplate()
+        let defaultBuilt = AIThumbnailGenerator.buildAutoGenerateThumbnailPrompt(
+            title: "Build 47 Demo",
+            transcriptSummary: "Fast Swift tips",
+            hasAttachedTranscriptFile: true,
+            template: template,
+            hasReferenceImage: false,
+            hasCameraFrame: false,
+            customAutoPromptScript: nil
+        )
+        XCTAssertTrue(defaultBuilt.contains(AIThumbnailGenerator.defaultAutoThumbnailPromptScript))
+
+        // Custom prompt script replaces the default script
+        let customBuilt = AIThumbnailGenerator.buildAutoGenerateThumbnailPrompt(
+            title: "Build 47 Demo",
+            transcriptSummary: "Fast Swift tips",
+            hasAttachedTranscriptFile: false,
+            template: template,
+            hasReferenceImage: false,
+            hasCameraFrame: false,
+            customAutoPromptScript: "CUSTOM_AUTO_THUMBNAIL_SCRIPT_XYZ"
+        )
+        XCTAssertTrue(customBuilt.contains("CUSTOM_AUTO_THUMBNAIL_SCRIPT_XYZ"))
+        XCTAssertFalse(customBuilt.contains(AIThumbnailGenerator.defaultAutoThumbnailPromptScript))
+
+        // 2. Four-level hierarchy (Video -> Profile -> Global -> App Default) independently per provider
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild47Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        defer {
+            state.setGlobalAutoThumbnailPrompt("", for: .gemini)
+            state.setGlobalAutoThumbnailPrompt("", for: .openAI)
+        }
+        state.setGlobalAutoThumbnailPrompt("", for: .gemini)
+        state.setGlobalAutoThumbnailPrompt("", for: .openAI)
+
+        var item = UploadQueueItem(
+            profileID: state.activeProfile.id,
+            videoFileBookmark: Data([0x01]),
+            durationSeconds: 60,
+            fileSizeBytes: 1_000_000,
+            title: "Video A"
+        )
+
+        // Level 4: App Default
+        XCTAssertEqual(
+            state.effectiveAutoThumbnailPrompt(for: .gemini, profile: state.activeProfile, item: item),
+            AIThumbnailGenerator.defaultAutoThumbnailPromptScript
+        )
+        XCTAssertEqual(
+            state.effectiveAutoThumbnailPrompt(for: .openAI, profile: state.activeProfile, item: item),
+            AIThumbnailGenerator.defaultAutoThumbnailPromptScript
+        )
+
+        // Level 3: Global override for Gemini does not affect OpenAI
+        state.setGlobalAutoThumbnailPrompt("GLOBAL_GEMINI_PROMPT", for: .gemini)
+        XCTAssertEqual(
+            state.effectiveAutoThumbnailPrompt(for: .gemini, profile: state.activeProfile, item: item),
+            "GLOBAL_GEMINI_PROMPT"
+        )
+        XCTAssertEqual(
+            state.effectiveAutoThumbnailPrompt(for: .openAI, profile: state.activeProfile, item: item),
+            AIThumbnailGenerator.defaultAutoThumbnailPromptScript
+        )
+
+        // Level 2: Profile override beats Global for Gemini, still leaves OpenAI at default
+        state.setProfileAutoThumbnailPrompt("PROFILE_GEMINI_PROMPT", for: .gemini)
+        XCTAssertEqual(
+            state.effectiveAutoThumbnailPrompt(for: .gemini, profile: state.activeProfile, item: item),
+            "PROFILE_GEMINI_PROMPT"
+        )
+        XCTAssertEqual(
+            state.effectiveAutoThumbnailPrompt(for: .openAI, profile: state.activeProfile, item: item),
+            AIThumbnailGenerator.defaultAutoThumbnailPromptScript
+        )
+
+        // Level 1: Video override beats Profile & Global
+        item.customAutoThumbnailPrompts = [
+            AIImageProvider.gemini.rawValue: "VIDEO_GEMINI_PROMPT",
+            AIImageProvider.openAI.rawValue: "VIDEO_OPENAI_PROMPT"
+        ]
+        XCTAssertEqual(
+            state.effectiveAutoThumbnailPrompt(for: .gemini, profile: state.activeProfile, item: item),
+            "VIDEO_GEMINI_PROMPT"
+        )
+        XCTAssertEqual(
+            state.effectiveAutoThumbnailPrompt(for: .openAI, profile: state.activeProfile, item: item),
+            "VIDEO_OPENAI_PROMPT"
+        )
+
+        // 3. Codable round-trip for Profile.autoThumbnailPrompts and UploadQueueItem.customAutoThumbnailPrompts
+        let decodedProfile = try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(state.activeProfile))
+        XCTAssertEqual(decodedProfile.autoThumbnailPrompts[AIImageProvider.gemini.rawValue], "PROFILE_GEMINI_PROMPT")
+        let decodedItem = try JSONDecoder().decode(UploadQueueItem.self, from: JSONEncoder().encode(item))
+        XCTAssertEqual(decodedItem.customAutoThumbnailPrompts?[AIImageProvider.gemini.rawValue], "VIDEO_GEMINI_PROMPT")
+        XCTAssertEqual(decodedItem.customAutoThumbnailPrompts?[AIImageProvider.openAI.rawValue], "VIDEO_OPENAI_PROMPT")
+    }
 }

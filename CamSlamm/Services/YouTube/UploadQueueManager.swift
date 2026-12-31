@@ -444,7 +444,8 @@ public final class UploadQueueManager {
         thumbnailGenerator: AIThumbnailGenerator = AIThumbnailGenerator(),
         promptDescriptionOverride: String? = nil,
         promptImagesOverride: [ThumbnailPromptImageRef]? = nil,
-        useAutoTranscriptPrompt: Bool = false
+        useAutoTranscriptPrompt: Bool = false,
+        customAutoPromptScript: String? = nil
     ) async throws -> UploadQueueItem {
         guard let idx = items.firstIndex(where: { $0.id == itemID }) else {
             throw UploadQueueError.itemNotFound(itemID)
@@ -524,7 +525,8 @@ public final class UploadQueueManager {
                     referenceImageData: referenceData,
                     cameraFrameJPEGData: cameraFrameData,
                     transcriptText: item.transcript,
-                    useAutoTranscriptPrompt: useAutoTranscriptPrompt
+                    useAutoTranscriptPrompt: useAutoTranscriptPrompt,
+                    customAutoPromptScript: customAutoPromptScript
                 )
 
                 let filename = "thumb_\(item.id.uuidString)_var_\(variationIdx)_\(UUID().uuidString.prefix(8)).jpg"

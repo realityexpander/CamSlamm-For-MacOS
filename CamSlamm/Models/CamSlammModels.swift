@@ -28,6 +28,8 @@ public struct Profile: Identifiable, Codable, Sendable {
     public var sceneFolders: [SceneFolder]
     public var soundEffectFolders: [SoundEffectFolder]
     public var soundEffects: [SoundEffectItem]
+    /// Per-AI-provider (`AIImageProvider.rawValue`) default Auto-Generate AI Thumbnail prompt scripts for future videos in this profile.
+    public var autoThumbnailPrompts: [String: String]
 
     public func isEchoCancellationEnabled(for deviceID: String) -> Bool {
         microphoneEchoCancellation[deviceID] ?? false
@@ -90,7 +92,8 @@ public struct Profile: Identifiable, Codable, Sendable {
         defaultVideoTagsPresetID: UUID? = nil,
         sceneFolders: [SceneFolder] = [],
         soundEffectFolders: [SoundEffectFolder] = [],
-        soundEffects: [SoundEffectItem] = []
+        soundEffects: [SoundEffectItem] = [],
+        autoThumbnailPrompts: [String: String] = [:]
     ) {
         self.id = id
         self.name = name
@@ -116,6 +119,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         self.sceneFolders = sceneFolders
         self.soundEffectFolders = soundEffectFolders
         self.soundEffects = soundEffects
+        self.autoThumbnailPrompts = autoThumbnailPrompts
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -143,6 +147,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         case sceneFolders
         case soundEffectFolders
         case soundEffects
+        case autoThumbnailPrompts
     }
 
     public init(from decoder: Decoder) throws {
@@ -179,6 +184,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         sceneFolders = try c.decodeIfPresent([SceneFolder].self, forKey: .sceneFolders) ?? []
         soundEffectFolders = try c.decodeIfPresent([SoundEffectFolder].self, forKey: .soundEffectFolders) ?? []
         soundEffects = try c.decodeIfPresent([SoundEffectItem].self, forKey: .soundEffects) ?? []
+        autoThumbnailPrompts = try c.decodeIfPresent([String: String].self, forKey: .autoThumbnailPrompts) ?? [:]
     }
 }
 
@@ -1664,6 +1670,8 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
     public var aiDraftTitle: String?
     public var aiDraftDescription: String?
     public var aiDraftSynopsis: String?
+    /// Per-AI-provider (`AIImageProvider.rawValue`) Auto-Generate AI Thumbnail prompt override for this video only.
+    public var customAutoThumbnailPrompts: [String: String]?
     public var thumbnailPromptConcept: String?
     public var thumbnailPromptDescription: String?
     public var thumbnailPromptImages: [ThumbnailPromptImageRef]?
@@ -1747,6 +1755,7 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         aiDraftTitle: String? = nil,
         aiDraftDescription: String? = nil,
         aiDraftSynopsis: String? = nil,
+        customAutoThumbnailPrompts: [String: String]? = nil,
         thumbnailPromptConcept: String? = nil,
         thumbnailPromptDescription: String? = nil,
         thumbnailPromptImages: [ThumbnailPromptImageRef]? = nil,
@@ -1782,6 +1791,7 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         self.aiDraftTitle = aiDraftTitle
         self.aiDraftDescription = aiDraftDescription
         self.aiDraftSynopsis = aiDraftSynopsis
+        self.customAutoThumbnailPrompts = customAutoThumbnailPrompts
         self.thumbnailPromptConcept = thumbnailPromptConcept
         self.thumbnailPromptDescription = thumbnailPromptDescription
         self.thumbnailPromptImages = thumbnailPromptImages

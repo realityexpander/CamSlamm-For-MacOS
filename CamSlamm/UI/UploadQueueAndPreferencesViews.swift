@@ -543,6 +543,7 @@ private struct UploadQueueItemInspector: View {
     @State private var releaseHours: Int = 1
     @State private var releaseMinutes: Int = 0
     @State private var showAIMetadataDraftSheet: Bool = false
+    @State private var showAutoThumbnailPromptSheet: Bool = false
     @State private var categoryID: String = "22"
     @State private var thumbnailPromptDescription: String = ""
     @State private var promptImages: [ThumbnailPromptImageRef] = []
@@ -742,6 +743,16 @@ private struct UploadQueueItemInspector: View {
                             }
                             .keyboardShortcut("g", modifiers: [.command, .option])
                             .disabled(item.status == .generatingThumbnail || item.status == .uploading)
+
+                            Button {
+                                showAutoThumbnailPromptSheet = true
+                            } label: {
+                                Image(systemName: "gearshape")
+                                    .symbolRenderingMode(.monochrome)
+                                    .font(.body)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Edit Auto-Generate AI Thumbnail prompt script")
 
                             Toggle("Auto-generate thumbnail after transcription", isOn: Binding(
                                 get: { itemProfile.autoGenerateThumbnailAfterTranscription },
@@ -1099,6 +1110,32 @@ private struct UploadQueueItemInspector: View {
                         updated.transcript = dTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : dTranscript
                         try? await appState.uploadQueueManager.updateItem(updated)
                     }
+                }
+            )
+        }
+        .sheet(isPresented: $showAutoThumbnailPromptSheet) {
+            let provider = appState.effectiveAIProvider(for: itemProfile)
+                ?? itemProfile.preferredAIProvider
+                ?? .gemini
+            AutoThumbnailPromptEditorSheet(
+                provider: provider,
+                profileName: itemProfile.name,
+                initialPrompt: appState.effectiveAutoThumbnailPrompt(for: provider, profile: itemProfile, item: item),
+                allowThisVideoOnly: true,
+                onApplyThisVideoOnly: { newPrompt in
+                    Task {
+                        var updated = item
+                        var map = updated.customAutoThumbnailPrompts ?? [:]
+                        map[provider.rawValue] = newPrompt
+                        updated.customAutoThumbnailPrompts = map
+                        try? await appState.uploadQueueManager.updateItem(updated)
+                    }
+                },
+                onApplyProfileFuture: { newPrompt in
+                    appState.setProfileAutoThumbnailPrompt(newPrompt, for: provider, profileID: itemProfile.id)
+                },
+                onApplyGlobalFuture: { newPrompt in
+                    appState.setGlobalAutoThumbnailPrompt(newPrompt, for: provider)
                 }
             )
         }
@@ -3662,6 +3699,7 @@ public struct PreferencesWindowView: View {
     @Bindable var appState: AppState
     @Environment(\.openWindow) private var openWindow
     @State private var geminiKey: String = ""
+    @State private var editingPromptProvider: AIImageProvider? = nil
     @State private var openAIKey: String = ""
     @State private var keyStatus: String?
     @State private var oauthStatus: String?
@@ -4041,6 +4079,16 @@ public struct PreferencesWindowView: View {
                     .controlSize(.small)
                     .buttonStyle(.bordered)
                     .help(AIImageProvider.gemini.getAPIKeyURL.absoluteString)
+
+                    Button {
+                        editingPromptProvider = .gemini
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .symbolRenderingMode(.monochrome)
+                            .font(.body)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Edit Auto-Generate Prompt for Gemini")
                 }
 
                 HStack(spacing: 8) {
@@ -4063,6 +4111,16 @@ public struct PreferencesWindowView: View {
                     .controlSize(.small)
                     .buttonStyle(.bordered)
                     .help(AIImageProvider.openAI.getAPIKeyURL.absoluteString)
+
+                    Button {
+                        editingPromptProvider = .openAI
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .symbolRenderingMode(.monochrome)
+                            .font(.body)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Edit Auto-Generate Prompt for OpenAI")
                 }
 
                 HStack {
@@ -4094,6 +4152,22 @@ public struct PreferencesWindowView: View {
         }
         .formStyle(.grouped)
         .padding()
+        .sheet(item: $editingPromptProvider) { provider in
+            let profile = appState.activeProfile
+            AutoThumbnailPromptEditorSheet(
+                provider: provider,
+                profileName: profile.name,
+                initialPrompt: appState.effectiveAutoThumbnailPrompt(for: provider, profile: profile, item: nil),
+                allowThisVideoOnly: false,
+                onApplyThisVideoOnly: nil,
+                onApplyProfileFuture: { newPrompt in
+                    appState.setProfileAutoThumbnailPrompt(newPrompt, for: provider, profileID: profile.id)
+                },
+                onApplyGlobalFuture: { newPrompt in
+                    appState.setGlobalAutoThumbnailPrompt(newPrompt, for: provider)
+                }
+            )
+        }
     }
 
     private func connectYouTube() {
@@ -4983,5 +5057,128 @@ private struct AIMetadataDraftEditorSheet: View {
                 statusBanner = "Load failed: \(error.localizedDescription)"
             }
         }
+    }
+}
+
+// MARK: - Editable Auto-Generate AI Thumbnail Prompt Script Modal
+
+private struct AutoThumbnailPromptEditorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let provider: AIImageProvider
+    let profileName: String
+    let initialPrompt: String
+    let allowThisVideoOnly: Bool
+    let onApplyThisVideoOnly: ((String) -> Void)?
+    let onApplyProfileFuture: (String) -> Void
+    let onApplyGlobalFuture: (String) -> Void
+
+    @State private var draftPrompt: String
+    @State private var statusMessage: String? = nil
+
+    init(
+        provider: AIImageProvider,
+        profileName: String,
+        initialPrompt: String,
+        allowThisVideoOnly: Bool,
+        onApplyThisVideoOnly: ((String) -> Void)?,
+        onApplyProfileFuture: @escaping (String) -> Void,
+        onApplyGlobalFuture: @escaping (String) -> Void
+    ) {
+        self.provider = provider
+        self.profileName = profileName
+        self.initialPrompt = initialPrompt
+        self.allowThisVideoOnly = allowThisVideoOnly
+        self.onApplyThisVideoOnly = onApplyThisVideoOnly
+        self.onApplyProfileFuture = onApplyProfileFuture
+        self.onApplyGlobalFuture = onApplyGlobalFuture
+        _draftPrompt = State(initialValue: initialPrompt)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Auto-Generate AI Thumbnail Prompt (\(provider.displayName))", systemImage: "sparkles")
+                    .font(.headline)
+                Spacer()
+                if let status = statusMessage {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Text("Customize the prompt script used when Auto-Generating AI Thumbnails with \(provider.displayName). Profile: \(profileName).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            ResizablePlainTextEditor(
+                text: $draftPrompt,
+                placeholder: "Enter Auto-Generate AI Thumbnail prompt script...",
+                initialHeight: 220,
+                minHeight: 140,
+                maxHeight: 480
+            )
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    if allowThisVideoOnly {
+                        Button("Apply to This Video Only...") {
+                            if confirmAlert(message: "Are you sure you want to apply this to the current video?") {
+                                onApplyThisVideoOnly?(draftPrompt)
+                                dismiss()
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+
+                    Button("Apply to Future Videos in Profile...") {
+                        if confirmAlert(message: "Are you sure you want to use this on future videos in this profile (but not this one)?") {
+                            onApplyProfileFuture(draftPrompt)
+                            statusMessage = "Saved default prompt for profile \"\(profileName)\"."
+                        }
+                    }
+
+                    Button("Apply to All Future Videos Globally...") {
+                        if confirmAlert(message: "Are you sure you want to use this on future videos in ALL PROFILES (but not this one)?") {
+                            onApplyGlobalFuture(draftPrompt)
+                            statusMessage = "Saved global default prompt for \(provider.displayName)."
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Button("Reset to Default") {
+                        draftPrompt = AIThumbnailGenerator.defaultAutoThumbnailPromptScript
+                        statusMessage = "Loaded app default prompt."
+                    }
+
+                    Button("Revert") {
+                        draftPrompt = initialPrompt
+                        statusMessage = "Reverted to original prompt."
+                    }
+                    .disabled(draftPrompt == initialPrompt)
+
+                    Spacer()
+
+                    Button("Cancel") {
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 660, minHeight: 400)
+    }
+
+    private func confirmAlert(message: String) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = message
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 }

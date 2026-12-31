@@ -272,6 +272,15 @@ public final class AIThumbnailGenerator: Sendable {
         apiKeyStorage.resolveProvider(preferred: preferred) ?? preferred ?? .openAI
     }
 
+    /// Default editable prompt script used by Auto-Generate AI Thumbnail (both OpenAI and Gemini start with this prompt).
+    public static let defaultAutoThumbnailPromptScript: String = """
+    Identify the single most compelling takeaway, problem, or transformation in the video, then design a high-click-through 16:9 (1280×720) YouTube thumbnail built around that single hook:
+    - Focal point: One clear, dominant subject (expressive face, hero object, or bold visual contrast) framed cleanly using the rule of thirds—never a busy collage.
+    - Text: Include at most 2–4 punchy, high-contrast words (large sans-serif, thick outline/drop shadow, instantly readable at small mobile sizes)—or zero text if the visual tells the story alone. Never repeat the full video title.
+    - Visual clarity & YouTube safe zones: High saturation and strong foreground/background separation; keep the bottom-right corner clear of key text or details so YouTube's duration badge does not cover it.
+    - Quality: Crisp studio lighting, clean composition, no watermarks, no tiny unreadable UI or paragraph text.
+    """
+
     /// Generates a YouTube-ready `1280×720` JPEG (`< 2 MB`) thumbnail using the profile's `ThumbnailTemplate`,
     /// video topic/summary, optional custom `promptDescription`, up to 10 numbered prompt images (`1...10`),
     /// optional reference image bytes, optional captured camera frame JPEG bytes, and optional transcript file input.
@@ -283,7 +292,8 @@ public final class AIThumbnailGenerator: Sendable {
         referenceImageData: Data? = nil,
         cameraFrameJPEGData: Data? = nil,
         transcriptText: String? = nil,
-        useAutoTranscriptPrompt: Bool = false
+        useAutoTranscriptPrompt: Bool = false,
+        customAutoPromptScript: String? = nil
     ) async throws -> Data {
         let effectiveProvider = apiKeyStorage.resolveProvider(preferred: template.provider) ?? template.provider
         guard let apiKey = try apiKeyStorage.loadAPIKey(for: effectiveProvider)?
@@ -311,7 +321,8 @@ public final class AIThumbnailGenerator: Sendable {
                 hasAttachedTranscriptFile: effectiveProvider == .gemini && effectiveTranscript != nil,
                 template: template,
                 hasReferenceImage: referenceImageData != nil,
-                hasCameraFrame: cameraFrameJPEGData != nil
+                hasCameraFrame: cameraFrameJPEGData != nil,
+                customAutoPromptScript: customAutoPromptScript
             )
         } else {
             prompt = Self.buildThumbnailPrompt(
@@ -355,18 +366,18 @@ public final class AIThumbnailGenerator: Sendable {
         hasAttachedTranscriptFile: Bool = false,
         template: ThumbnailTemplate,
         hasReferenceImage: Bool,
-        hasCameraFrame: Bool
+        hasCameraFrame: Bool,
+        customAutoPromptScript: String? = nil
     ) -> String {
         var lines: [String] = []
+        let trimmedCustom = customAutoPromptScript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let baseScript = trimmedCustom.isEmpty ? defaultAutoThumbnailPromptScript : trimmedCustom
         if hasAttachedTranscriptFile {
-            lines.append("Analyze the attached video transcript file to identify the single most compelling takeaway, problem, or transformation in the video, then design a high-click-through 16:9 (1280×720) YouTube thumbnail built around that single hook:")
+            lines.append("Using the attached video transcript file, follow these instructions:")
         } else {
-            lines.append("Based on the video summary below, identify the single most compelling takeaway, problem, or transformation in the video, then design a high-click-through 16:9 (1280×720) YouTube thumbnail built around that single hook:")
+            lines.append("Using the video summary below, follow these instructions:")
         }
-        lines.append("- Focal point: One clear, dominant subject (expressive face, hero object, or bold visual contrast) framed cleanly using the rule of thirds—never a busy collage.")
-        lines.append("- Text: Include at most 2–4 punchy, high-contrast words (large sans-serif, thick outline/drop shadow, instantly readable at small mobile sizes)—or zero text if the visual tells the story alone. Never repeat the full video title.")
-        lines.append("- Visual clarity & YouTube safe zones: High saturation and strong foreground/background separation; keep the bottom-right corner clear of key text or details so YouTube's duration badge does not cover it.")
-        lines.append("- Quality: Crisp studio lighting, clean composition, no watermarks, no tiny unreadable UI or paragraph text.")
+        lines.append(baseScript)
 
         if let summary = transcriptSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
             lines.append("Video transcript summary & visual hook: \(summary)")

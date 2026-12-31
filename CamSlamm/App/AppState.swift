@@ -2647,6 +2647,58 @@ public final class AppState {
         return updated
     }
 
+    private static let globalAutoThumbnailPromptsKey = "com.camslamm.globalAutoThumbnailPrompts.v1"
+
+    public func globalAutoThumbnailPrompt(for provider: AIImageProvider) -> String? {
+        let dict = defaults.dictionary(forKey: Self.globalAutoThumbnailPromptsKey) as? [String: String]
+        let raw = dict?[provider.rawValue]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (raw?.isEmpty == false) ? raw : nil
+    }
+
+    public func setGlobalAutoThumbnailPrompt(_ prompt: String, for provider: AIImageProvider) {
+        var dict = (defaults.dictionary(forKey: Self.globalAutoThumbnailPromptsKey) as? [String: String]) ?? [:]
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            dict.removeValue(forKey: provider.rawValue)
+        } else {
+            dict[provider.rawValue] = trimmed
+        }
+        defaults.set(dict, forKey: Self.globalAutoThumbnailPromptsKey)
+    }
+
+    public func setProfileAutoThumbnailPrompt(_ prompt: String, for provider: AIImageProvider, profileID: UUID? = nil) {
+        let targetID = profileID ?? activeProfile.id
+        guard var profile = profiles.first(where: { $0.id == targetID }) else { return }
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            profile.autoThumbnailPrompts.removeValue(forKey: provider.rawValue)
+        } else {
+            profile.autoThumbnailPrompts[provider.rawValue] = trimmed
+        }
+        updateProfile(profile)
+    }
+
+    /// Resolves the effective Auto-Generate AI Thumbnail prompt script for `provider`:
+    /// 1. Video override -> 2. Profile default -> 3. Global default -> 4. Built-in App Default.
+    public func effectiveAutoThumbnailPrompt(
+        for provider: AIImageProvider,
+        profile: Profile,
+        item: UploadQueueItem? = nil
+    ) -> String {
+        if let videoPrompt = item?.customAutoThumbnailPrompts?[provider.rawValue]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !videoPrompt.isEmpty {
+            return videoPrompt
+        }
+        if let profilePrompt = profile.autoThumbnailPrompts[provider.rawValue]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !profilePrompt.isEmpty {
+            return profilePrompt
+        }
+        if let globalPrompt = globalAutoThumbnailPrompt(for: provider), !globalPrompt.isEmpty {
+            return globalPrompt
+        }
+        return AIThumbnailGenerator.defaultAutoThumbnailPromptScript
+    }
+
     @discardableResult
     public func runGenerateAIThumbnail(
         itemID: UUID,
@@ -2659,6 +2711,11 @@ public final class AppState {
         refreshConfiguredAIProviders()
         let activeProvider = effectiveAIProvider(for: profile)
         let generator = AIThumbnailGenerator(apiKeyStorage: apiKeyStorage)
+        let resolvedProvider = generator.resolveProvider(preferred: activeProvider ?? profile.preferredAIProvider)
+        let item = uploadQueueManager.items.first(where: { $0.id == itemID })
+        let customScript: String? = useAutoTranscriptPrompt
+            ? effectiveAutoThumbnailPrompt(for: resolvedProvider, profile: profile, item: item)
+            : nil
         return try await uploadQueueManager.generateThumbnail(
             itemID: itemID,
             profile: profile,
@@ -2667,7 +2724,8 @@ public final class AppState {
             thumbnailGenerator: generator,
             promptDescriptionOverride: promptDescriptionOverride,
             promptImagesOverride: promptImagesOverride,
-            useAutoTranscriptPrompt: useAutoTranscriptPrompt
+            useAutoTranscriptPrompt: useAutoTranscriptPrompt,
+            customAutoPromptScript: customScript
         )
     }
 
