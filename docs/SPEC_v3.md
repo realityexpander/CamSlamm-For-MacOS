@@ -1,7 +1,7 @@
 # CamSlamm — Product & Technical Specification (v3)
 
-> **Status:** Implemented and shipping through **Build 42 (`v0.1.1`)** on `main` (CI + App Store Connect release pipeline active).
-> **Supersedes:** [`docs/SPEC_v2.md`](SPEC_v2.md) (v2) and v1 PDF.
+> **⚠️ Superseded:** This document has been superseded by [**`docs/SPEC_v4.md`**](SPEC_v4.md) (covering through Build 51, `v0.1.1`). Please refer to `SPEC_v4.md` as the current canonical specification.
+> **Original Status:** Implemented through Build 42 (`v0.1.1`).
 > **Updated:** December 30, 2026
 
 ---
