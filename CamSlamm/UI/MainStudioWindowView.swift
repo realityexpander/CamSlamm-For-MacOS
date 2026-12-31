@@ -37,6 +37,7 @@ public struct MainStudioWindowView: View {
             appState.openWindowHandler = { [openWindow] windowID in
                 openWindow(id: windowID)
             }
+            AppUpdateChecker.shared.checkForUpdatesInBackgroundOnLaunch()
         }
         .onChange(of: appState.pendingOpenPreferencesRequest) { _, _ in
             openWindow(id: CamSlammWindowID.preferences)

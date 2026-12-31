@@ -32,6 +32,7 @@ public final class AppUpdateChecker {
     public static let testFlightAppURL = URL(string: "itms-beta://")!
 
     private var isChecking = false
+    private var hasCheckedOnLaunch = false
 
     private init() {}
 
@@ -164,6 +165,20 @@ public final class AppUpdateChecker {
             defer { isChecking = false }
             let result = await checkForUpdates()
             showAlert(for: result)
+        }
+    }
+
+    /// Runs once on app launch in the background and only displays a dialog if an update is available.
+    public func checkForUpdatesInBackgroundOnLaunch() {
+        guard !hasCheckedOnLaunch, !isChecking else { return }
+        hasCheckedOnLaunch = true
+        isChecking = true
+        Task { @MainActor in
+            defer { isChecking = false }
+            let result = await checkForUpdates()
+            if case .updateAvailable = result {
+                showAlert(for: result)
+            }
         }
     }
 

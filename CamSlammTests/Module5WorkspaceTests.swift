@@ -2474,4 +2474,16 @@ final class Module5WorkspaceTests: XCTestCase {
         let created = state.createProfile(name: "")
         XCTAssertEqual(created.name, "Profile \(state.profiles.count)")
     }
+
+    @MainActor
+    func testBuild52StillPhotoDefaultFilename() {
+        XCTAssertEqual(
+            AppState.stillPhotoDefaultFilename(forProfileName: "Man Free World"),
+            "CamSlamm_Frame_Man_Free_World.png"
+        )
+        XCTAssertEqual(
+            AppState.stillPhotoDefaultFilename(forProfileName: "   "),
+            "CamSlamm_Frame.png"
+        )
+    }
 }

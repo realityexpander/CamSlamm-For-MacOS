@@ -3055,13 +3055,23 @@ public final class AppState {
         updateProfile(target)
     }
 
+    public static func stillPhotoDefaultFilename(forProfileName profileName: String) -> String {
+        let sanitized = StudioDocumentExporter.sanitizedFilename(profileName, fallback: "")
+            .replacingOccurrences(of: " ", with: "_")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        if sanitized.isEmpty {
+            return "CamSlamm_Frame.png"
+        }
+        return "CamSlamm_Frame_\(sanitized).png"
+    }
+
     public func saveStillPhotoFrame() {
         guard requireProAccess() else {
             return
         }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = "CamSlamm_Frame.png"
+        panel.nameFieldStringValue = Self.stillPhotoDefaultFilename(forProfileName: activeProfile.name)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try compositorEngine.saveStillPhotoFrame(to: url, format: .png)
