@@ -5135,14 +5135,20 @@ private struct AutoThumbnailPromptEditorSheet: View {
                     }
 
                     Button("Apply to Future Videos in Profile...") {
-                        if confirmAlert(message: "Are you sure you want to use this on future videos in this profile (but not this one)?") {
+                        let msg = allowThisVideoOnly
+                            ? "Are you sure you want to use this on future videos in this profile (but not this one)?"
+                            : "Are you sure you want to use this on future videos in the current active profile?"
+                        if confirmAlert(message: msg) {
                             onApplyProfileFuture(draftPrompt)
                             statusMessage = "Saved default prompt for profile \"\(profileName)\"."
                         }
                     }
 
                     Button("Apply to All Future Videos Globally...") {
-                        if confirmAlert(message: "Are you sure you want to use this on future videos in ALL PROFILES (but not this one)?") {
+                        let msg = allowThisVideoOnly
+                            ? "Are you sure you want to use this on future videos in ALL PROFILES (but not this one)?"
+                            : "Are you sure you want to use this on future videos in ALL PROFILES?"
+                        if confirmAlert(message: msg) {
                             onApplyGlobalFuture(draftPrompt)
                             statusMessage = "Saved global default prompt for \(provider.displayName)."
                         }
