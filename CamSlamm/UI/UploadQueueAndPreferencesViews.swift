@@ -3852,7 +3852,7 @@ public struct PreferencesWindowView: View {
                                     .foregroundStyle(.secondary)
                                 Text("•")
                                     .foregroundStyle(.secondary)
-                                Text(profile.resolution.displayName)
+                                Text(profile.resolution.rawValue)
                                     .foregroundStyle(.secondary)
                                 Text("•")
                                     .foregroundStyle(.secondary)
