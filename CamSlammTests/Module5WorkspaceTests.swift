@@ -2521,4 +2521,31 @@ final class Module5WorkspaceTests: XCTestCase {
         state.undo()
         XCTAssertEqual(state.editableScene.blankColorHex, "#000000")
     }
+
+    @MainActor
+    func testBuild54LayerDropShadowModelAndStickyPanel() throws {
+        // 1. SourceType.supportsLayerDropShadow: true for all non-text layers, false for text
+        XCTAssertTrue(SourceType.camera(deviceID: "cam-1").supportsLayerDropShadow)
+        XCTAssertTrue(SourceType.screenShare(displayHint: nil).supportsLayerDropShadow)
+        XCTAssertTrue(SourceType.image(bookmark: Data()).supportsLayerDropShadow)
+        XCTAssertTrue(SourceType.video(bookmark: Data(), options: VideoPlaybackOptions()).supportsLayerDropShadow)
+        XCTAssertTrue(SourceType.shape(fillColorHex: "#FFFFFF").supportsLayerDropShadow)
+        XCTAssertFalse(SourceType.text(content: "Hello", style: TextOverlayStyle()).supportsLayerDropShadow)
+
+        // 2. LayerDropShadowConfig Codable round-trip on VideoLayer
+        let shadow = LayerDropShadowConfig(
+            isEnabled: true,
+            colorHex: "#112233",
+            angle: 135,
+            blurRadius: 24,
+            offset: 12,
+            intensity: 150
+        )
+        let layer = VideoLayer(name: "Shape 1", sourceType: .shape(fillColorHex: "#FF0000"), dropShadow: shadow)
+        let decoded = try JSONDecoder().decode(VideoLayer.self, from: JSONEncoder().encode(layer))
+        XCTAssertEqual(decoded.dropShadow, shadow)
+
+        // 3. Sticky Drop Shadow panel registered in FloatingPanelManager
+        XCTAssertTrue(FloatingPanelManager.shared.isFloatingPanel(CamSlammWindowID.dropShadowSettings))
+    }
 }

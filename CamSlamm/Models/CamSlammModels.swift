@@ -948,6 +948,35 @@ public enum LayerShapeKind: String, Codable, CaseIterable, Hashable, Sendable {
     case circle
 }
 
+public struct LayerDropShadowConfig: Codable, Equatable, Hashable, Sendable {
+    public var isEnabled: Bool
+    public var colorHex: String
+    /// Angle in degrees (`0...360`; `45°` = down-right, `90°` = down).
+    public var angle: Double
+    /// Blur radius in pixels (`0...100`).
+    public var blurRadius: Double
+    /// Offset distance in pixels (`0...100`).
+    public var offset: Double
+    /// Intensity percentage (`0...200`).
+    public var intensity: Double
+
+    public init(
+        isEnabled: Bool = false,
+        colorHex: String = "#000000",
+        angle: Double = 45.0,
+        blurRadius: Double = 14.0,
+        offset: Double = 8.0,
+        intensity: Double = 75.0
+    ) {
+        self.isEnabled = isEnabled
+        self.colorHex = colorHex
+        self.angle = angle
+        self.blurRadius = blurRadius
+        self.offset = offset
+        self.intensity = intensity
+    }
+}
+
 public struct VideoLayer: Identifiable, Codable, Sendable {
     public var id: UUID
     public var name: String
@@ -970,6 +999,8 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
     public var shapeKind: LayerShapeKind
     /// Per-layer Green Screen / Chroma Key settings (Camera, Movie, GIF, Static Image, Desktop).
     public var chromaKey: ChromaKeyConfig
+    /// Per-layer Drop Shadow settings (all non-text composite layers; text layers use TextOverlayStyle drop shadow).
+    public var dropShadow: LayerDropShadowConfig
 
     public init(
         id: UUID = UUID(),
@@ -989,7 +1020,8 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         exitTransition: LayerTransition = .fade(duration: 0.25, easing: .easeIn),
         hotkey: SoundEffectHotkey? = nil,
         shapeKind: LayerShapeKind = .rectangle,
-        chromaKey: ChromaKeyConfig = ChromaKeyConfig()
+        chromaKey: ChromaKeyConfig = ChromaKeyConfig(),
+        dropShadow: LayerDropShadowConfig = LayerDropShadowConfig()
     ) {
         self.id = id
         self.name = name
@@ -1009,12 +1041,13 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         self.hotkey = hotkey
         self.shapeKind = shapeKind
         self.chromaKey = chromaKey
+        self.dropShadow = dropShadow
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, sourceType, frame, cropInsets, zIndex, isVisible, isLocked
         case opacity, cornerRadius, rotationDegrees, borderWidth, borderColorHex
-        case enterTransition, exitTransition, hotkey, shapeKind, chromaKey
+        case enterTransition, exitTransition, hotkey, shapeKind, chromaKey, dropShadow
     }
 
     public init(from decoder: Decoder) throws {
@@ -1037,6 +1070,7 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         hotkey = try c.decodeIfPresent(SoundEffectHotkey.self, forKey: .hotkey)
         shapeKind = try c.decodeIfPresent(LayerShapeKind.self, forKey: .shapeKind) ?? .rectangle
         chromaKey = try c.decodeIfPresent(ChromaKeyConfig.self, forKey: .chromaKey) ?? ChromaKeyConfig()
+        dropShadow = try c.decodeIfPresent(LayerDropShadowConfig.self, forKey: .dropShadow) ?? LayerDropShadowConfig()
     }
 }
 
@@ -1056,6 +1090,12 @@ public enum SourceType: Codable, Hashable, Sendable {
         case .text, .shape:
             return false
         }
+    }
+
+    /// Returns `true` for non-text layers that use the layer Drop Shadow sticky panel (text layers keep drop shadow inside Text Settings).
+    public var supportsLayerDropShadow: Bool {
+        if case .text = self { return false }
+        return true
     }
 }
 

@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CamSlamm User Guide</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --fg: #1d1d1f;
+      --muted: #5c5c66;
+      --card: #f5f5f7;
+      --border: #e2e2e7;
+      --accent: #0066cc;
+      --code-bg: #ececf1;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #141416;
+        --fg: #f2f2f7;
+        --muted: #a1a1aa;
+        --card: #1e1e22;
+        --border: #2e2e36;
+        --accent: #4da3ff;
+        --code-bg: #27272e;
+      }
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.55;
+      padding: 28px 18px 64px;
+    }
+    main { max-width: 840px; margin: 0 auto; }
+    header { border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 24px; }
+    h1 { margin: 0 0 6px; font-size: 2rem; letter-spacing: -0.02em; }
+    .subtitle { margin: 0; color: var(--muted); font-size: 0.98rem; }
+    nav.toc {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 20px;
+      margin-bottom: 28px;
+    }
+    nav.toc h2 { margin: 0 0 10px; font-size: 1rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    nav.toc ul { margin: 0; padding-left: 18px; columns: 2; column-gap: 24px; }
+    nav.toc li { margin-bottom: 5px; break-inside: avoid; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    section { padding: 14px 0 18px; border-bottom: 1px solid var(--border); }
+    section:last-of-type { border-bottom: none; }
+    h2 { margin: 0 0 10px; font-size: 1.32rem; }
+    ul { margin: 6px 0 0; padding-left: 20px; }
+    li { margin-bottom: 5px; }
+    kbd, code {
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 0.86em;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 1px 5px;
+    }
+    .back-top { display: inline-block; margin-top: 10px; font-size: 0.85rem; color: var(--muted); }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.92rem; }
+    th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    @media (max-width: 620px) { nav.toc ul { columns: 1; } }
+  </style>
+</head>
+<body>
+<main id="top">
+  <header>
+    <h1>CamSlamm User Guide</h1>
+    <p class="subtitle">Native macOS multi-camera video recording, live compositing, and YouTube publishing studio.</p>
+  </header>
+
+  <nav class="toc" aria-label="Table of Contents">
+    <h2>Table of Contents</h2>
+    <ul>
+      <li><a href="#main-window">1. Main Window &amp; Source Modes</a></li>
+      <li><a href="#recording">2. Recording, Still Photos &amp; Preview Mode</a></li>
+      <li><a href="#scenes">3. Scenes, Folders &amp; Transitions</a></li>
+      <li><a href="#compositing">4. Compositing Layers &amp; Sticky Panels</a></li>
+      <li><a href="#text-settings">5. Rich Text &amp; Lower Thirds</a></li>
+      <li><a href="#camera-effects">6. Camera Effects &amp; Green Screen</a></li>
+      <li><a href="#audio">7. Sound Levels, Echo Cancellation &amp; Sound Effects</a></li>
+      <li><a href="#profiles">8. Profiles &amp; Preferences</a></li>
+      <li><a href="#upload-queue">9. Upload Queue, AI Metadata &amp; Thumbnails</a></li>
+      <li><a href="#shortcuts">10. Essential Keyboard Shortcuts</a></li>
+    </ul>
+  </nav>
+
+  <section id="main-window">
+    <h2>1. Main Window &amp; Source Modes</h2>
+    <ul>
+      <li><strong>Title Bar:</strong> Shows <code>CamSlamm &bull; &lt;Profile Name&gt;</code>. The Main Window stays open as a single studio workspace.</li>
+      <li><strong>Top-Middle Mode Switcher:</strong> Quickly jump between four clean modes:
+        <ul>
+          <li><strong>Blank:</strong> Solid opaque color canvas (no composite layers). Right-click canvas &rarr; <em>Set Blank Color...</em> to pick any opaque color.</li>
+          <li><strong>Camera:</strong> Clean live camera feed (no composite layers). Double-click to open <em>Camera Switcher</em>; right-click for <em>Show Camera Effects</em> or <em>Show Switcher</em>.</li>
+          <li><strong>Screen:</strong> Clean shared display or window (no composite layers). Right-click to <em>Choose different screen or window...</em> or <em>Stop sharing screen / window</em>.</li>
+          <li><strong>Composite:</strong> Full multi-layer studio canvas with scene layers, global layers, drag-and-drop media, and on-canvas editing.</li>
+        </ul>
+      </li>
+      <li><strong>Canvas Right-Click (Composite Mode):</strong> Access <em>Edit Settings...</em>, <em>Edit Crop</em>, Cut/Copy/Duplicate, Z-order, Lock/Unlock, and <em>Delete</em> (undoable with <kbd>&#8984;Z</kbd>).</li>
+    </ul>
+    <a class="back-top" href="#top">&uarr; Back to top</a>
+  </section>
+
+  <section id="recording">
+    <h2>2. Recording, Still Photos &amp; Preview Mode</h2>
+    <ul>
+      <li><strong>Start / Stop Recording:</strong> Click <em>Record</em> or press <kbd>&#8997;&#8679;&#8984;N</kbd>. Pause/Resume with <kbd>&#8984;P</kbd>. Recordings save locally as crash-safe fragmented <code>.mov</code> or <code>.mp4</code> files (1080p30, 1080p60, 4K30, or 9:16 Vertical YouTube Shorts at 30/60fps).</li>
+      <li><strong>Save Still Photo Frame (<kbd>&#8679;&#8984;G</kbd>):</strong> Exports a PNG snapshot named <code>CamSlamm_Frame_&lt;Profile_Name&gt;.png</code>.</li>
+      <li><strong>Preview Mode (<kbd>&#8984;&#9166;</kbd>):</strong> Stage scene and layer edits safely while recording live. Press <kbd>&#9166;</kbd> to <em>Publish</em> live, or <kbd>&#8984;-esc</kbd> to <em>Cancel Edits</em>.</li>
+    </ul>
+    <a class="back-top" href="#top">&uarr; Back to top</a>
+  </section>
+
+  <section id="scenes">
+    <h2>3. Scenes, Folders &amp; Transitions</h2>
+    <ul>
+      <li><strong>Scenes Panel (<kbd>&#8984;[</kbd>):</strong> Create scenes (<kbd>&#8984;B</kbd>), duplicate (<kbd>&#8984;D</kbd>), organize into folders, drag-to-reorder, or <strong>Option-drag</strong> to copy.</li>
+      <li><strong>Unique Naming &amp; Multi-Select:</strong> Right-click &rarr; <em>Rename Scene...</em> for unique scene names. Use <kbd>&#8984;</kbd>-click or <kbd>&#8679;</kbd>-click to multi-select scenes, then drag onto the Trash icon to delete immediately (undoable with <kbd>&#8984;Z</kbd>).</li>
+      <li><strong>Hotkeys &amp; Transitions:</strong> New scenes auto-assign <kbd>&#8984;&#8997;1</kbd>&ndash;<kbd>&#8984;&#8997;0</kbd>; click <kbd>&#8984;</kbd> on any row to customize. Double-click any scene to open the resizable sticky <strong>Scene Transitions</strong> panel (Cut, Cross Dissolve, Fade, Slide with live A/B preview).</li>
+      <li><strong>Scene Files:</strong> Use the bottom file menu or right-click menu to <em>Save Selected Scene(s) as File(s)&hellip;</em>, <em>Load Scene File(s)...</em>, or <em>Save All Scenes as Files...</em>.</li>
+    </ul>
+    <a class="back-top" href="#top">&uarr; Back to top</a>
+  </section>
+
+  <section id="compositing">
+    <h2>4. Compositing Layers &amp; Sticky Panels</h2>
+    <ul>
+      <li><strong>Compositing Panel (<kbd>&#8984;]</kbd>):</strong> Manage <em>Show in Current Scene</em> and <em>Show in All Scenes</em> layers (Cameras, Desktops/Windows, Images, Animated GIFs, Movies, Rich Text, Rectangles, and Circles/Ovals).</li>
+      <li><strong>Drag &amp; Playback:</strong> Drag layers to reorder or drop onto the Trash icon to delete (undoable). Movies and GIFs include inline Play/Pause/Stop controls and playback hotkeys.</li>
+      <li><strong>Crop &amp; Size:</strong> Right-click a layer &rarr; <em>Edit Crop</em> (or hold <kbd>&#8984;&#8997;</kbd> while dragging any handle for instant crop), or edit numeric values in Inspect and the sticky <strong>Crop</strong> / <strong>Size &amp; Position</strong> panels.</li>
+      <li><strong>Drop Shadow:</strong> Every non-text layer includes an Inspect <em>Drop Shadow</em> toggle and gear icon opening the sticky <strong>Drop Shadow</strong> panel (Color, Angle, Size/Blur, Offset, Intensity 0&ndash;200%).</li>
+      <li><strong>Sticky Panel Controls:</strong> All settings panels (Text, Green Screen, Crop, Size, Movie, Drop Shadow, Scene Transitions) update live and use <kbd>Revert &#8984;R</kbd>, <kbd>Discard - esc</kbd>, and <kbd>Apply &#8679;&#9166;</kbd>, prompting before discarding unapplied edits.</li>
+    </ul>
+    <a class="back-top" href="#top">&uarr; Back to top</a>
+  </section>
+
+  <section id="text-settings">
+    <h2>5. Rich Text &amp; Lower Thirds</h2>
+    <ul>
+      <li>Double-click a text layer (or click its gear icon) to open the resizable sticky <strong>Text Settings</strong> panel.</li>
+      <li>Features a WYSIWYG font menu with <kbd>&#9650;</kbd>/<kbd>&#9660;</kbd> wrap-around font steppers, per-selection Size, Bold, Italic, Underline, Strikethrough, Color, Alignment, Line Height, Drop Shadow (Angle, Size, Offset, Intensity), Background Box, and macOS Emoji &amp; Symbols.</li>
+    </ul>
+    <a class="back-top" href="#top">&uarr; Back to top</a>
+  </section>
+
+  <section id="camera-effects">
+    <h2>6. Camera Effects &amp; Green Screen</h2>
+    <ul>
+      <li><strong>Camera Effects (<kbd>&#8984;;</kbd>):</strong> Configure Digital Zoom &amp; drag-to-pan preview (<em>Immediate</em> or <em>On Apply</em> mode), Brightness, Temperature, Tint, Saturation, Gamma, Black &amp; White, Sepia, Blur, Mirror, 90&deg; Rotate, and <em>Apply to All Scenes</em>.</li>
+      <li><strong>Green Screen (Chroma Key):</strong> Available on Cameras and compositing media layers. Choose <em>Transparent</em> or <em>Blur Background</em>, pick an opaque key color (Green/Blue presets or Eyedropper), adjust Fade Level, Smoothness, Spill Suppression, and optional 1080p30 output cap.</li>
+    </ul>
+    <a class="back-top" href="#top">&uarr; Back to top</a>
+  </section>
+
+  <section id="audio">
+    <h2>7. Sound Levels, Echo Cancellation &amp; Sound Effects</h2>
+    <ul>
+      <li><strong>Sound Levels (<kbd>&#8984;=</kbd>):</strong> Mix multiple USB/Bluetooth microphones and system audio with Green/Yellow/Red master metering, arrow-steppable level fields, and square <code>MUTE</code> toggles.</li>
+      <li><strong>Echo Cancellation:</strong> Enable per microphone per profile (automatically uses hardware VoiceProcessingIO for single wired mics, or 48 kHz Bluetooth/multi-mic safe software AEC).</li>
+      <li><strong>Sound Effects (<kbd>&#8984;'</kbd>):</strong> Organize clips in folders with trim, volume, mute, and custom hotkeys. Stop recent with <kbd>&#8984;.</kbd> or pause/resume with <kbd>&#8984;&#8997;.</kbd>.</li>
+    </ul>
+    <a class="back-top" href="#top">&uarr; Back to top</a>
+  </section>
+
+  <section id="profiles">
+    <h2>8. Profiles &amp; Preferences</h2>
+    <ul>
+      <li>Each <strong>Profile</strong> stores its own YouTube channel connection, scenes, resolution, recordings folder, presets, and AI prompt defaults.</li>
+      <li>Use <em>File &rarr; Choose Profile...</em> (or Preferences <kbd>&#8984;,</kbd> &rarr; <em>Profiles</em>) to switch profiles, or <em>Save Profile to file...</em> / <em>Open Profile from file...</em> to export and import.</li>
+      <li>Check for Mac App Store / TestFlight updates anytime via <em>CamSlamm &rarr; Check for Update...</em> (also checks silently on launch).</li>
+    </ul>
+    <a class="back-top" href="#top">&uarr; Back to top</a>
+  </section>
+
+  <section id="upload-queue">
+    <h2>9. Upload Queue, AI Metadata &amp; Thumbnails</h2>
+    <ul>
+      <li><strong>Upload Queue (<kbd>&#8679;&#8984;U</kbd>):</strong> Recordings land here as local drafts&mdash;nothing uploads until you click Upload. Edit Title (100-char counter), Description (YouTube character validator + presets), Category, Tags, Privacy, or <strong>Release at Future Date</strong> (calendar/time or Days/Hours/Minutes offset). Save drafts with <kbd>&#8984;&#8997;S</kbd>.</li>
+      <li><strong>Transcribe &amp; Draft Metadata (<kbd>&#8984;T</kbd>):</strong> Runs on-device speech transcription and drafts Title, Description, and Synopsis using your Gemini or OpenAI API key. Click the gear next to the button to inspect, edit, or Save/Load draft files.</li>
+      <li><strong>AI Thumbnails:</strong> Use <strong>Auto-Generate AI Thumbnail (<kbd>&#8984;&#8997;G</kbd>)</strong> (with editable per-provider prompt scripts for This Video, Profile, or All Profiles) or <strong>Generate AI Thumbnail (<kbd>&#8984;G</kbd>)</strong> with custom prompts and up to 10 reference images.</li>
+    </ul>
+    <a class="back-top" href="#top">&uarr; Back to top</a>
+  </section>
+
+  <section id="shortcuts">
+    <h2>10. Essential Keyboard Shortcuts</h2>
+    <table>
+      <thead><tr><th>Action</th><th>Shortcut</th></tr></thead>
+      <tbody>
+        <tr><td>Start / Stop Recording</td><td><kbd>&#8997;&#8679;&#8984;N</kbd></td></tr>
+        <tr><td>Pause / Resume Recording</td><td><kbd>&#8984;P</kbd></td></tr>
+        <tr><td>Preview Mode / Publish / Cancel Edits</td><td><kbd>&#8984;&#9166;</kbd> / <kbd>&#9166;</kbd> / <kbd>&#8984;-esc</kbd></td></tr>
+        <tr><td>Save Still Photo Frame</td><td><kbd>&#8679;&#8984;G</kbd></td></tr>
+        <tr><td>Scenes / Compositing / Sound Levels / Sound Effects</td><td><kbd>&#8984;[</kbd> / <kbd>&#8984;]</kbd> / <kbd>&#8984;=</kbd> / <kbd>&#8984;'</kbd></td></tr>
+        <tr><td>Camera Effects / Camera Switcher / Upload Queue</td><td><kbd>&#8984;;</kbd> / <kbd>&#8679;&#8984;;</kbd> / <kbd>&#8679;&#8984;U</kbd></td></tr>
+        <tr><td>Sticky Panel: Revert / Discard / Apply</td><td><kbd>&#8984;R</kbd> / <kbd>esc</kbd> / <kbd>&#8679;&#9166;</kbd></td></tr>
+        <tr><td>Queue: Transcribe / Gen Thumbnail / Auto-Gen / Save Draft</td><td><kbd>&#8984;T</kbd> / <kbd>&#8984;G</kbd> / <kbd>&#8984;&#8997;G</kbd> / <kbd>&#8984;&#8997;S</kbd></td></tr>
+        <tr><td>Close Active Panel / Preferences / Help</td><td><kbd>&#8984;W</kbd> / <kbd>&#8984;,</kbd> / <kbd>&#8984;?</kbd></td></tr>
+      </tbody>
+    </table>
+    <a class="back-top" href="#top">&uarr; Back to top</a>
+  </section>
+</main>
+</body>
+</html>

@@ -411,6 +411,11 @@ public final class SceneCompositor: Sendable {
             rendered = rendered.transformed(by: rotateTransform)
         }
 
+        // Apply GPU drop shadow for non-text layers (respecting alpha silhouette, corner radius, chroma key, and rotation).
+        if layer.sourceType.supportsLayerDropShadow && layer.dropShadow.isEnabled && layer.dropShadow.intensity > 0.01 {
+            rendered = applyLayerDropShadow(rendered, config: layer.dropShadow)
+        }
+
         // Apply slide animation translation (invert dy for Core Image Y-up).
         if anim.normalizedTranslation != .zero {
             let tx = anim.normalizedTranslation.dx * canvasSize.width
@@ -991,6 +996,72 @@ public final class SceneCompositor: Sendable {
             throw CompositorError.pixelBufferAllocationFailed(status)
         }
         return pixelBuffer
+    }
+
+    /// Renders a GPU drop shadow behind `image`, preserving its exact alpha silhouette (PNGs, GIFs, Green Screen, rounded corners, circles).
+    private func applyLayerDropShadow(_ image: CIImage, config: LayerDropShadowConfig) -> CIImage {
+        let clampedIntensity = max(0.0, min(200.0, config.intensity))
+        guard clampedIntensity > 0.01 else { return image }
+
+        let nsColor = (TextLayerRenderer.parseHexColor(config.colorHex) ?? .black)
+            .usingColorSpace(.sRGB) ?? .black
+        let shadowFill = CIImage(color: CIColor(
+            red: nsColor.redComponent,
+            green: nsColor.greenComponent,
+            blue: nsColor.blueComponent,
+            alpha: 1.0
+        ))
+
+        // Extract exact alpha silhouette tinted with shadow color (zero halo on transparent pixels).
+        guard let sourceIn = CIFilter(name: "CISourceInCompositing") else { return image }
+        sourceIn.setValue(shadowFill.cropped(to: image.extent), forKey: kCIInputImageKey)
+        sourceIn.setValue(image, forKey: kCIInputBackgroundImageKey)
+        guard var shadow = sourceIn.outputImage else { return image }
+
+        let blurRadius = max(0.0, min(100.0, config.blurRadius))
+        if blurRadius > 0.1, let blur = CIFilter(name: "CIGaussianBlur") {
+            blur.setValue(shadow, forKey: kCIInputImageKey)
+            blur.setValue(blurRadius, forKey: kCIInputRadiusKey)
+            if let blurred = blur.outputImage {
+                let pad = ceil(blurRadius * 3.0)
+                shadow = blurred.cropped(to: image.extent.insetBy(dx: -pad, dy: -pad))
+            }
+        }
+
+        // Scale alpha by intensity (0..100% -> 0..0.75 alpha; 100..200% -> 0.75..1.0 + boosted second pass for deeper shadow).
+        let primaryAlpha = CGFloat(min(1.0, (clampedIntensity / 100.0) * 0.75))
+        if let alphaMatrix = CIFilter(name: "CIColorMatrix") {
+            alphaMatrix.setValue(shadow, forKey: kCIInputImageKey)
+            alphaMatrix.setValue(CIVector(x: 1, y: 0, z: 0, w: 0), forKey: "inputRVector")
+            alphaMatrix.setValue(CIVector(x: 0, y: 1, z: 0, w: 0), forKey: "inputGVector")
+            alphaMatrix.setValue(CIVector(x: 0, y: 0, z: 1, w: 0), forKey: "inputBVector")
+            alphaMatrix.setValue(CIVector(x: 0, y: 0, z: 0, w: primaryAlpha), forKey: "inputAVector")
+            if let scaled = alphaMatrix.outputImage {
+                shadow = scaled
+            }
+        }
+
+        let radians = config.angle * .pi / 180.0
+        let dist = max(0.0, min(100.0, config.offset))
+        let dx = CGFloat(cos(radians) * dist)
+        let dy = CGFloat(-sin(radians) * dist) // Core Image Y-up: 90° points down
+        shadow = shadow.transformed(by: CGAffineTransform(translationX: dx, y: dy))
+
+        if clampedIntensity > 100.0 {
+            let extraFactor = CGFloat(min(1.0, (clampedIntensity - 100.0) / 100.0))
+            if let extraMatrix = CIFilter(name: "CIColorMatrix") {
+                extraMatrix.setValue(shadow, forKey: kCIInputImageKey)
+                extraMatrix.setValue(CIVector(x: 1, y: 0, z: 0, w: 0), forKey: "inputRVector")
+                extraMatrix.setValue(CIVector(x: 0, y: 1, z: 0, w: 0), forKey: "inputGVector")
+                extraMatrix.setValue(CIVector(x: 0, y: 0, z: 1, w: 0), forKey: "inputBVector")
+                extraMatrix.setValue(CIVector(x: 0, y: 0, z: 0, w: extraFactor), forKey: "inputAVector")
+                if let extraShadow = extraMatrix.outputImage {
+                    shadow = extraShadow.composited(over: shadow)
+                }
+            }
+        }
+
+        return image.composited(over: shadow)
     }
 
     private static func createPixelBufferPool(for resolution: VideoResolution) throws -> CVPixelBufferPool {

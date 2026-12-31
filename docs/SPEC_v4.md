@@ -1,7 +1,8 @@
 # CamSlamm — Product & Technical Specification (v4)
 
-> **Status:** Implemented and shipping through **Build 51 (`v0.1.1`)** on `main` (CI + App Store Connect release pipeline active).
+> **Status:** Implemented and shipping through **Build 54 (`v0.1.1`)** on `main` (CI + App Store Connect release pipeline active).
 > **Supersedes:** [`docs/SPEC_v3.md`](SPEC_v3.md) (v3), [`docs/SPEC_v2.md`](SPEC_v2.md) (v2), and v1 PDF.
+> **User Guide:** [`docs/USER_DOCS.html`](USER_DOCS.html) (published at `https://realityexpander.github.io/CamSlamm-For-MacOS/USER_DOCS.html`, linked from **Help → CamSlamm Help**).
 > **Updated:** December 31, 2026
 
 ---
@@ -316,17 +317,18 @@ Implemented via SwiftUI `.commands { }`, `KeyboardShortcutMonitor`, `NonEscClosa
 
 ---
 
-## 7. Current Swift Data Models (v4 — Build 51)
+## 7. Current Swift Data Models (v4 — Build 54)
 
 All persisted models implement backward-compatible `Codable` (`decodeIfPresent` defaults) so older user profiles load without migration loss. Canonical source: [`CamSlamm/Models/CamSlammModels.swift`](../CamSlamm/Models/CamSlammModels.swift).
 
 - **`VideoResolution`:** `.fhd1080p30`, `.fhd1080p60`, `.uhd4K30`, `.youtubeShort1080x1920p30`, `.youtubeShort1080x1920p60` (note: display label is `.rawValue`, not `.displayName`)
 - **`Profile`:** `resolution`, `codec`, `container`, `scenes`, `sceneFolders`, `globalLayers`, `cameraEffects`, `microphoneEchoCancellation`, `soundEffectFolders`, `soundEffects`, `outputFolderBookmark`, `youtubeChannel`, `autoTranscribeAfterRecording`, `autoGenerateThumbnailAfterTranscription`, `preferredAIProvider`, `videoDescriptionPresets`, `videoTagsPresets`, `thumbnailPromptPresets`, `autoThumbnailPrompts: [String: String]` + default preset IDs
-- **`Scene`:** `id`, `name`, `isLocked`, `folderID`, `hotkey`, `sourceMode`, `primaryCameraDeviceIDs`, `primaryVideoBookmark`, `layers`, `audioMix`, `includeSystemAudio`, `systemAudioGain`, `inTransition`, `outTransition`, `cameraEffects`
+- **`Scene`:** `id`, `name`, `isLocked`, `folderID`, `hotkey`, `sourceMode`, `primaryCameraDeviceIDs`, `primaryVideoBookmark`, `layers`, `audioMix`, `includeSystemAudio`, `systemAudioGain`, `inTransition`, `outTransition`, `cameraEffects`, `blankColorHex` (default `"#000000"`)
 - **`SceneTransitionKind`:** `.none`, `.crossDissolve`, `.fade`, `.slideLeft`, `.slideRight`, `.slideUp`, `.slideDown`
 - **`CameraEffectConfig`:** `isDigitalZoomEnabled`, `zoom`, `panX`, `panY`, `cropTop/Bottom/Left/Right`, `isMirrored`, `brightness`, `temperature`, `tint`, `saturation`, `gamma`, `isBlackAndWhite`, `isSepiaTone`, `isBlurEnabled`, `blurAmount`, `rotationQuarterTurns`, `chromaKey`
 - **`ChromaKeyConfig`:** `isEnabled`, `mode` (`.transparent` | `.blurBackground`), `keyColorHex` (opaque `#RRGGBB`), `fadeLevel`, `smoothness`, `spillSuppression`, `blurAmount`, `capOutputTo1080p30`
-- **`VideoLayer`:** `id`, `name`, `sourceType` (`.camera`, `.screenShare`, `.image`, `.video`, `.text`, `.shape`), `frame`, `cropInsets: LayerCropInsets`, `zIndex`, `isVisible`, `isLocked`, `opacity`, `cornerRadius`, `rotationDegrees`, `borderWidth`, `borderColorHex`, `enterTransition`, `exitTransition`, `hotkey`, `shapeKind: LayerShapeKind` (`.rectangle` | `.circle`), `chromaKey: ChromaKeyConfig`
+- **`LayerDropShadowConfig`:** `isEnabled`, `colorHex` (opaque `#RRGGBB`), `angle` (`0…360°`), `blurRadius` (`0…100px`), `offset` (`0…100px`), `intensity` (`0…200%`)
+- **`VideoLayer`:** `id`, `name`, `sourceType` (`.camera`, `.screenShare`, `.image`, `.video`, `.text`, `.shape`), `frame`, `cropInsets: LayerCropInsets`, `zIndex`, `isVisible`, `isLocked`, `opacity`, `cornerRadius`, `rotationDegrees`, `borderWidth`, `borderColorHex`, `enterTransition`, `exitTransition`, `hotkey`, `shapeKind: LayerShapeKind` (`.rectangle` | `.circle`), `chromaKey: ChromaKeyConfig`, `dropShadow: LayerDropShadowConfig`
 - **`TextOverlayStyle`:** `fontName`, `fontSize`, `textColorHex`, `backgroundColorHex`, `horizontalPadding`, `verticalPadding`, `alignment`, `isLowerThird`, `richTextRTFData`, `lineHeightMultiple`, `hasDropShadow`, `dropShadowAngle`, `dropShadowBlurRadius`, `dropShadowOffset`, `dropShadowIntensity`
 - **`UploadQueueItem`:** includes `privacyStatus` (`.private`, `.unlisted`, `.public`, `.scheduled`), `scheduledPublishAt: Date?`, `transcript`, `aiDraftTitle`, `aiDraftDescription`, `aiDraftSynopsis`, `customAutoThumbnailPrompts: [String: String]?`
 
@@ -334,13 +336,13 @@ All persisted models implement backward-compatible `Codable` (`decodeIfPresent` 
 
 ## 8. CI/CD Build & Release Pipeline
 
-- **Build Tooling:** [`project.yml`](../project.yml) (XcodeGen) → `CamSlamm.xcodeproj` generated dynamically in CI. Current version: `MARKETING_VERSION: "0.1.1"`, `CURRENT_PROJECT_VERSION: "51"`.
+- **Build Tooling:** [`project.yml`](../project.yml) (XcodeGen) → `CamSlamm.xcodeproj` generated dynamically in CI. Current version: `MARKETING_VERSION: "0.1.1"`, `CURRENT_PROJECT_VERSION: "54"`.
 - **CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)):** Runs on `macos-26` (arm64, Xcode 26.6) on every push to `main`: builds & runs `CamSlammTests` and uploads an unsigned `CamSlamm.app` preview artifact.
 - **Release ([`.github/workflows/release.yml`](../.github/workflows/release.yml)):** Manual `workflow_dispatch` on `main` (`gh workflow run release.yml --ref main`): installs signing certificate & provisioning profile, archives, exports Mac App Store `.pkg`, and uploads directly to App Store Connect.
 
 ---
 
-## 9. Shipped Build History (Builds 1–51)
+## 9. Shipped Build History (Builds 1–54)
 
 - [x] **Builds 1–19 (Modules 0–5):** Core scaffold, multi-cam/multi-mic capture, GPU compositor, fragmented `.mov` recorder, OAuth + resumable YouTube uploader, on-device transcription + BYOK AI thumbnails, Ecamm-parity multi-window workspace, StoreKit 2 paywall.
 - [x] **Builds 20–30:** Live editing while recording + Preview Mode (`⌘-esc` / `↵`); Upload Queue overhaul (4pt divider, Discard Edits guard, `Save Draft ⌘⌥S`, `Revert Changes`, Presets, 16:9 / `1280×1280` thumbnail guards, Auto-Generate vs Manual AI thumbnails); Non-destructive Crop Mode (`⌘⌥`-drag) + Inspect `X/Y/W/H` steppers.
@@ -354,6 +356,9 @@ All persisted models implement backward-compatible `Codable` (`decodeIfPresent` 
 - [x] **Build 49:** Preferences → AI & Thumbnails prompt editor confirmation copy polish (removed `"(but not this one)"`).
 - [x] **Build 50:** Mac App Store & TestFlight–safe **`CamSlamm → Check for Update...`** (`AppUpdateChecker` + iTunes Lookup API).
 - [x] **Build 51:** Single-instance Main Studio `Window` (removed `"New CamSlamm Window"`); default new profile name **`"Profile X"`**; File menu **`Choose Profile...`** + `Save Profile to file...` / `Open Profile from file...`; Preferences Profiles tab rich summary row.
+- [x] **Build 52:** `Save Still Photo Frame...` appends sanitized profile name (`CamSlamm_Frame_<Profile_Name>.png`); silent background update check on launch (alerts only when an update is available).
+- [x] **Build 53:** Top-middle **Camera** & **Screen** tab icons; clean **Blank / Camera / Screen** views hiding both scene & global layers with dark grey outer letterbox across all 4 modes; Blank right-click **`Set Blank Color...`** (opaque macOS color picker modal + `Scene.blankColorHex`); Camera double-click Switcher & right-click `Show Camera Effects` / `Show Switcher`; Screen right-click `Choose different screen or window...` / `Stop sharing screen / window`.
+- [x] **Build 54:** Universal GPU **Drop Shadow** (`LayerDropShadowConfig`) on all non-text composite layers + Compositing Inspect row + sticky **`LayerDropShadowSettingsWindowView`** panel (`CamSlammWindowID.dropShadowSettings`, keeping text drop shadow in Text Settings); single-file HTML user guide [`docs/USER_DOCS.html`](USER_DOCS.html) linked from **Help → CamSlamm Help**.
 
 ### Explicitly Out of Scope (Current Release)
 - Live RTMP streaming, Interview Mode remote guests, transparent HTML web widgets, 3D perspective transforms, and live YouTube Chat/Comments.

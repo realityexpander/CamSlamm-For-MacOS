@@ -4043,6 +4043,47 @@ private struct OverlayInspectorSection: View {
                     }
                 }
 
+                if layer.sourceType.supportsLayerDropShadow {
+                    let ds = layer.dropShadow
+                    let shadowNS = TextLayerRenderer.parseHexColor(ds.colorHex) ?? .black
+                    HStack(spacing: 8) {
+                        Toggle("Drop Shadow", isOn: Binding(
+                            get: { ds.isEnabled },
+                            set: { enabled in
+                                appState.recordUndoSnapshot()
+                                var updated = layer
+                                updated.dropShadow.isEnabled = enabled
+                                appState.updateLayer(updated, scope: scope, persist: true)
+                            }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .font(.caption.weight(.medium))
+
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(Color(nsColor: shadowNS))
+                            .frame(width: 16, height: 14)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 3)
+                                    .strokeBorder(Color.secondary.opacity(0.45), lineWidth: 0.75)
+                            )
+
+                        Text("\(Int(ds.offset.rounded()))px • \(Int(ds.intensity.rounded()))%")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+
+                        Spacer()
+
+                        Button {
+                            presentDropShadowDialog()
+                        } label: {
+                            Image(systemName: "gearshape")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Open Drop Shadow Settings")
+                    }
+                }
+
                 if case .screenShare(let displayHint) = layer.sourceType {
                     HStack(spacing: 8) {
                         Image(systemName: (displayHint?.hasPrefix(ScreenCaptureManager.windowKeyPrefix) ?? false) ? "macwindow" : "display")
@@ -4063,6 +4104,13 @@ private struct OverlayInspectorSection: View {
             .opacity(layer.isLocked ? 0.55 : 1.0)
         }
         .padding(10)
+    }
+
+    private func presentDropShadowDialog() {
+        if appState.selectedLayerID != layer.id || appState.selectedLayerScope != scope {
+            appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
+        }
+        FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.dropShadowSettings, appState: appState)
     }
 
     private func presentChromaKeyDialog() {
@@ -8425,6 +8473,380 @@ public struct GreenScreenSettingsWindowView: View {
         hasUnsavedChanges = true
         var updated = snap
         updated.chromaKey = draftConfig
+        appState.updateLayer(updated, scope: snapshotScope, persist: false)
+    }
+}
+
+// MARK: - Sticky Floating Drop Shadow Settings Panel (Non-Text Composite Layers)
+
+public struct LayerDropShadowSettingsWindowView: View {
+    @Bindable var appState: AppState
+
+    @State private var snapshotLayer: VideoLayer?
+    @State private var snapshotScope: OverlayScope = .scene
+    @State private var draftConfig: LayerDropShadowConfig = LayerDropShadowConfig()
+    @State private var hasUnsavedChanges: Bool = false
+    @State private var isLoadingLayer: Bool = false
+    @State private var isPromptingUnapplied: Bool = false
+
+    public init(appState: AppState) {
+        self.appState = appState
+    }
+
+    private var lockedLayer: VideoLayer? {
+        guard let snap = snapshotLayer else { return nil }
+        return appState.layer(withID: snap.id, scope: snapshotScope)
+    }
+
+    private var activeSelectedCompatibleLayer: (layer: VideoLayer, scope: OverlayScope)? {
+        guard let id = appState.selectedLayerID,
+              let layer = appState.layer(withID: id, scope: appState.selectedLayerScope),
+              layer.sourceType.supportsLayerDropShadow else {
+            return nil
+        }
+        return (layer, appState.selectedLayerScope)
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let current = lockedLayer {
+                HStack(spacing: 8) {
+                    Image(systemName: "shadow")
+                        .font(.title3)
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Drop Shadow")
+                            .font(.headline)
+                        Text(current.name)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Toggle("Enabled", isOn: Binding(
+                        get: { draftConfig.isEnabled },
+                        set: { newVal in
+                            draftConfig.isEnabled = newVal
+                            markDirtyAndEmitLive()
+                        }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+
+                Divider()
+
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
+                    GridRow {
+                        Text("Color:")
+                            .font(.subheadline)
+                            .frame(width: 76, alignment: .trailing)
+
+                        HStack(spacing: 10) {
+                            ColorPicker(
+                                "",
+                                selection: Binding(
+                                    get: {
+                                        Color(nsColor: TextLayerRenderer.parseHexColor(draftConfig.colorHex) ?? .black)
+                                    },
+                                    set: { newColor in
+                                        let ns = NSColor(newColor).usingColorSpace(.sRGB) ?? .black
+                                        let opaque = NSColor(
+                                            srgbRed: ns.redComponent,
+                                            green: ns.greenComponent,
+                                            blue: ns.blueComponent,
+                                            alpha: 1.0
+                                        )
+                                        draftConfig.colorHex = AppState.normalizedOpaqueHex(TextLayerRenderer.hexString(from: opaque))
+                                        markDirtyAndEmitLive()
+                                    }
+                                ),
+                                supportsOpacity: false
+                            )
+                            .labelsHidden()
+
+                            Text(draftConfig.colorHex)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        .gridCellColumns(2)
+                    }
+
+                    GridRow {
+                        Text("Angle:")
+                            .font(.subheadline)
+                            .frame(width: 76, alignment: .trailing)
+                        Slider(value: Binding(
+                            get: { draftConfig.angle },
+                            set: { val in
+                                draftConfig.angle = val.rounded()
+                                markDirtyAndEmitLive()
+                            }
+                        ), in: 0...360)
+                        HStack(spacing: 3) {
+                            PixelStepperTextField(value: Int(draftConfig.angle.rounded()), range: 0...360) { newVal in
+                                draftConfig.angle = Double(newVal)
+                                markDirtyAndEmitLive()
+                            }
+                            .frame(width: 52, height: 22)
+                            Text("°")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    GridRow {
+                        Text("Size / Blur:")
+                            .font(.subheadline)
+                            .frame(width: 76, alignment: .trailing)
+                        Slider(value: Binding(
+                            get: { draftConfig.blurRadius },
+                            set: { val in
+                                draftConfig.blurRadius = val.rounded()
+                                markDirtyAndEmitLive()
+                            }
+                        ), in: 0...100)
+                        HStack(spacing: 3) {
+                            PixelStepperTextField(value: Int(draftConfig.blurRadius.rounded()), range: 0...100) { newVal in
+                                draftConfig.blurRadius = Double(newVal)
+                                markDirtyAndEmitLive()
+                            }
+                            .frame(width: 52, height: 22)
+                            Text("px")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    GridRow {
+                        Text("Offset:")
+                            .font(.subheadline)
+                            .frame(width: 76, alignment: .trailing)
+                        Slider(value: Binding(
+                            get: { draftConfig.offset },
+                            set: { val in
+                                draftConfig.offset = val.rounded()
+                                markDirtyAndEmitLive()
+                            }
+                        ), in: 0...100)
+                        HStack(spacing: 3) {
+                            PixelStepperTextField(value: Int(draftConfig.offset.rounded()), range: 0...100) { newVal in
+                                draftConfig.offset = Double(newVal)
+                                markDirtyAndEmitLive()
+                            }
+                            .frame(width: 52, height: 22)
+                            Text("px")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    GridRow {
+                        Text("Intensity:")
+                            .font(.subheadline)
+                            .frame(width: 76, alignment: .trailing)
+                        Slider(value: Binding(
+                            get: { draftConfig.intensity },
+                            set: { val in
+                                draftConfig.intensity = val.rounded()
+                                markDirtyAndEmitLive()
+                            }
+                        ), in: 0...200)
+                        HStack(spacing: 3) {
+                            PixelStepperTextField(value: Int(draftConfig.intensity.rounded()), range: 0...200) { newVal in
+                                draftConfig.intensity = Double(newVal)
+                                markDirtyAndEmitLive()
+                            }
+                            .frame(width: 52, height: 22)
+                            Text("%")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .disabled(!draftConfig.isEnabled)
+                .opacity(draftConfig.isEnabled ? 1.0 : 0.55)
+
+                Spacer(minLength: 4)
+
+                Divider()
+
+                HStack(spacing: 8) {
+                    Button("Revert ⌘R") {
+                        revertChanges()
+                    }
+                    .disabled(!hasUnsavedChanges)
+
+                    Spacer()
+
+                    Button("Discard - esc") {
+                        discardAndClose()
+                    }
+
+                    Button("Apply ⇧⏎") {
+                        applyAndClose()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: "shadow")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("No compatible layer selected.")
+                        .font(.headline)
+                    Text("Select any non-text layer in Compositing to edit its drop shadow. (Text layers use Drop Shadow inside Text Settings.)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 400, minHeight: 330)
+        .onAppear {
+            if let initial = activeSelectedCompatibleLayer {
+                loadLayer(initial.layer, scope: initial.scope)
+            } else {
+                updatePanelTitle()
+            }
+            installPanelHandlers()
+        }
+        .onDisappear {
+            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.dropShadowSettings, handler: nil)
+            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.dropShadowSettings, handler: nil)
+        }
+        .onChange(of: appState.selectedLayerID) { _, _ in
+            handleSelectionChange()
+        }
+        .onChange(of: appState.selectedLayerScope) { _, _ in
+            handleSelectionChange()
+        }
+        .onChange(of: lockedLayer?.name) { _, _ in
+            updatePanelTitle()
+        }
+        .onChange(of: appState.undoRevision) { _, _ in
+            if let current = lockedLayer {
+                loadLayer(current, scope: snapshotScope)
+            }
+        }
+    }
+
+    private func installPanelHandlers() {
+        FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.dropShadowSettings) {
+            if hasUnsavedChanges {
+                resolveUnappliedEditsForCurrentLayer()
+            }
+            return true
+        }
+        FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.dropShadowSettings) { event in
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 53 && flags.isEmpty {
+                discardAndClose()
+                return true
+            }
+            if (event.keyCode == 36 || event.keyCode == 76) && flags == .shift {
+                applyAndClose()
+                return true
+            }
+            if flags == .command && event.charactersIgnoringModifiers?.lowercased() == "r" {
+                revertChanges()
+                return true
+            }
+            return false
+        }
+    }
+
+    private func handleSelectionChange() {
+        // Sticky behavior: selecting a text layer or clearing selection keeps the current layer locked & editable.
+        guard let next = activeSelectedCompatibleLayer else { return }
+        if snapshotLayer?.id == next.layer.id && snapshotScope == next.scope {
+            return
+        }
+        if hasUnsavedChanges {
+            resolveUnappliedEditsForCurrentLayer()
+        }
+        loadLayer(next.layer, scope: next.scope)
+    }
+
+    private func resolveUnappliedEditsForCurrentLayer() {
+        guard !isPromptingUnapplied, let snap = snapshotLayer else { return }
+        isPromptingUnapplied = true
+        defer { isPromptingUnapplied = false }
+
+        let layerName = lockedLayer?.name ?? snap.name
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Unapplied Drop Shadow Edits"
+        alert.informativeText = "There are unapplied drop shadow edits for layer \(layerName). Do you want to Discard or Apply them?"
+        alert.addButton(withTitle: "Apply")
+        alert.addButton(withTitle: "Discard")
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            applyChanges()
+        } else {
+            revertChanges()
+        }
+    }
+
+    private func loadLayer(_ layer: VideoLayer, scope: OverlayScope) {
+        isLoadingLayer = true
+        snapshotLayer = layer
+        snapshotScope = scope
+        draftConfig = layer.dropShadow
+        hasUnsavedChanges = false
+        isLoadingLayer = false
+        updatePanelTitle()
+    }
+
+    private func updatePanelTitle() {
+        if let name = lockedLayer?.name ?? snapshotLayer?.name {
+            FloatingPanelManager.shared.setPanelTitle("Drop Shadow for Layer \(name)", for: CamSlammWindowID.dropShadowSettings)
+        } else {
+            FloatingPanelManager.shared.setPanelTitle("Drop Shadow", for: CamSlammWindowID.dropShadowSettings)
+        }
+    }
+
+    private func applyChanges() {
+        guard let snap = snapshotLayer else { return }
+        // Briefly restore snapshot so recordUndoSnapshot captures the pre-edit state cleanly
+        appState.updateLayer(snap, scope: snapshotScope, persist: false)
+        appState.recordUndoSnapshot()
+        var committed = snap
+        committed.dropShadow = draftConfig
+        appState.updateLayer(committed, scope: snapshotScope, persist: true)
+        snapshotLayer = committed
+        hasUnsavedChanges = false
+    }
+
+    private func applyAndClose() {
+        applyChanges()
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.dropShadowSettings)
+    }
+
+    private func discardAndClose() {
+        revertChanges()
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.dropShadowSettings)
+    }
+
+    private func revertChanges() {
+        guard let snap = snapshotLayer else {
+            hasUnsavedChanges = false
+            return
+        }
+        isLoadingLayer = true
+        draftConfig = snap.dropShadow
+        isLoadingLayer = false
+        appState.updateLayer(snap, scope: snapshotScope, persist: true)
+        hasUnsavedChanges = false
+    }
+
+    private func markDirtyAndEmitLive() {
+        guard !isLoadingLayer, let snap = snapshotLayer else { return }
+        hasUnsavedChanges = true
+        var updated = snap
+        updated.dropShadow = draftConfig
         appState.updateLayer(updated, scope: snapshotScope, persist: false)
     }
 }

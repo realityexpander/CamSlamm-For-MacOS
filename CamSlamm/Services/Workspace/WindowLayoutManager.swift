@@ -15,6 +15,7 @@ public enum CamSlammWindowID {
     public static let cropSettings = "crop-settings-panel"
     public static let sizeSettings = "size-settings-panel"
     public static let movieSettings = "movie-settings-panel"
+    public static let dropShadowSettings = "drop-shadow-settings-panel"
     public static let sceneTransitions = "scene-transitions-panel"
     public static let uploadQueue = "upload-queue-panel"
     public static let preferences = "preferences-panel"

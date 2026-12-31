@@ -443,5 +443,14 @@ private struct CamSlammCommands: Commands {
                 }
             }
         }
+
+        CommandGroup(replacing: .help) {
+            Button("CamSlamm Help") {
+                if let url = URL(string: "https://realityexpander.github.io/CamSlamm-For-MacOS/USER_DOCS.html") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+            .keyboardShortcut("?", modifiers: [.command])
+        }
     }
 }
