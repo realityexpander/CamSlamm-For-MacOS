@@ -2197,4 +2197,38 @@ final class Module5WorkspaceTests: XCTestCase {
         // 4. Green Screen panel registered as floating panel
         XCTAssertTrue(FloatingPanelManager.shared.isFloatingPanel(CamSlammWindowID.greenScreen))
     }
+
+    @MainActor
+    func testBuild45StickyPanelsVerticalResolutionsAndCameraGreenScreenMode() throws {
+        // 1. YouTube Short 1080x1920 9:16 Vertical resolutions (30fps & 60fps)
+        XCTAssertEqual(VideoResolution.youtubeShort1080x1920p30.pixelSize, CGSize(width: 1080, height: 1920))
+        XCTAssertEqual(VideoResolution.youtubeShort1080x1920p30.frameRate, 30)
+        XCTAssertEqual(VideoResolution.youtubeShort1080x1920p60.pixelSize, CGSize(width: 1080, height: 1920))
+        XCTAssertEqual(VideoResolution.youtubeShort1080x1920p60.frameRate, 60)
+
+        let encoded30 = try JSONEncoder().encode(VideoResolution.youtubeShort1080x1920p30)
+        XCTAssertEqual(try JSONDecoder().decode(VideoResolution.self, from: encoded30), .youtubeShort1080x1920p30)
+        let encoded60 = try JSONEncoder().encode(VideoResolution.youtubeShort1080x1920p60)
+        XCTAssertEqual(try JSONDecoder().decode(VideoResolution.self, from: encoded60), .youtubeShort1080x1920p60)
+
+        // 2. Sticky floating panels registered in FloatingPanelManager
+        XCTAssertTrue(FloatingPanelManager.shared.isFloatingPanel(CamSlammWindowID.cropSettings))
+        XCTAssertTrue(FloatingPanelManager.shared.isFloatingPanel(CamSlammWindowID.sizeSettings))
+        XCTAssertTrue(FloatingPanelManager.shared.isFloatingPanel(CamSlammWindowID.movieSettings))
+        XCTAssertTrue(FloatingPanelManager.shared.isFloatingPanel(CamSlammWindowID.greenScreen))
+        XCTAssertTrue(FloatingPanelManager.shared.isFloatingPanel(CamSlammWindowID.textSettings))
+
+        // 3. Green Screen panel camera effect target mode on AppState
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild45Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        XCTAssertNil(state.greenScreenPanelCameraID)
+        state.greenScreenPanelCameraID = "cam-studio-1"
+        XCTAssertEqual(state.greenScreenPanelCameraID, "cam-studio-1")
+        state.greenScreenPanelCameraID = nil
+        XCTAssertNil(state.greenScreenPanelCameraID)
+    }
 }

@@ -48,7 +48,10 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
         CamSlammWindowID.cameraSwitcher,
         CamSlammWindowID.cameraEffects,
         CamSlammWindowID.textSettings,
-        CamSlammWindowID.greenScreen
+        CamSlammWindowID.greenScreen,
+        CamSlammWindowID.cropSettings,
+        CamSlammWindowID.sizeSettings,
+        CamSlammWindowID.movieSettings
     ]
 
     private var panels: [String: NonEscClosablePanel] = [:]
@@ -107,7 +110,12 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
                 appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
             }
             showPanel(id: CamSlammWindowID.textSettings, appState: appState)
-        case .screenShare, .video:
+        case .video:
+            if appState.selectedLayerID != layer.id || appState.selectedLayerScope != scope {
+                appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
+            }
+            showPanel(id: CamSlammWindowID.movieSettings, appState: appState)
+        case .screenShare:
             if appState.selectedLayerID != layer.id || appState.selectedLayerScope != scope {
                 appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
             }
@@ -220,6 +228,24 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
                 title: "Green Screen Settings",
                 defaultSize: NSSize(width: 450, height: 450),
                 rootView: AnyView(GreenScreenSettingsWindowView(appState: appState))
+            )
+        case CamSlammWindowID.cropSettings:
+            return PanelDescriptor(
+                title: "Crop",
+                defaultSize: NSSize(width: 480, height: 420),
+                rootView: AnyView(LayerCropSettingsWindowView(appState: appState))
+            )
+        case CamSlammWindowID.sizeSettings:
+            return PanelDescriptor(
+                title: "Size & Position",
+                defaultSize: NSSize(width: 480, height: 450),
+                rootView: AnyView(LayerSizeSettingsWindowView(appState: appState))
+            )
+        case CamSlammWindowID.movieSettings:
+            return PanelDescriptor(
+                title: "Movie Settings",
+                defaultSize: NSSize(width: 440, height: 380),
+                rootView: AnyView(MovieLayerSettingsWindowView(appState: appState))
             )
         default:
             return nil

@@ -601,6 +601,8 @@ public final class ScreenCaptureManager {
         case .fhd1080p30: (1920, 1080, 30)
         case .fhd1080p60: (1920, 1080, 60)
         case .uhd4K30: (3840, 2160, 30)
+        case .youtubeShort1080x1920p30: (1080, 1920, 30)
+        case .youtubeShort1080x1920p60: (1080, 1920, 60)
         }
 
         // Preserve aspect ratio within target canvas ceiling and keep even pixel dimensions.

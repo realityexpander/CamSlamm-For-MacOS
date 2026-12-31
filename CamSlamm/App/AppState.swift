@@ -97,6 +97,8 @@ public final class AppState {
     public var showSubscriptionRequiredAlert: Bool = false
     public var pendingOpenPreferencesRequest: Int = 0
     public var pendingLayerSettingsRequest: PendingLayerSettingsRequest?
+    /// When non-nil, the Green Screen Settings floating panel targets this camera's CameraEffectConfig instead of a compositing layer.
+    public var greenScreenPanelCameraID: String?
     public private(set) var screenRecordingGranted: Bool = false
     public var statusBannerMessage: String?
     public var isHeadphoneMonitoringEnabled: Bool = false

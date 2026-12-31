@@ -311,7 +311,8 @@ private struct LiveCanvasView: View {
 
     var body: some View {
         GeometryReader { outer in
-            let fitted = fittedAspectRect(in: outer.size, aspect: 16.0 / 9.0)
+            let canvasPx = appState.effectiveOutputResolution.pixelSize
+            let fitted = fittedAspectRect(in: outer.size, aspect: canvasPx.width / max(1, canvasPx.height))
             let isCompositeMode = appState.editableScene.sourceMode == .videoFile
             let showRecordingFrameHairline = isCompositeMode && !appState.isChromeHidden
 

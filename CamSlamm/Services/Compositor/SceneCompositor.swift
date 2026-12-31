@@ -13,6 +13,8 @@ public extension VideoResolution {
         case .fhd1080p30: return CGSize(width: 1920, height: 1080)
         case .fhd1080p60: return CGSize(width: 1920, height: 1080)
         case .uhd4K30: return CGSize(width: 3840, height: 2160)
+        case .youtubeShort1080x1920p30: return CGSize(width: 1080, height: 1920)
+        case .youtubeShort1080x1920p60: return CGSize(width: 1080, height: 1920)
         }
     }
 
@@ -21,6 +23,8 @@ public extension VideoResolution {
         case .fhd1080p30: return 30
         case .fhd1080p60: return 60
         case .uhd4K30: return 30
+        case .youtubeShort1080x1920p30: return 30
+        case .youtubeShort1080x1920p60: return 60
         }
     }
 }

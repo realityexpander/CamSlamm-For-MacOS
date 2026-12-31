@@ -3701,6 +3701,8 @@ public struct PreferencesWindowView: View {
                 Text("1080p 30fps").tag(VideoResolution.fhd1080p30)
                 Text("1080p 60fps").tag(VideoResolution.fhd1080p60)
                 Text("4K 30fps").tag(VideoResolution.uhd4K30)
+                Text("YouTube Short - 1080 × 1920 9:16 Vertical (30fps)").tag(VideoResolution.youtubeShort1080x1920p30)
+                Text("YouTube Short - 1080 × 1920 9:16 Vertical (60fps)").tag(VideoResolution.youtubeShort1080x1920p60)
             }
 
             Picker("Codec", selection: Binding(
@@ -4196,6 +4198,8 @@ public struct ProfileInformationWindowView: View {
                         Text("1080p 30fps").tag(VideoResolution.fhd1080p30)
                         Text("1080p 60fps").tag(VideoResolution.fhd1080p60)
                         Text("4K 30fps").tag(VideoResolution.uhd4K30)
+                        Text("YouTube Short - 1080 × 1920 9:16 Vertical (30fps)").tag(VideoResolution.youtubeShort1080x1920p30)
+                        Text("YouTube Short - 1080 × 1920 9:16 Vertical (60fps)").tag(VideoResolution.youtubeShort1080x1920p60)
                     }
 
                     Picker("Codec", selection: Binding(

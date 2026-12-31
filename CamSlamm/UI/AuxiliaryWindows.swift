@@ -2601,7 +2601,10 @@ public struct OverlaysWindowView: View {
         case .screenShare:
             desktopPickerRequest = DesktopPickerRequest(retargetLayerID: layer.id, retargetScope: scope)
         case .video:
-            settingsEditingLayer = LayerTargetRequest(layerID: layer.id, scope: scope)
+            if appState.selectedLayerID != layer.id || appState.selectedLayerScope != scope {
+                appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
+            }
+            FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.movieSettings, appState: appState)
         case .text:
             presentTextStyleDialog(for: layer, scope: scope)
         case .image, .shape:
@@ -3724,6 +3727,7 @@ private struct OverlayInspectorSection: View {
     }
 
     private func presentChromaKeyDialog() {
+        appState.greenScreenPanelCameraID = nil
         if appState.selectedLayerID != layer.id || appState.selectedLayerScope != scope {
             appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
         }
@@ -3747,75 +3751,17 @@ private struct OverlayInspectorSection: View {
     }
 
     private func presentCropDialog() {
-        let initialLayer = layer
-        let targetScope = scope
-        let canvasSize = canvasPixelSize
-        appState.recordUndoSnapshot()
-
-        DraggableModalPanelPresenter.present(
-            title: "Crop — \(initialLayer.name)",
-            contentSize: NSSize(width: 480, height: 395),
-            onCancelClose: {
-                appState.updateLayer(initialLayer, scope: targetScope, persist: true)
-            }
-        ) { dismiss, shortcuts in
-            LayerCropDialogView(
-                initialLayer: initialLayer,
-                canvasSize: canvasSize,
-                shortcuts: shortcuts,
-                onLiveChange: { newCrop in
-                    var updated = initialLayer
-                    updated.cropInsets = newCrop.clamped()
-                    appState.updateLayer(updated, scope: targetScope, persist: false)
-                },
-                onOK: { finalCrop in
-                    var updated = initialLayer
-                    updated.cropInsets = finalCrop.clamped()
-                    appState.updateLayer(updated, scope: targetScope, persist: true)
-                    dismiss(true)
-                },
-                onCancel: {
-                    appState.updateLayer(initialLayer, scope: targetScope, persist: true)
-                    dismiss(false)
-                }
-            )
+        if appState.selectedLayerID != layer.id || appState.selectedLayerScope != scope {
+            appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
         }
+        FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.cropSettings, appState: appState)
     }
 
     private func presentSizeDialog() {
-        let initialLayer = layer
-        let targetScope = scope
-        let canvasSize = canvasPixelSize
-        appState.recordUndoSnapshot()
-
-        DraggableModalPanelPresenter.present(
-            title: "Size & Position — \(initialLayer.name)",
-            contentSize: NSSize(width: 480, height: 425),
-            onCancelClose: {
-                appState.updateLayer(initialLayer, scope: targetScope, persist: true)
-            }
-        ) { dismiss, shortcuts in
-            LayerSizeDialogView(
-                initialLayer: initialLayer,
-                canvasSize: canvasSize,
-                shortcuts: shortcuts,
-                onLiveChange: { newFrame in
-                    var updated = initialLayer
-                    updated.frame = newFrame
-                    appState.updateLayer(updated, scope: targetScope, persist: false)
-                },
-                onOK: { finalFrame in
-                    var updated = initialLayer
-                    updated.frame = finalFrame
-                    appState.updateLayer(updated, scope: targetScope, persist: true)
-                    dismiss(true)
-                },
-                onCancel: {
-                    appState.updateLayer(initialLayer, scope: targetScope, persist: true)
-                    dismiss(false)
-                }
-            )
+        if appState.selectedLayerID != layer.id || appState.selectedLayerScope != scope {
+            appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
         }
+        FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.sizeSettings, appState: appState)
     }
 }
 
@@ -5238,50 +5184,110 @@ public struct TextSettingsWindowView: View {
     }
 }
 
-private struct LayerCropDialogView: View {
-    let initialLayer: VideoLayer
-    let canvasSize: CGSize
-    let shortcuts: ModalShortcutBridge
-    let onLiveChange: (LayerCropInsets) -> Void
-    let onOK: (LayerCropInsets) -> Void
-    let onCancel: () -> Void
+public struct LayerCropSettingsWindowView: View {
+    @Bindable var appState: AppState
 
-    @State private var crop: LayerCropInsets
+    @State private var snapshotLayer: VideoLayer? = nil
+    @State private var snapshotScope: OverlayScope = .scene
+    @State private var draftCrop: LayerCropInsets = .zero
+    @State private var hasUnsavedChanges: Bool = false
+    @State private var isLoadingLayer: Bool = false
 
-    private var initialCrop: LayerCropInsets {
-        initialLayer.cropInsets.clamped()
+    public init(appState: AppState) {
+        self.appState = appState
     }
 
-    init(
-        initialLayer: VideoLayer,
-        canvasSize: CGSize,
-        shortcuts: ModalShortcutBridge,
-        onLiveChange: @escaping (LayerCropInsets) -> Void,
-        onOK: @escaping (LayerCropInsets) -> Void,
-        onCancel: @escaping () -> Void
-    ) {
-        self.initialLayer = initialLayer
-        self.canvasSize = canvasSize
-        self.shortcuts = shortcuts
-        self.onLiveChange = onLiveChange
-        self.onOK = onOK
-        self.onCancel = onCancel
-        _crop = State(initialValue: initialLayer.cropInsets.clamped())
+    private var canvasSize: CGSize {
+        appState.effectiveOutputResolution.pixelSize
     }
 
-    var body: some View {
-        let layerPx = LayerGeometryMath.layerPixelSize(for: initialLayer.frame, canvasSize: canvasSize)
-        let box = LayerGeometryMath.cropPixels(for: crop, frame: initialLayer.frame, canvasSize: canvasSize)
+    private var displayedLayer: VideoLayer? {
+        guard let snap = snapshotLayer,
+              let live = appState.layer(withID: snap.id, scope: snapshotScope) else {
+            return nil
+        }
+        return live
+    }
+
+    public var body: some View {
+        Group {
+            if let layer = displayedLayer {
+                editorBody(for: layer)
+            } else {
+                VStack(spacing: 10) {
+                    Image(systemName: "crop")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("No layer selected. Select a layer to edit its crop.")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(minWidth: 460, minHeight: 400)
+        .onAppear {
+            loadCurrentSelection(promptIfDirty: false)
+            updatePanelTitle()
+            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.cropSettings) {
+                resolveUnsavedChangesIfNeeded()
+                return true
+            }
+            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.cropSettings) { event in
+                let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+                if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
+                    discardAndClose()
+                    return true
+                }
+                if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
+                    applyAndClose()
+                    return true
+                }
+                return false
+            }
+        }
+        .onDisappear {
+            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.cropSettings, handler: nil)
+            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.cropSettings, handler: nil)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            guard let win = notification.object as? NSWindow,
+                  win.identifier?.rawValue == CamSlammWindowID.cropSettings else { return }
+            if !hasUnsavedChanges {
+                loadCurrentSelection(promptIfDirty: false, forceReloadSameLayer: true)
+            }
+            updatePanelTitle()
+        }
+        .onChange(of: appState.selectedLayerID) { _, _ in
+            loadCurrentSelection(promptIfDirty: true)
+            updatePanelTitle()
+        }
+        .onChange(of: appState.selectedLayerScope) { _, _ in
+            loadCurrentSelection(promptIfDirty: true)
+            updatePanelTitle()
+        }
+        .onChange(of: displayedLayer?.name) { _, _ in
+            updatePanelTitle()
+        }
+        .onChange(of: appState.undoRevision) { _, _ in
+            reloadAfterGlobalUndo()
+        }
+    }
+
+    private func editorBody(for layer: VideoLayer) -> some View {
+        let layerPx = LayerGeometryMath.layerPixelSize(for: layer.frame, canvasSize: canvasSize)
+        let box = LayerGeometryMath.cropPixels(for: draftCrop, frame: layer.frame, canvasSize: canvasSize)
         let aspect = CGFloat(layerPx.width) / CGFloat(max(1, layerPx.height))
 
-        VStack(alignment: .leading, spacing: 14) {
-            // Live Visual Crop Preview
+        return VStack(alignment: .leading, spacing: 14) {
             GeometryReader { geo in
                 let maxW = max(40, geo.size.width)
                 let maxH = max(40, geo.size.height)
                 let previewW = min(maxW, maxH * aspect)
                 let previewH = previewW / max(0.05, aspect)
-                let c = crop.clamped()
+                let c = draftCrop.clamped()
                 let cropX = previewW * c.left
                 let cropY = previewH * c.top
                 let cropW = max(6, previewW * (1.0 - c.left - c.right))
@@ -5292,7 +5298,6 @@ private struct LayerCropDialogView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8))
 
                     ZStack(alignment: .topLeading) {
-                        // Full uncropped layer area (dimmed)
                         Rectangle()
                             .fill(Color.secondary.opacity(0.28))
                             .overlay(
@@ -5300,7 +5305,6 @@ private struct LayerCropDialogView: View {
                                     .strokeBorder(Color.white.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                             )
 
-                        // Active visible cropped region
                         Rectangle()
                             .fill(Color.accentColor.opacity(0.35))
                             .overlay(
@@ -5321,78 +5325,186 @@ private struct LayerCropDialogView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
+                if hasUnsavedChanges {
+                    Text("Unapplied edits")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
                 Text("Visible: \(box.width) × \(box.height) px")
                     .font(.caption.monospacedDigit().weight(.medium))
             }
 
-            // 6 Numeric Fields: Top, Left, Right, Bottom, Width, Height (px)
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
                 GridRow {
                     labeledField("Top", value: box.top, range: 0...layerPx.height) { val in
-                        applyCrop(LayerGeometryMath.updatingCrop(crop: crop, frame: initialLayer.frame, canvasSize: canvasSize, top: val))
+                        updateDraftCrop(LayerGeometryMath.updatingCrop(crop: draftCrop, frame: layer.frame, canvasSize: canvasSize, top: val))
                     }
                     labeledField("Left", value: box.left, range: 0...layerPx.width) { val in
-                        applyCrop(LayerGeometryMath.updatingCrop(crop: crop, frame: initialLayer.frame, canvasSize: canvasSize, left: val))
+                        updateDraftCrop(LayerGeometryMath.updatingCrop(crop: draftCrop, frame: layer.frame, canvasSize: canvasSize, left: val))
                     }
                 }
                 GridRow {
                     labeledField("Bottom", value: box.bottom, range: 0...layerPx.height) { val in
-                        applyCrop(LayerGeometryMath.updatingCrop(crop: crop, frame: initialLayer.frame, canvasSize: canvasSize, bottom: val))
+                        updateDraftCrop(LayerGeometryMath.updatingCrop(crop: draftCrop, frame: layer.frame, canvasSize: canvasSize, bottom: val))
                     }
                     labeledField("Right", value: box.right, range: 0...layerPx.width) { val in
-                        applyCrop(LayerGeometryMath.updatingCrop(crop: crop, frame: initialLayer.frame, canvasSize: canvasSize, right: val))
+                        updateDraftCrop(LayerGeometryMath.updatingCrop(crop: draftCrop, frame: layer.frame, canvasSize: canvasSize, right: val))
                     }
                 }
                 GridRow {
                     labeledField("Width", value: box.width, range: 1...layerPx.width) { val in
-                        applyCrop(LayerGeometryMath.updatingCrop(crop: crop, frame: initialLayer.frame, canvasSize: canvasSize, width: val))
+                        updateDraftCrop(LayerGeometryMath.updatingCrop(crop: draftCrop, frame: layer.frame, canvasSize: canvasSize, width: val))
                     }
                     labeledField("Height", value: box.height, range: 1...layerPx.height) { val in
-                        applyCrop(LayerGeometryMath.updatingCrop(crop: crop, frame: initialLayer.frame, canvasSize: canvasSize, height: val))
+                        updateDraftCrop(LayerGeometryMath.updatingCrop(crop: draftCrop, frame: layer.frame, canvasSize: canvasSize, height: val))
                     }
                 }
             }
 
+            Divider()
+
             HStack(spacing: 8) {
-                Button("Reset ⌘R") {
-                    applyCrop(initialCrop)
+                Button("Revert ⌘R") {
+                    revertChanges()
                 }
-                .disabled(crop == initialCrop)
+                .keyboardShortcut("r", modifiers: [.command])
+                .disabled(!hasUnsavedChanges)
 
                 Button("Clear Crop") {
-                    applyCrop(.zero)
+                    updateDraftCrop(.zero)
                 }
-                .disabled(crop.isZero)
+                .disabled(draftCrop.isZero)
 
                 Spacer()
 
-                Button("Cancel - esc") {
-                    onCancel()
+                Button("Discard - esc") {
+                    discardAndClose()
                 }
 
-                Button("OK ⏎") {
-                    onOK(crop)
+                Button("Apply ⇧⏎") {
+                    applyAndClose()
                 }
                 .buttonStyle(.borderedProminent)
             }
         }
         .padding(16)
-        .onAppear {
-            syncShortcuts()
+    }
+
+    private func updatePanelTitle() {
+        if let layer = displayedLayer {
+            FloatingPanelManager.shared.setPanelTitle("Crop for Layer \(layer.name)", for: CamSlammWindowID.cropSettings)
+        } else {
+            FloatingPanelManager.shared.setPanelTitle("Crop", for: CamSlammWindowID.cropSettings)
         }
     }
 
-    private func syncShortcuts() {
-        shortcuts.onOK = { onOK(crop) }
-        shortcuts.onCancel = { onCancel() }
-        shortcuts.onReset = { applyCrop(initialCrop) }
+    private func loadCurrentSelection(promptIfDirty: Bool, forceReloadSameLayer: Bool = false) {
+        guard let target = appState.selectedLayer else {
+            if let currentSnap = snapshotLayer,
+               appState.layer(withID: currentSnap.id, scope: snapshotScope) != nil {
+                return
+            }
+            snapshotLayer = nil
+            hasUnsavedChanges = false
+            return
+        }
+        let nextScope = appState.selectedLayerScope
+        if !forceReloadSameLayer,
+           let currentSnap = snapshotLayer,
+           currentSnap.id == target.id,
+           snapshotScope == nextScope {
+            return
+        }
+        if promptIfDirty,
+           let currentSnap = snapshotLayer,
+           (currentSnap.id != target.id || snapshotScope != nextScope) {
+            resolveUnsavedChangesIfNeeded()
+        }
+        isLoadingLayer = true
+        snapshotLayer = target
+        snapshotScope = nextScope
+        draftCrop = target.cropInsets.clamped()
+        hasUnsavedChanges = false
+        isLoadingLayer = false
     }
 
-    private func applyCrop(_ updated: LayerCropInsets) {
+    private func reloadAfterGlobalUndo() {
+        guard let snap = snapshotLayer else {
+            loadCurrentSelection(promptIfDirty: false)
+            updatePanelTitle()
+            return
+        }
+        guard let live = appState.layer(withID: snap.id, scope: snapshotScope) else {
+            snapshotLayer = nil
+            hasUnsavedChanges = false
+            updatePanelTitle()
+            return
+        }
+        isLoadingLayer = true
+        snapshotLayer = live
+        draftCrop = live.cropInsets.clamped()
+        hasUnsavedChanges = false
+        isLoadingLayer = false
+        updatePanelTitle()
+    }
+
+    private func resolveUnsavedChangesIfNeeded() {
+        guard hasUnsavedChanges, let snap = snapshotLayer else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "There are unapplied crop edits for layer \(snap.name). Do you want to Discard or Apply the edits?"
+        alert.addButton(withTitle: "Apply")
+        alert.addButton(withTitle: "Discard")
+        if alert.runModal() == .alertFirstButtonReturn {
+            applyChanges()
+        } else {
+            revertChanges()
+        }
+    }
+
+    private func updateDraftCrop(_ updated: LayerCropInsets) {
+        guard !isLoadingLayer, let snap = snapshotLayer else { return }
         let clamped = updated.clamped()
-        crop = clamped
-        shortcuts.onOK = { onOK(clamped) }
-        onLiveChange(clamped)
+        draftCrop = clamped
+        hasUnsavedChanges = true
+        var liveCopy = appState.layer(withID: snap.id, scope: snapshotScope) ?? snap
+        liveCopy.cropInsets = clamped
+        appState.updateLayer(liveCopy, scope: snapshotScope, persist: false)
+    }
+
+    private func applyChanges() {
+        guard let snap = snapshotLayer else { return }
+        if hasUnsavedChanges {
+            appState.updateLayer(snap, scope: snapshotScope, persist: false)
+            appState.recordUndoSnapshot()
+            var committed = snap
+            committed.cropInsets = draftCrop.clamped()
+            appState.updateLayer(committed, scope: snapshotScope, persist: true)
+            snapshotLayer = committed
+            hasUnsavedChanges = false
+        }
+    }
+
+    private func applyAndClose() {
+        applyChanges()
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.cropSettings)
+    }
+
+    private func discardAndClose() {
+        revertChanges()
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.cropSettings)
+    }
+
+    private func revertChanges() {
+        guard let snap = snapshotLayer else {
+            hasUnsavedChanges = false
+            return
+        }
+        isLoadingLayer = true
+        draftCrop = snap.cropInsets.clamped()
+        isLoadingLayer = false
+        appState.updateLayer(snap, scope: snapshotScope, persist: true)
+        hasUnsavedChanges = false
     }
 
     private func labeledField(
@@ -5414,55 +5526,117 @@ private struct LayerCropDialogView: View {
     }
 }
 
-private struct LayerSizeDialogView: View {
-    let initialLayer: VideoLayer
-    let canvasSize: CGSize
-    let shortcuts: ModalShortcutBridge
-    let onLiveChange: (CGRect) -> Void
-    let onOK: (CGRect) -> Void
-    let onCancel: () -> Void
+public struct LayerSizeSettingsWindowView: View {
+    @Bindable var appState: AppState
 
-    @State private var frame: CGRect
+    @State private var snapshotLayer: VideoLayer? = nil
+    @State private var snapshotScope: OverlayScope = .scene
+    @State private var draftFrame: CGRect = .zero
     @State private var lockAspectRatio: Bool = false
-    @State private var lockedRatio: CGFloat
+    @State private var lockedRatio: CGFloat = 16.0 / 9.0
+    @State private var hasUnsavedChanges: Bool = false
+    @State private var isLoadingLayer: Bool = false
 
-    init(
-        initialLayer: VideoLayer,
-        canvasSize: CGSize,
-        shortcuts: ModalShortcutBridge,
-        onLiveChange: @escaping (CGRect) -> Void,
-        onOK: @escaping (CGRect) -> Void,
-        onCancel: @escaping () -> Void
-    ) {
-        self.initialLayer = initialLayer
-        self.canvasSize = canvasSize
-        self.shortcuts = shortcuts
-        self.onLiveChange = onLiveChange
-        self.onOK = onOK
-        self.onCancel = onCancel
-        _frame = State(initialValue: initialLayer.frame)
-        let box = LayerGeometryMath.sizePixels(for: initialLayer.frame, canvasSize: canvasSize)
-        _lockedRatio = State(initialValue: max(0.05, CGFloat(box.width) / CGFloat(max(1, box.height))))
+    public init(appState: AppState) {
+        self.appState = appState
     }
 
-    var body: some View {
+    private var canvasSize: CGSize {
+        appState.effectiveOutputResolution.pixelSize
+    }
+
+    private var displayedLayer: VideoLayer? {
+        guard let snap = snapshotLayer,
+              let live = appState.layer(withID: snap.id, scope: snapshotScope) else {
+            return nil
+        }
+        return live
+    }
+
+    public var body: some View {
+        Group {
+            if let layer = displayedLayer {
+                editorBody(for: layer)
+            } else {
+                VStack(spacing: 10) {
+                    Image(systemName: "aspectratio")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("No layer selected. Select a layer to edit its size and position.")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(minWidth: 460, minHeight: 430)
+        .onAppear {
+            loadCurrentSelection(promptIfDirty: false)
+            updatePanelTitle()
+            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.sizeSettings) {
+                resolveUnsavedChangesIfNeeded()
+                return true
+            }
+            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.sizeSettings) { event in
+                let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+                if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
+                    discardAndClose()
+                    return true
+                }
+                if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
+                    applyAndClose()
+                    return true
+                }
+                return false
+            }
+        }
+        .onDisappear {
+            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.sizeSettings, handler: nil)
+            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.sizeSettings, handler: nil)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            guard let win = notification.object as? NSWindow,
+                  win.identifier?.rawValue == CamSlammWindowID.sizeSettings else { return }
+            if !hasUnsavedChanges {
+                loadCurrentSelection(promptIfDirty: false, forceReloadSameLayer: true)
+            }
+            updatePanelTitle()
+        }
+        .onChange(of: appState.selectedLayerID) { _, _ in
+            loadCurrentSelection(promptIfDirty: true)
+            updatePanelTitle()
+        }
+        .onChange(of: appState.selectedLayerScope) { _, _ in
+            loadCurrentSelection(promptIfDirty: true)
+            updatePanelTitle()
+        }
+        .onChange(of: displayedLayer?.name) { _, _ in
+            updatePanelTitle()
+        }
+        .onChange(of: appState.undoRevision) { _, _ in
+            reloadAfterGlobalUndo()
+        }
+    }
+
+    private func editorBody(for layer: VideoLayer) -> some View {
         let cw = max(1, Int(canvasSize.width.rounded()))
         let ch = max(1, Int(canvasSize.height.rounded()))
-        let box = LayerGeometryMath.sizePixels(for: frame, canvasSize: canvasSize)
+        let box = LayerGeometryMath.sizePixels(for: draftFrame, canvasSize: canvasSize)
         let canvasAspect = CGFloat(cw) / CGFloat(ch)
 
-        VStack(alignment: .leading, spacing: 14) {
-            // Live 16:9 Canvas Position & Size Preview
+        return VStack(alignment: .leading, spacing: 14) {
             GeometryReader { geo in
                 let maxW = max(40, geo.size.width)
                 let maxH = max(40, geo.size.height)
                 let previewW = min(maxW, maxH * canvasAspect)
                 let previewH = previewW / max(0.1, canvasAspect)
 
-                let rectX = previewW * frame.minX
-                let rectY = previewH * frame.minY
-                let rectW = max(6, previewW * frame.width)
-                let rectH = max(6, previewH * frame.height)
+                let rectX = previewW * draftFrame.minX
+                let rectY = previewH * draftFrame.minY
+                let rectW = max(6, previewW * draftFrame.width)
+                let rectH = max(6, previewH * draftFrame.height)
 
                 ZStack {
                     Color.black.opacity(0.28)
@@ -5496,24 +5670,28 @@ private struct LayerSizeDialogView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
+                if hasUnsavedChanges {
+                    Text("Unapplied edits")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
                 Text("(\(box.left), \(box.top)) — \(box.width) × \(box.height) px")
                     .font(.caption.monospacedDigit().weight(.medium))
             }
 
-            // 6 Numeric Fields: Top, Left, Right, Bottom, Width, Height (px)
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
                 GridRow {
                     labeledField("Top", value: box.top, range: 0...ch) { val in
-                        applyFrame(LayerGeometryMath.updatingSize(frame: frame, canvasSize: canvasSize, top: val))
+                        updateDraftFrame(LayerGeometryMath.updatingSize(frame: draftFrame, canvasSize: canvasSize, top: val))
                     }
                     labeledField("Left", value: box.left, range: 0...cw) { val in
-                        applyFrame(LayerGeometryMath.updatingSize(frame: frame, canvasSize: canvasSize, left: val))
+                        updateDraftFrame(LayerGeometryMath.updatingSize(frame: draftFrame, canvasSize: canvasSize, left: val))
                     }
                 }
                 GridRow {
                     labeledField("Bottom", value: box.bottom, range: 1...ch) { val in
-                        applyFrame(LayerGeometryMath.updatingSize(
-                            frame: frame,
+                        updateDraftFrame(LayerGeometryMath.updatingSize(
+                            frame: draftFrame,
                             canvasSize: canvasSize,
                             bottom: val,
                             lockAspectRatio: lockAspectRatio,
@@ -5521,8 +5699,8 @@ private struct LayerSizeDialogView: View {
                         ))
                     }
                     labeledField("Right", value: box.right, range: 1...cw) { val in
-                        applyFrame(LayerGeometryMath.updatingSize(
-                            frame: frame,
+                        updateDraftFrame(LayerGeometryMath.updatingSize(
+                            frame: draftFrame,
                             canvasSize: canvasSize,
                             right: val,
                             lockAspectRatio: lockAspectRatio,
@@ -5532,8 +5710,8 @@ private struct LayerSizeDialogView: View {
                 }
                 GridRow {
                     labeledField("Width", value: box.width, range: 1...cw) { val in
-                        applyFrame(LayerGeometryMath.updatingSize(
-                            frame: frame,
+                        updateDraftFrame(LayerGeometryMath.updatingSize(
+                            frame: draftFrame,
                             canvasSize: canvasSize,
                             width: val,
                             lockAspectRatio: lockAspectRatio,
@@ -5541,8 +5719,8 @@ private struct LayerSizeDialogView: View {
                         ))
                     }
                     labeledField("Height", value: box.height, range: 1...ch) { val in
-                        applyFrame(LayerGeometryMath.updatingSize(
-                            frame: frame,
+                        updateDraftFrame(LayerGeometryMath.updatingSize(
+                            frame: draftFrame,
                             canvasSize: canvasSize,
                             height: val,
                             lockAspectRatio: lockAspectRatio,
@@ -5557,7 +5735,7 @@ private struct LayerSizeDialogView: View {
                 set: { enabled in
                     lockAspectRatio = enabled
                     if enabled {
-                        let currentBox = LayerGeometryMath.sizePixels(for: frame, canvasSize: canvasSize)
+                        let currentBox = LayerGeometryMath.sizePixels(for: draftFrame, canvasSize: canvasSize)
                         lockedRatio = max(0.05, CGFloat(currentBox.width) / CGFloat(max(1, currentBox.height)))
                     }
                 }
@@ -5565,47 +5743,148 @@ private struct LayerSizeDialogView: View {
             .toggleStyle(.checkbox)
             .font(.callout)
 
+            Divider()
+
             HStack(spacing: 8) {
-                Button("Reset ⌘R") {
-                    resetFrame()
+                Button("Revert ⌘R") {
+                    revertChanges()
                 }
-                .disabled(frame == initialLayer.frame)
+                .keyboardShortcut("r", modifiers: [.command])
+                .disabled(!hasUnsavedChanges)
 
                 Spacer()
 
-                Button("Cancel - esc") {
-                    onCancel()
+                Button("Discard - esc") {
+                    discardAndClose()
                 }
 
-                Button("OK ⏎") {
-                    onOK(frame)
+                Button("Apply ⇧⏎") {
+                    applyAndClose()
                 }
                 .buttonStyle(.borderedProminent)
             }
         }
         .padding(16)
-        .onAppear {
-            syncShortcuts()
+    }
+
+    private func updatePanelTitle() {
+        if let layer = displayedLayer {
+            FloatingPanelManager.shared.setPanelTitle("Size & Position for Layer \(layer.name)", for: CamSlammWindowID.sizeSettings)
+        } else {
+            FloatingPanelManager.shared.setPanelTitle("Size & Position", for: CamSlammWindowID.sizeSettings)
         }
     }
 
-    private func syncShortcuts() {
-        shortcuts.onOK = { onOK(frame) }
-        shortcuts.onCancel = { onCancel() }
-        shortcuts.onReset = { resetFrame() }
-    }
-
-    private func resetFrame() {
-        let orig = initialLayer.frame
-        let box = LayerGeometryMath.sizePixels(for: orig, canvasSize: canvasSize)
+    private func loadCurrentSelection(promptIfDirty: Bool, forceReloadSameLayer: Bool = false) {
+        guard let target = appState.selectedLayer else {
+            if let currentSnap = snapshotLayer,
+               appState.layer(withID: currentSnap.id, scope: snapshotScope) != nil {
+                return
+            }
+            snapshotLayer = nil
+            hasUnsavedChanges = false
+            return
+        }
+        let nextScope = appState.selectedLayerScope
+        if !forceReloadSameLayer,
+           let currentSnap = snapshotLayer,
+           currentSnap.id == target.id,
+           snapshotScope == nextScope {
+            return
+        }
+        if promptIfDirty,
+           let currentSnap = snapshotLayer,
+           (currentSnap.id != target.id || snapshotScope != nextScope) {
+            resolveUnsavedChangesIfNeeded()
+        }
+        isLoadingLayer = true
+        snapshotLayer = target
+        snapshotScope = nextScope
+        draftFrame = target.frame
+        let box = LayerGeometryMath.sizePixels(for: target.frame, canvasSize: canvasSize)
         lockedRatio = max(0.05, CGFloat(box.width) / CGFloat(max(1, box.height)))
-        applyFrame(orig)
+        hasUnsavedChanges = false
+        isLoadingLayer = false
     }
 
-    private func applyFrame(_ updated: CGRect) {
-        frame = updated
-        shortcuts.onOK = { onOK(updated) }
-        onLiveChange(updated)
+    private func reloadAfterGlobalUndo() {
+        guard let snap = snapshotLayer else {
+            loadCurrentSelection(promptIfDirty: false)
+            updatePanelTitle()
+            return
+        }
+        guard let live = appState.layer(withID: snap.id, scope: snapshotScope) else {
+            snapshotLayer = nil
+            hasUnsavedChanges = false
+            updatePanelTitle()
+            return
+        }
+        isLoadingLayer = true
+        snapshotLayer = live
+        draftFrame = live.frame
+        hasUnsavedChanges = false
+        isLoadingLayer = false
+        updatePanelTitle()
+    }
+
+    private func resolveUnsavedChangesIfNeeded() {
+        guard hasUnsavedChanges, let snap = snapshotLayer else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "There are unapplied size edits for layer \(snap.name). Do you want to Discard or Apply the edits?"
+        alert.addButton(withTitle: "Apply")
+        alert.addButton(withTitle: "Discard")
+        if alert.runModal() == .alertFirstButtonReturn {
+            applyChanges()
+        } else {
+            revertChanges()
+        }
+    }
+
+    private func updateDraftFrame(_ updated: CGRect) {
+        guard !isLoadingLayer, let snap = snapshotLayer else { return }
+        draftFrame = updated
+        hasUnsavedChanges = true
+        var liveCopy = appState.layer(withID: snap.id, scope: snapshotScope) ?? snap
+        liveCopy.frame = updated
+        appState.updateLayer(liveCopy, scope: snapshotScope, persist: false)
+    }
+
+    private func applyChanges() {
+        guard let snap = snapshotLayer else { return }
+        if hasUnsavedChanges {
+            appState.updateLayer(snap, scope: snapshotScope, persist: false)
+            appState.recordUndoSnapshot()
+            var committed = snap
+            committed.frame = draftFrame
+            appState.updateLayer(committed, scope: snapshotScope, persist: true)
+            snapshotLayer = committed
+            hasUnsavedChanges = false
+        }
+    }
+
+    private func applyAndClose() {
+        applyChanges()
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.sizeSettings)
+    }
+
+    private func discardAndClose() {
+        revertChanges()
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.sizeSettings)
+    }
+
+    private func revertChanges() {
+        guard let snap = snapshotLayer else {
+            hasUnsavedChanges = false
+            return
+        }
+        isLoadingLayer = true
+        draftFrame = snap.frame
+        let box = LayerGeometryMath.sizePixels(for: snap.frame, canvasSize: canvasSize)
+        lockedRatio = max(0.05, CGFloat(box.width) / CGFloat(max(1, box.height)))
+        isLoadingLayer = false
+        appState.updateLayer(snap, scope: snapshotScope, persist: true)
+        hasUnsavedChanges = false
     }
 
     private func labeledField(
@@ -5624,6 +5903,268 @@ private struct LayerSizeDialogView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
+    }
+}
+
+public struct MovieLayerSettingsWindowView: View {
+    @Bindable var appState: AppState
+
+    @State private var snapshotLayer: VideoLayer? = nil
+    @State private var snapshotScope: OverlayScope = .scene
+    @State private var draftBookmark: Data = Data()
+    @State private var draftOptions: VideoPlaybackOptions = VideoPlaybackOptions()
+    @State private var hasUnsavedChanges: Bool = false
+    @State private var isLoadingLayer: Bool = false
+
+    public init(appState: AppState) {
+        self.appState = appState
+    }
+
+    private var selectedVideoLayerFromAppState: VideoLayer? {
+        guard let selected = appState.selectedLayer,
+              case .video = selected.sourceType else {
+            return nil
+        }
+        return selected
+    }
+
+    private var displayedVideoLayer: VideoLayer? {
+        guard let snap = snapshotLayer,
+              let live = appState.layer(withID: snap.id, scope: snapshotScope),
+              case .video = live.sourceType else {
+            return nil
+        }
+        return live
+    }
+
+    public var body: some View {
+        Group {
+            if let layer = displayedVideoLayer {
+                editorBody(for: layer)
+            } else {
+                VStack(spacing: 10) {
+                    Image(systemName: "film")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("No movie layer selected. Select a movie layer to edit its playback settings.")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(minWidth: 420, minHeight: 350)
+        .onAppear {
+            loadCurrentSelection(promptIfDirty: false)
+            updatePanelTitle()
+            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.movieSettings) {
+                resolveUnsavedChangesIfNeeded()
+                return true
+            }
+            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.movieSettings) { event in
+                let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+                if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
+                    discardAndClose()
+                    return true
+                }
+                if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
+                    applyAndClose()
+                    return true
+                }
+                return false
+            }
+        }
+        .onDisappear {
+            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.movieSettings, handler: nil)
+            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.movieSettings, handler: nil)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            guard let win = notification.object as? NSWindow,
+                  win.identifier?.rawValue == CamSlammWindowID.movieSettings else { return }
+            if !hasUnsavedChanges {
+                loadCurrentSelection(promptIfDirty: false, forceReloadSameLayer: true)
+            }
+            updatePanelTitle()
+        }
+        .onChange(of: appState.selectedLayerID) { _, _ in
+            loadCurrentSelection(promptIfDirty: true)
+            updatePanelTitle()
+        }
+        .onChange(of: appState.selectedLayerScope) { _, _ in
+            loadCurrentSelection(promptIfDirty: true)
+            updatePanelTitle()
+        }
+        .onChange(of: displayedVideoLayer?.name) { _, _ in
+            updatePanelTitle()
+        }
+        .onChange(of: appState.undoRevision) { _, _ in
+            reloadAfterGlobalUndo()
+        }
+    }
+
+    private func editorBody(for layer: VideoLayer) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            MovieTransportControlsView(videoLoader: appState.videoLoader, layerID: layer.id)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("Auto-Play When Visible", isOn: $draftOptions.autoPlay)
+                Toggle("Loop Playback", isOn: $draftOptions.loop)
+                Toggle("Hide When Finished", isOn: $draftOptions.hideOnFinish)
+                Toggle("Reset to Start When Shown", isOn: $draftOptions.resetOnShow)
+                Toggle("Mute Video Audio", isOn: $draftOptions.isMuted)
+            }
+
+            Spacer(minLength: 4)
+            Divider()
+
+            HStack(spacing: 8) {
+                Button("Revert ⌘R") {
+                    revertChanges()
+                }
+                .keyboardShortcut("r", modifiers: [.command])
+                .disabled(!hasUnsavedChanges)
+
+                Spacer()
+
+                Button("Discard - esc") {
+                    discardAndClose()
+                }
+
+                Button("Apply ⇧⏎") {
+                    applyAndClose()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(14)
+        .onChange(of: draftOptions) { _, _ in
+            markDirtyAndEmitLive()
+        }
+    }
+
+    private func updatePanelTitle() {
+        if let layer = displayedVideoLayer {
+            FloatingPanelManager.shared.setPanelTitle("Movie Settings for Layer \(layer.name)", for: CamSlammWindowID.movieSettings)
+        } else {
+            FloatingPanelManager.shared.setPanelTitle("Movie Settings", for: CamSlammWindowID.movieSettings)
+        }
+    }
+
+    private func loadCurrentSelection(promptIfDirty: Bool, forceReloadSameLayer: Bool = false) {
+        guard let target = selectedVideoLayerFromAppState,
+              case .video(let bookmark, let options) = target.sourceType else {
+            if let currentSnap = snapshotLayer,
+               appState.layer(withID: currentSnap.id, scope: snapshotScope) != nil {
+                return
+            }
+            snapshotLayer = nil
+            hasUnsavedChanges = false
+            return
+        }
+        let nextScope = appState.selectedLayerScope
+        if !forceReloadSameLayer,
+           let currentSnap = snapshotLayer,
+           currentSnap.id == target.id,
+           snapshotScope == nextScope {
+            return
+        }
+        if promptIfDirty,
+           let currentSnap = snapshotLayer,
+           (currentSnap.id != target.id || snapshotScope != nextScope) {
+            resolveUnsavedChangesIfNeeded()
+        }
+        isLoadingLayer = true
+        snapshotLayer = target
+        snapshotScope = nextScope
+        draftBookmark = bookmark
+        draftOptions = options
+        hasUnsavedChanges = false
+        isLoadingLayer = false
+    }
+
+    private func reloadAfterGlobalUndo() {
+        guard let snap = snapshotLayer else {
+            loadCurrentSelection(promptIfDirty: false)
+            updatePanelTitle()
+            return
+        }
+        guard let live = appState.layer(withID: snap.id, scope: snapshotScope),
+              case .video(let bookmark, let options) = live.sourceType else {
+            snapshotLayer = nil
+            hasUnsavedChanges = false
+            updatePanelTitle()
+            return
+        }
+        isLoadingLayer = true
+        snapshotLayer = live
+        draftBookmark = bookmark
+        draftOptions = options
+        hasUnsavedChanges = false
+        isLoadingLayer = false
+        updatePanelTitle()
+    }
+
+    private func resolveUnsavedChangesIfNeeded() {
+        guard hasUnsavedChanges, let snap = snapshotLayer else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "There are unapplied movie edits for layer \(snap.name). Do you want to Discard or Apply the edits?"
+        alert.addButton(withTitle: "Apply")
+        alert.addButton(withTitle: "Discard")
+        if alert.runModal() == .alertFirstButtonReturn {
+            applyChanges()
+        } else {
+            revertChanges()
+        }
+    }
+
+    private func markDirtyAndEmitLive() {
+        guard !isLoadingLayer, let snap = snapshotLayer else { return }
+        hasUnsavedChanges = true
+        var updated = snap
+        updated.sourceType = .video(bookmark: draftBookmark, options: draftOptions)
+        appState.updateLayer(updated, scope: snapshotScope, persist: false)
+    }
+
+    private func applyChanges() {
+        guard let snap = snapshotLayer else { return }
+        if hasUnsavedChanges {
+            appState.updateLayer(snap, scope: snapshotScope, persist: false)
+            appState.recordUndoSnapshot()
+            var committed = snap
+            committed.sourceType = .video(bookmark: draftBookmark, options: draftOptions)
+            appState.updateLayer(committed, scope: snapshotScope, persist: true)
+            snapshotLayer = committed
+            hasUnsavedChanges = false
+        }
+    }
+
+    private func applyAndClose() {
+        applyChanges()
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.movieSettings)
+    }
+
+    private func discardAndClose() {
+        revertChanges()
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.movieSettings)
+    }
+
+    private func revertChanges() {
+        guard let snap = snapshotLayer,
+              case .video(let bookmark, let options) = snap.sourceType else {
+            hasUnsavedChanges = false
+            return
+        }
+        isLoadingLayer = true
+        draftBookmark = bookmark
+        draftOptions = options
+        isLoadingLayer = false
+        appState.updateLayer(snap, scope: snapshotScope, persist: true)
+        hasUnsavedChanges = false
     }
 }
 
@@ -6382,13 +6923,10 @@ public struct CameraEffectsWindowView: View {
     @State private var selectedCameraID: String = ""
     @State private var isDigitalZoomExpanded: Bool = true
     @State private var isPictureSettingsExpanded: Bool = true
-    @State private var isGreenScreenExpanded: Bool = false
     @State private var zoomApplyMode: DigitalZoomApplyMode = .immediate
-    @State private var stagedZoomEnabled: Bool = false
-    @State private var stagedZoom: CGFloat = 1.0
-    @State private var stagedPanX: CGFloat = 0.0
-    @State private var stagedPanY: CGFloat = 0.0
-    @State private var hasStagedZoomDraft: Bool = false
+    @State private var openedEffect: CameraEffectConfig = CameraEffectConfig()
+    @State private var draftEffect: CameraEffectConfig = CameraEffectConfig()
+    @State private var loadedCameraKey: String = ""
     @State private var dragStartPan: CGPoint? = nil
     @State private var previewImage: NSImage? = nil
 
@@ -6412,105 +6950,128 @@ public struct CameraEffectsWindowView: View {
         appState.effectiveCameraEffect(for: effectiveCameraID)
     }
 
-    /// Effect currently shown in the Digital Zoom preview (incorporates staged zoom/pan when in `On Apply` mode).
-    private var previewEffect: CameraEffectConfig {
-        var e = committedEffect
-        if zoomApplyMode == .onApply && hasStagedZoomDraft {
-            e.isDigitalZoomEnabled = stagedZoomEnabled
-            e.zoom = stagedZoom
-            e.panX = stagedPanX
-            e.panY = stagedPanY
-        }
-        return e
-    }
-
-    private var displayedZoomEnabled: Bool {
-        (zoomApplyMode == .onApply && hasStagedZoomDraft) ? stagedZoomEnabled : committedEffect.isDigitalZoomEnabled
-    }
-
-    private var displayedZoom: CGFloat {
-        (zoomApplyMode == .onApply && hasStagedZoomDraft) ? stagedZoom : committedEffect.zoom
-    }
-
-    private var displayedPanX: CGFloat {
-        (zoomApplyMode == .onApply && hasStagedZoomDraft) ? stagedPanX : committedEffect.panX
-    }
-
-    private var displayedPanY: CGFloat {
-        (zoomApplyMode == .onApply && hasStagedZoomDraft) ? stagedPanY : committedEffect.panY
-    }
-
-    private var hasPendingZoomApply: Bool {
-        guard zoomApplyMode == .onApply && hasStagedZoomDraft else { return false }
-        return stagedZoomEnabled != committedEffect.isDigitalZoomEnabled
-            || abs(stagedZoom - committedEffect.zoom) > 0.001
-            || abs(stagedPanX - committedEffect.panX) > 0.001
-            || abs(stagedPanY - committedEffect.panY) > 0.001
+    private var hasUnappliedChanges: Bool {
+        draftEffect != openedEffect
     }
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if appState.cameraManager.availableCameras.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "video.slash")
-                            .font(.largeTitle)
-                            .foregroundStyle(.secondary)
-                        Text("Connect a webcam to adjust camera effects.")
-                            .foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if appState.cameraManager.availableCameras.isEmpty {
+                        VStack(spacing: 8) {
+                            Image(systemName: "video.slash")
+                                .font(.largeTitle)
+                                .foregroundStyle(.secondary)
+                            Text("Connect a webcam to adjust camera effects.")
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 220)
+                    } else {
+                        cameraPickerBar
+                        Divider()
+                        digitalZoomSection
+                        Divider()
+                        pictureSettingsSection
+                        Divider()
+                        greenScreenSection
+                        Divider()
+                        effectsAndOrientationSection
                     }
-                    .frame(maxWidth: .infinity, minHeight: 220)
-                } else {
-                    cameraPickerBar
-                    Divider()
-                    digitalZoomSection
-                    Divider()
-                    pictureSettingsSection
-                    Divider()
-                    greenScreenSection
-                    Divider()
-                    effectsAndOrientationSection
                 }
+                .padding(12)
             }
-            .padding(12)
+
+            if !appState.cameraManager.availableCameras.isEmpty {
+                Divider()
+                HStack(spacing: 8) {
+                    Button("Reset All") {
+                        resetAllEffects()
+                    }
+                    .help("Reset all camera effects to default values")
+
+                    Button("Revert") {
+                        revertToOpened()
+                    }
+                    .disabled(!hasUnappliedChanges)
+                    .help("Revert all changes back to before this panel was opened")
+
+                    Spacer()
+
+                    Button("Apply ⇧⏎") {
+                        applyDraftPermanently()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!hasUnappliedChanges)
+                    .help("Commit camera effects permanently (Shift-Return)")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+            }
         }
-        .frame(minWidth: 330, minHeight: 480)
+        .frame(minWidth: 340, minHeight: 500)
         .onAppear {
             appState.isCameraEffectsVisible = true
             if !effectiveCameraID.isEmpty {
                 appState.selectedCameraEffectsDeviceID = effectiveCameraID
             }
-            syncStagedZoomFromCommitted()
+            loadSnapshotsFromCommitted(force: true)
+            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.cameraEffects) { event in
+                let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+                if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply
+                    applyDraftPermanently()
+                    return true
+                }
+                return false
+            }
             Task { await appState.syncHardwareForActiveScene() }
         }
         .onDisappear {
+            // If user closed panel with unapplied Immediate live preview, restore openedEffect
+            if hasUnappliedChanges && zoomApplyMode == .immediate && !effectiveCameraID.isEmpty {
+                appState.updateCameraEffect(openedEffect, for: effectiveCameraID, recordUndo: false)
+            }
+            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.cameraEffects, handler: nil)
             appState.isCameraEffectsVisible = false
             Task { await appState.syncHardwareForActiveScene() }
         }
-        .onChange(of: effectiveCameraID) { _, newID in
+        .onChange(of: effectiveCameraID) { oldID, newID in
+            if hasUnappliedChanges && zoomApplyMode == .immediate && !oldID.isEmpty {
+                appState.updateCameraEffect(openedEffect, for: oldID, recordUndo: false)
+            }
             if !newID.isEmpty {
                 appState.selectedCameraEffectsDeviceID = newID
             }
-            syncStagedZoomFromCommitted()
+            loadSnapshotsFromCommitted(force: true)
             Task { await appState.syncHardwareForActiveScene() }
         }
         .onChange(of: appState.editableScene.id) { _, _ in
-            syncStagedZoomFromCommitted()
+            loadSnapshotsFromCommitted(force: true)
+        }
+        .onChange(of: appState.undoRevision) { _, _ in
+            loadSnapshotsFromCommitted(force: true)
+        }
+        .onChange(of: committedEffect.chromaKey) { _, newCK in
+            // Keep compact Green Screen summary synced when edited via Green Screen Settings panel
+            if draftEffect.chromaKey != newCK {
+                draftEffect.chromaKey = newCK
+                openedEffect.chromaKey = newCK
+            }
         }
         .onChange(of: zoomApplyMode) { _, newMode in
+            guard !effectiveCameraID.isEmpty else { return }
             if newMode == .immediate {
-                if hasPendingZoomApply {
-                    applyStagedZoom()
-                }
-                hasStagedZoomDraft = false
+                // Show current draft live on main canvas (still uncommitted until Apply)
+                appState.updateCameraEffect(draftEffect, for: effectiveCameraID, recordUndo: false)
             } else {
-                syncStagedZoomFromCommitted()
+                // In On Apply mode, main canvas reflects only the last committed state
+                appState.updateCameraEffect(openedEffect, for: effectiveCameraID, recordUndo: false)
             }
         }
         .task(id: effectiveCameraID) {
             while !Task.isCancelled {
                 refreshLivePreview()
-                try? await Task.sleep(for: .milliseconds(80))
+                try? await Task.sleep(for: .milliseconds(100))
             }
         }
     }
@@ -6555,8 +7116,8 @@ public struct CameraEffectsWindowView: View {
                 .buttonStyle(.plain)
 
                 Toggle("", isOn: Binding(
-                    get: { displayedZoomEnabled },
-                    set: { setZoomEnabled($0) }
+                    get: { draftEffect.isDigitalZoomEnabled },
+                    set: { enabled in updateDraft { $0.isDigitalZoomEnabled = enabled } }
                 ))
                 .labelsHidden()
                 .toggleStyle(.checkbox)
@@ -6579,7 +7140,6 @@ public struct CameraEffectsWindowView: View {
             }
 
             if isDigitalZoomExpanded {
-                // Person-framed zoom slider + arrow-steppable percentage field
                 HStack(spacing: 8) {
                     Image(systemName: "person.crop.rectangle")
                         .font(.system(size: 11))
@@ -6588,12 +7148,12 @@ public struct CameraEffectsWindowView: View {
 
                     Slider(
                         value: Binding(
-                            get: { Double(displayedZoom) },
-                            set: { setZoomValue(CGFloat($0)) }
+                            get: { Double(draftEffect.zoom) },
+                            set: { val in updateDraft { $0.zoom = max(1.0, min(4.0, CGFloat(val))) } }
                         ),
                         in: 1.0...4.0
                     )
-                    .disabled(!displayedZoomEnabled)
+                    .disabled(!draftEffect.isDigitalZoomEnabled)
 
                     Image(systemName: "person.crop.rectangle.fill")
                         .font(.system(size: 16))
@@ -6601,21 +7161,21 @@ public struct CameraEffectsWindowView: View {
                         .frame(width: 18)
 
                     PixelStepperTextField(
-                        value: Int((displayedZoom * 100.0).rounded()),
+                        value: Int((draftEffect.zoom * 100.0).rounded()),
                         range: 100...400,
                         onChange: { pct in
-                            setZoomValue(CGFloat(pct) / 100.0)
+                            updateDraft { $0.zoom = max(1.0, min(4.0, CGFloat(pct) / 100.0)) }
                         }
                     )
                     .frame(width: 46, height: 22)
-                    .disabled(!displayedZoomEnabled)
+                    .disabled(!draftEffect.isDigitalZoomEnabled)
 
                     Text("%")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
-                // Live 16:9 camera preview with drag-to-pan framing
+                // Live 16:9 camera preview reflecting ALL draft effects (including in On Apply mode)
                 GeometryReader { geo in
                     ZStack {
                         RoundedRectangle(cornerRadius: 4)
@@ -6646,48 +7206,32 @@ public struct CameraEffectsWindowView: View {
                     .gesture(
                         DragGesture(minimumDistance: 2)
                             .onChanged { value in
-                                guard displayedZoomEnabled, displayedZoom > 1.001 else { return }
+                                guard draftEffect.isDigitalZoomEnabled, draftEffect.zoom > 1.001 else { return }
                                 if dragStartPan == nil {
-                                    dragStartPan = CGPoint(x: displayedPanX, y: displayedPanY)
+                                    dragStartPan = CGPoint(x: draftEffect.panX, y: draftEffect.panY)
                                 }
                                 let start = dragStartPan ?? .zero
                                 let dx = -value.translation.width / max(40, geo.size.width * 0.5)
                                 let dy = -value.translation.height / max(40, geo.size.height * 0.5)
-                                setPan(
-                                    x: max(-1.0, min(1.0, start.x + dx)),
-                                    y: max(-1.0, min(1.0, start.y + dy))
-                                )
+                                updateDraft {
+                                    $0.panX = max(-1.0, min(1.0, start.x + dx))
+                                    $0.panY = max(-1.0, min(1.0, start.y + dy))
+                                }
                             }
                             .onEnded { _ in
                                 dragStartPan = nil
                             }
                     )
                     .onTapGesture(count: 2) {
-                        guard displayedZoomEnabled else { return }
-                        setPan(x: 0, y: 0)
+                        guard draftEffect.isDigitalZoomEnabled else { return }
+                        updateDraft {
+                            $0.panX = 0
+                            $0.panY = 0
+                        }
                     }
                 }
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .help("Drag to pan when zoomed in. Double-click to center.")
-
-                HStack(spacing: 10) {
-                    Button {
-                        resetDigitalZoom()
-                    } label: {
-                        Text("Reset")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .controlSize(.regular)
-
-                    Button {
-                        applyStagedZoom()
-                    } label: {
-                        Text("Apply")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .controlSize(.regular)
-                    .disabled(!hasPendingZoomApply)
-                }
             }
         }
     }
@@ -6715,9 +7259,7 @@ public struct CameraEffectsWindowView: View {
                 Spacer()
 
                 Button("Reset") {
-                    var e = committedEffect
-                    e.resetPictureSettings()
-                    appState.updateCameraEffect(e, for: effectiveCameraID, recordUndo: true)
+                    updateDraft { $0.resetPictureSettings() }
                 }
                 .controlSize(.small)
             }
@@ -6728,12 +7270,12 @@ public struct CameraEffectsWindowView: View {
                     keyPath: \.brightness,
                     leftIcon: AnyView(
                         Image(systemName: "sun.min")
-                            .font(.system(size: 13))
+                            .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     ),
                     rightIcon: AnyView(
                         Image(systemName: "sun.max.fill")
-                            .font(.system(size: 15))
+                            .font(.system(size: 13))
                             .foregroundStyle(.primary)
                     )
                 )
@@ -6743,13 +7285,13 @@ public struct CameraEffectsWindowView: View {
                     keyPath: \.temperature,
                     leftIcon: AnyView(
                         Circle()
-                            .fill(Color(red: 0.56, green: 0.78, blue: 1.0))
+                            .fill(Color(red: 0.42, green: 0.62, blue: 0.98))
                             .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 0.5))
                             .frame(width: 12, height: 12)
                     ),
                     rightIcon: AnyView(
                         Circle()
-                            .fill(Color(red: 1.0, green: 0.83, blue: 0.38))
+                            .fill(Color(red: 0.98, green: 0.80, blue: 0.36))
                             .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 0.5))
                             .frame(width: 12, height: 12)
                     )
@@ -6829,11 +7371,9 @@ public struct CameraEffectsWindowView: View {
 
                 Slider(
                     value: Binding(
-                        get: { Double(committedEffect[keyPath: keyPath]) },
+                        get: { Double(draftEffect[keyPath: keyPath]) },
                         set: { newVal in
-                            var e = committedEffect
-                            e[keyPath: keyPath] = CGFloat(newVal.rounded())
-                            appState.updateCameraEffect(e, for: effectiveCameraID)
+                            updateDraft { $0[keyPath: keyPath] = CGFloat(newVal.rounded()) }
                         }
                     ),
                     in: -100...100
@@ -6843,12 +7383,10 @@ public struct CameraEffectsWindowView: View {
                     .frame(width: 16, alignment: .center)
 
                 PixelStepperTextField(
-                    value: Int(committedEffect[keyPath: keyPath].rounded()),
+                    value: Int(draftEffect[keyPath: keyPath].rounded()),
                     range: -100...100,
                     onChange: { newVal in
-                        var e = committedEffect
-                        e[keyPath: keyPath] = CGFloat(newVal)
-                        appState.updateCameraEffect(e, for: effectiveCameraID)
+                        updateDraft { $0[keyPath: keyPath] = CGFloat(newVal) }
                     }
                 )
                 .frame(width: 46, height: 22)
@@ -6856,60 +7394,44 @@ public struct CameraEffectsWindowView: View {
         }
     }
 
-    // MARK: - Green Screen (Chroma Key) Section
+    // MARK: - Green Screen (Chroma Key) Summary Section
 
     private var greenScreenSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        isGreenScreenExpanded.toggle()
-                    }
-                } label: {
-                    Image(systemName: isGreenScreenExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 14, height: 14)
-                }
-                .buttonStyle(.plain)
+        let keyNS = TextLayerRenderer.parseHexColor(draftEffect.chromaKey.keyColorHex)
+            ?? NSColor(srgbRed: 0, green: 0.694, blue: 0.251, alpha: 1.0)
+        return HStack(spacing: 8) {
+            Toggle("", isOn: Binding(
+                get: { draftEffect.chromaKey.isEnabled },
+                set: { enabled in updateDraft { $0.chromaKey.isEnabled = enabled } }
+            ))
+            .labelsHidden()
+            .toggleStyle(.checkbox)
 
-                Toggle("", isOn: Binding(
-                    get: { committedEffect.chromaKey.isEnabled },
-                    set: { enabled in
-                        var e = committedEffect
-                        e.chromaKey.isEnabled = enabled
-                        if enabled { isGreenScreenExpanded = true }
-                        appState.updateCameraEffect(e, for: effectiveCameraID, recordUndo: true)
-                    }
-                ))
-                .labelsHidden()
-                .toggleStyle(.checkbox)
+            Text("Green Screen")
+                .font(.headline)
 
-                Text("Green Screen")
-                    .font(.headline)
+            Circle()
+                .fill(Color(nsColor: keyNS))
+                .overlay(Circle().stroke(Color.primary.opacity(0.35), lineWidth: 1))
+                .frame(width: 14, height: 14)
+                .help("Current key color: \(draftEffect.chromaKey.keyColorHex)")
 
-                Spacer()
+            Text(draftEffect.chromaKey.isEnabled ? draftEffect.chromaKey.mode.displayName : "Off")
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
-                Button("Reset") {
-                    var e = committedEffect
-                    e.chromaKey.resetParameters()
-                    appState.updateCameraEffect(e, for: effectiveCameraID, recordUndo: true)
-                }
-                .controlSize(.small)
+            Spacer()
+
+            Button {
+                appState.greenScreenPanelCameraID = effectiveCameraID
+                FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.greenScreen, appState: appState)
+            } label: {
+                Image(systemName: "gearshape")
+                    .symbolRenderingMode(.monochrome)
+                    .font(.body)
             }
-
-            if isGreenScreenExpanded {
-                ChromaKeyControlsView(
-                    config: Binding(
-                        get: { committedEffect.chromaKey },
-                        set: { newCK in
-                            var e = committedEffect
-                            e.chromaKey = newCK
-                            appState.updateCameraEffect(e, for: effectiveCameraID)
-                        }
-                    )
-                )
-            }
+            .buttonStyle(.borderless)
+            .help("Open Green Screen Settings panel for this camera")
         }
     }
 
@@ -6940,28 +7462,20 @@ public struct CameraEffectsWindowView: View {
 
                     Slider(
                         value: Binding(
-                            get: { Double(committedEffect.blurAmount) },
-                            set: { newVal in
-                                var e = committedEffect
-                                e.blurAmount = CGFloat(newVal.rounded())
-                                appState.updateCameraEffect(e, for: effectiveCameraID)
-                            }
+                            get: { Double(draftEffect.blurAmount) },
+                            set: { newVal in updateDraft { $0.blurAmount = CGFloat(newVal.rounded()) } }
                         ),
                         in: 0...100
                     )
-                    .disabled(!committedEffect.isBlurEnabled)
+                    .disabled(!draftEffect.isBlurEnabled)
 
                     PixelStepperTextField(
-                        value: Int(committedEffect.blurAmount.rounded()),
+                        value: Int(draftEffect.blurAmount.rounded()),
                         range: 0...100,
-                        onChange: { newVal in
-                            var e = committedEffect
-                            e.blurAmount = CGFloat(newVal)
-                            appState.updateCameraEffect(e, for: effectiveCameraID)
-                        }
+                        onChange: { newVal in updateDraft { $0.blurAmount = CGFloat(newVal) } }
                     )
                     .frame(width: 46, height: 22)
-                    .disabled(!committedEffect.isBlurEnabled)
+                    .disabled(!draftEffect.isBlurEnabled)
                 }
             }
 
@@ -6970,19 +7484,16 @@ public struct CameraEffectsWindowView: View {
 
             HStack(spacing: 8) {
                 Button {
-                    var e = committedEffect
-                    e.rotate90Degrees()
-                    appState.updateCameraEffect(e, for: effectiveCameraID, recordUndo: true)
+                    updateDraft { $0.rotate90Degrees() }
                 } label: {
-                    Label("Rotate (\(committedEffect.rotationDegrees)°)", systemImage: "rotate.right")
+                    Label("Rotate (\(draftEffect.rotationDegrees)°)", systemImage: "rotate.right")
                         .frame(maxWidth: .infinity)
                 }
                 .help("Rotate camera image 90° clockwise")
 
                 Button {
-                    let effectToApply = previewEffect
-                    appState.applyCameraEffectToAllScenes(effectToApply, for: effectiveCameraID)
-                    hasStagedZoomDraft = false
+                    appState.applyCameraEffectToAllScenes(draftEffect, for: effectiveCameraID)
+                    openedEffect = draftEffect
                 } label: {
                     Text("Apply to All Scenes")
                         .frame(maxWidth: .infinity)
@@ -6996,85 +7507,45 @@ public struct CameraEffectsWindowView: View {
 
     private func boolBinding(_ keyPath: WritableKeyPath<CameraEffectConfig, Bool>) -> Binding<Bool> {
         Binding(
-            get: { committedEffect[keyPath: keyPath] },
-            set: { newVal in
-                var e = committedEffect
-                e[keyPath: keyPath] = newVal
-                appState.updateCameraEffect(e, for: effectiveCameraID, recordUndo: true)
-            }
+            get: { draftEffect[keyPath: keyPath] },
+            set: { newVal in updateDraft { $0[keyPath: keyPath] = newVal } }
         )
     }
 
-    private func syncStagedZoomFromCommitted() {
-        let e = committedEffect
-        stagedZoomEnabled = e.isDigitalZoomEnabled
-        stagedZoom = e.zoom
-        stagedPanX = e.panX
-        stagedPanY = e.panY
-        hasStagedZoomDraft = false
+    private func loadSnapshotsFromCommitted(force: Bool) {
+        let key = "\(appState.editableScene.id.uuidString):\(effectiveCameraID)"
+        guard force || loadedCameraKey != key else { return }
+        loadedCameraKey = key
+        let current = committedEffect
+        openedEffect = current
+        draftEffect = current
     }
 
-    private func setZoomEnabled(_ enabled: Bool) {
-        if zoomApplyMode == .onApply {
-            if !hasStagedZoomDraft { syncStagedZoomFromCommitted() }
-            stagedZoomEnabled = enabled
-            hasStagedZoomDraft = true
-        } else {
-            var e = committedEffect
-            e.isDigitalZoomEnabled = enabled
-            appState.updateCameraEffect(e, for: effectiveCameraID, recordUndo: true)
+    private func updateDraft(_ mutate: (inout CameraEffectConfig) -> Void) {
+        mutate(&draftEffect)
+        if zoomApplyMode == .immediate && !effectiveCameraID.isEmpty {
+            appState.updateCameraEffect(draftEffect, for: effectiveCameraID, recordUndo: false)
         }
     }
 
-    private func setZoomValue(_ zoom: CGFloat) {
-        let clamped = max(1.0, min(4.0, zoom))
-        if zoomApplyMode == .onApply {
-            if !hasStagedZoomDraft { syncStagedZoomFromCommitted() }
-            stagedZoom = clamped
-            hasStagedZoomDraft = true
-        } else {
-            var e = committedEffect
-            e.zoom = clamped
-            appState.updateCameraEffect(e, for: effectiveCameraID)
+    private func resetAllEffects() {
+        updateDraft { $0 = CameraEffectConfig() }
+    }
+
+    private func revertToOpened() {
+        draftEffect = openedEffect
+        if zoomApplyMode == .immediate && !effectiveCameraID.isEmpty {
+            appState.updateCameraEffect(openedEffect, for: effectiveCameraID, recordUndo: false)
         }
     }
 
-    private func setPan(x: CGFloat, y: CGFloat) {
-        if zoomApplyMode == .onApply {
-            if !hasStagedZoomDraft { syncStagedZoomFromCommitted() }
-            stagedPanX = x
-            stagedPanY = y
-            hasStagedZoomDraft = true
-        } else {
-            var e = committedEffect
-            e.panX = x
-            e.panY = y
-            appState.updateCameraEffect(e, for: effectiveCameraID)
+    private func applyDraftPermanently() {
+        guard !effectiveCameraID.isEmpty else { return }
+        if hasUnappliedChanges {
+            appState.updateCameraEffect(openedEffect, for: effectiveCameraID, recordUndo: false)
+            appState.updateCameraEffect(draftEffect, for: effectiveCameraID, recordUndo: true)
+            openedEffect = draftEffect
         }
-    }
-
-    private func resetDigitalZoom() {
-        if zoomApplyMode == .onApply {
-            if !hasStagedZoomDraft { syncStagedZoomFromCommitted() }
-            stagedZoom = 1.0
-            stagedPanX = 0.0
-            stagedPanY = 0.0
-            hasStagedZoomDraft = true
-        } else {
-            var e = committedEffect
-            e.resetDigitalZoom()
-            appState.updateCameraEffect(e, for: effectiveCameraID, recordUndo: true)
-        }
-    }
-
-    private func applyStagedZoom() {
-        var e = committedEffect
-        e.isDigitalZoomEnabled = stagedZoomEnabled
-        e.zoom = stagedZoom
-        e.panX = stagedPanX
-        e.panY = stagedPanY
-        appState.updateCameraEffect(e, for: effectiveCameraID, recordUndo: true)
-        hasStagedZoomDraft = false
     }
 
     private func refreshLivePreview() {
@@ -7085,10 +7556,10 @@ public struct CameraEffectsWindowView: View {
             return
         }
         let rawImage = CIImage(cvPixelBuffer: frame.pixelBuffer)
-        let processed = appState.compositorEngine.liveCompositor.applyCameraEffects(rawImage, effect: previewEffect)
+        let processed = appState.compositorEngine.liveCompositor.applyCameraEffects(rawImage, effect: draftEffect)
         let ext = processed.extent
         guard ext.width > 1, ext.height > 1 else { return }
-        // Downscale to thumbnail size (~360px wide) for lightweight 12fps UI preview.
+        // Downscale to thumbnail size (~360px wide) for lightweight 10fps UI preview.
         let targetWidth: CGFloat = 360
         let scale = min(1.0, targetWidth / ext.width)
         let scaled = scale < 0.99
@@ -7250,12 +7721,22 @@ public struct GreenScreenSettingsWindowView: View {
 
     @State private var snapshotLayer: VideoLayer? = nil
     @State private var snapshotScope: OverlayScope = .scene
+    @State private var snapshotCameraID: String? = nil
+    @State private var snapshotCameraEffect: CameraEffectConfig? = nil
     @State private var draftConfig: ChromaKeyConfig = ChromaKeyConfig()
     @State private var hasUnsavedChanges: Bool = false
     @State private var isLoadingLayer: Bool = false
 
     public init(appState: AppState) {
         self.appState = appState
+    }
+
+    private var isCameraEffectMode: Bool {
+        snapshotCameraID != nil
+    }
+
+    private func cameraDisplayName(for deviceID: String) -> String {
+        appState.cameraManager.availableCameras.first(where: { $0.id == deviceID })?.name ?? deviceID
     }
 
     private var selectedChromaLayerFromAppState: VideoLayer? {
@@ -7269,7 +7750,8 @@ public struct GreenScreenSettingsWindowView: View {
     /// Sticky green screen layer: remains displayed even if the user selects a non-green-screen layer,
     /// as long as the layer still exists in the scene/global overlays.
     private var displayedChromaLayer: VideoLayer? {
-        guard let snap = snapshotLayer,
+        guard !isCameraEffectMode,
+              let snap = snapshotLayer,
               let live = appState.layer(withID: snap.id, scope: snapshotScope),
               live.sourceType.supportsChromaKey else {
             return nil
@@ -7277,10 +7759,14 @@ public struct GreenScreenSettingsWindowView: View {
         return live
     }
 
+    private var hasActiveTarget: Bool {
+        isCameraEffectMode || displayedChromaLayer != nil
+    }
+
     public var body: some View {
         Group {
-            if let layer = displayedChromaLayer {
-                editorBody(for: layer)
+            if hasActiveTarget {
+                editorBody
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: "person.and.background.dotted")
@@ -7297,7 +7783,7 @@ public struct GreenScreenSettingsWindowView: View {
         }
         .frame(minWidth: 420, minHeight: 380)
         .onAppear {
-            loadCurrentSelection(promptIfDirty: false)
+            loadCurrentTarget(promptIfDirty: false)
             updatePanelTitle()
             FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.greenScreen) {
                 resolveUnsavedChangesIfNeeded()
@@ -7324,17 +7810,25 @@ public struct GreenScreenSettingsWindowView: View {
             guard let win = notification.object as? NSWindow,
                   win.identifier?.rawValue == CamSlammWindowID.greenScreen else { return }
             if !hasUnsavedChanges {
-                loadCurrentSelection(promptIfDirty: false, forceReloadSameLayer: true)
+                loadCurrentTarget(promptIfDirty: false, forceReloadSameTarget: true)
             }
             updatePanelTitle()
         }
-        .onChange(of: appState.selectedLayerID) { _, _ in
-            loadCurrentSelection(promptIfDirty: true)
+        .onChange(of: appState.greenScreenPanelCameraID) { _, _ in
+            loadCurrentTarget(promptIfDirty: true)
             updatePanelTitle()
         }
+        .onChange(of: appState.selectedLayerID) { _, _ in
+            if appState.greenScreenPanelCameraID == nil {
+                loadCurrentTarget(promptIfDirty: true)
+                updatePanelTitle()
+            }
+        }
         .onChange(of: appState.selectedLayerScope) { _, _ in
-            loadCurrentSelection(promptIfDirty: true)
-            updatePanelTitle()
+            if appState.greenScreenPanelCameraID == nil {
+                loadCurrentTarget(promptIfDirty: true)
+                updatePanelTitle()
+            }
         }
         .onChange(of: displayedChromaLayer?.name) { _, _ in
             updatePanelTitle()
@@ -7344,7 +7838,7 @@ public struct GreenScreenSettingsWindowView: View {
         }
     }
 
-    private func editorBody(for layer: VideoLayer) -> some View {
+    private var editorBody: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Toggle("Enable Green Screen", isOn: $draftConfig.isEnabled)
@@ -7397,43 +7891,73 @@ public struct GreenScreenSettingsWindowView: View {
     }
 
     private func updatePanelTitle() {
-        if let layer = displayedChromaLayer {
+        if let camID = snapshotCameraID {
+            let camName = cameraDisplayName(for: camID)
+            FloatingPanelManager.shared.setPanelTitle("Camera Effect for \(camName)", for: CamSlammWindowID.greenScreen)
+        } else if let layer = displayedChromaLayer {
             FloatingPanelManager.shared.setPanelTitle("Green Screen Settings for Layer \(layer.name)", for: CamSlammWindowID.greenScreen)
         } else {
             FloatingPanelManager.shared.setPanelTitle("Green Screen Settings", for: CamSlammWindowID.greenScreen)
         }
     }
 
-    private func loadCurrentSelection(promptIfDirty: Bool, forceReloadSameLayer: Bool = false) {
+    private func loadCurrentTarget(promptIfDirty: Bool, forceReloadSameTarget: Bool = false) {
+        if let requestedCamID = appState.greenScreenPanelCameraID, !requestedCamID.isEmpty {
+            if !forceReloadSameTarget, snapshotCameraID == requestedCamID {
+                return
+            }
+            if promptIfDirty, snapshotCameraID != requestedCamID {
+                resolveUnsavedChangesIfNeeded()
+            }
+            let currentEffect = appState.effectiveCameraEffect(for: requestedCamID)
+            isLoadingLayer = true
+            snapshotLayer = nil
+            snapshotCameraID = requestedCamID
+            snapshotCameraEffect = currentEffect
+            draftConfig = currentEffect.chromaKey
+            hasUnsavedChanges = false
+            isLoadingLayer = false
+            return
+        }
+
+        // Layer mode
         let nextChromaLayer = selectedChromaLayerFromAppState
         let nextScope = appState.selectedLayerScope
 
-        // Sticky behavior: if user selects a non-green-screen layer (or clears selection),
-        // keep the current layer active as long as it still exists.
         guard let target = nextChromaLayer else {
             if let currentSnap = snapshotLayer,
                appState.layer(withID: currentSnap.id, scope: snapshotScope) != nil {
                 return
+            }
+            if snapshotCameraID != nil {
+                if promptIfDirty { resolveUnsavedChangesIfNeeded() }
+                snapshotCameraID = nil
+                snapshotCameraEffect = nil
             }
             snapshotLayer = nil
             hasUnsavedChanges = false
             return
         }
 
-        if !forceReloadSameLayer,
+        if !forceReloadSameTarget,
+           snapshotCameraID == nil,
            let currentSnap = snapshotLayer,
            currentSnap.id == target.id,
            snapshotScope == nextScope {
             return
         }
 
-        if promptIfDirty,
-           let currentSnap = snapshotLayer,
-           (currentSnap.id != target.id || snapshotScope != nextScope) {
-            resolveUnsavedChangesIfNeeded()
+        if promptIfDirty {
+            let switchingFromCam = snapshotCameraID != nil
+            let switchingLayer = snapshotLayer.map { $0.id != target.id || snapshotScope != nextScope } ?? false
+            if switchingFromCam || switchingLayer {
+                resolveUnsavedChangesIfNeeded()
+            }
         }
 
         isLoadingLayer = true
+        snapshotCameraID = nil
+        snapshotCameraEffect = nil
         snapshotLayer = target
         snapshotScope = nextScope
         draftConfig = target.chromaKey
@@ -7442,8 +7966,18 @@ public struct GreenScreenSettingsWindowView: View {
     }
 
     private func reloadAfterGlobalUndo() {
+        if let camID = snapshotCameraID {
+            let liveEffect = appState.effectiveCameraEffect(for: camID)
+            isLoadingLayer = true
+            snapshotCameraEffect = liveEffect
+            draftConfig = liveEffect.chromaKey
+            hasUnsavedChanges = false
+            isLoadingLayer = false
+            updatePanelTitle()
+            return
+        }
         guard let snap = snapshotLayer else {
-            loadCurrentSelection(promptIfDirty: false)
+            loadCurrentTarget(promptIfDirty: false)
             updatePanelTitle()
             return
         }
@@ -7463,10 +7997,18 @@ public struct GreenScreenSettingsWindowView: View {
     }
 
     private func resolveUnsavedChangesIfNeeded() {
-        guard hasUnsavedChanges, let snap = snapshotLayer else { return }
+        guard hasUnsavedChanges else { return }
+        let targetName: String
+        if let camID = snapshotCameraID {
+            targetName = "Camera Effect for \(cameraDisplayName(for: camID))"
+        } else if let snap = snapshotLayer {
+            targetName = "layer \(snap.name)"
+        } else {
+            return
+        }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "There are unapplied green screen edits for layer \(snap.name). Do you want to Discard or Apply the edits?"
+        alert.messageText = "There are unapplied green screen edits for \(targetName). Do you want to Discard or Apply the edits?"
         alert.addButton(withTitle: "Apply")
         alert.addButton(withTitle: "Discard")
         let response = alert.runModal()
@@ -7478,6 +8020,17 @@ public struct GreenScreenSettingsWindowView: View {
     }
 
     private func applyChanges() {
+        if let camID = snapshotCameraID, let snapEffect = snapshotCameraEffect {
+            if hasUnsavedChanges {
+                appState.updateCameraEffect(snapEffect, for: camID, recordUndo: false)
+                var committed = appState.effectiveCameraEffect(for: camID)
+                committed.chromaKey = draftConfig
+                appState.updateCameraEffect(committed, for: camID, recordUndo: true)
+                snapshotCameraEffect = committed
+                hasUnsavedChanges = false
+            }
+            return
+        }
         guard let snap = snapshotLayer else { return }
         if hasUnsavedChanges {
             appState.updateLayer(snap, scope: snapshotScope, persist: false)
@@ -7501,6 +8054,14 @@ public struct GreenScreenSettingsWindowView: View {
     }
 
     private func revertChanges() {
+        if let camID = snapshotCameraID, let snapEffect = snapshotCameraEffect {
+            isLoadingLayer = true
+            draftConfig = snapEffect.chromaKey
+            isLoadingLayer = false
+            appState.updateCameraEffect(snapEffect, for: camID, recordUndo: false)
+            hasUnsavedChanges = false
+            return
+        }
         guard let snap = snapshotLayer else {
             hasUnsavedChanges = false
             return
@@ -7513,7 +8074,15 @@ public struct GreenScreenSettingsWindowView: View {
     }
 
     private func markDirtyAndEmitLive() {
-        guard !isLoadingLayer, let snap = snapshotLayer else { return }
+        guard !isLoadingLayer else { return }
+        if let camID = snapshotCameraID {
+            hasUnsavedChanges = true
+            var updated = appState.effectiveCameraEffect(for: camID)
+            updated.chromaKey = draftConfig
+            appState.updateCameraEffect(updated, for: camID, recordUndo: false)
+            return
+        }
+        guard let snap = snapshotLayer else { return }
         hasUnsavedChanges = true
         var updated = snap
         updated.chromaKey = draftConfig

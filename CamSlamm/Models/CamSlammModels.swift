@@ -186,6 +186,8 @@ public enum VideoResolution: String, Codable, CaseIterable, Sendable {
     case fhd1080p30 = "1080p30"
     case fhd1080p60 = "1080p60"
     case uhd4K30 = "4K30"
+    case youtubeShort1080x1920p30 = "1080x1920p30"
+    case youtubeShort1080x1920p60 = "1080x1920p60"
 }
 
 public enum VideoCodec: String, Codable, CaseIterable, Sendable {
