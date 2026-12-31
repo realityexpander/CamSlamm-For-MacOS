@@ -16,10 +16,9 @@ public struct MainStudioWindowView: View {
                 Divider()
             }
 
-            let isCompositeMode = appState.editableScene.sourceMode == .videoFile
             LiveCanvasView(appState: appState)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(isCompositeMode ? Color(white: 0.12) : Color.black)
+                .background(Color(white: 0.12))
 
             if !appState.isChromeHidden {
                 Divider()
@@ -88,13 +87,13 @@ public struct MainStudioWindowView: View {
                 set: { appState.setSourceMode($0) }
             )) {
                 Text("Blank").tag(SceneSourceMode.blank)
-                Text("Camera").tag(SceneSourceMode.camera)
-                Text("Screen").tag(SceneSourceMode.screenShare)
+                Label("Camera", systemImage: "video.fill").tag(SceneSourceMode.camera)
+                Label("Screen", systemImage: "display").tag(SceneSourceMode.screenShare)
                 Text("Composite").tag(SceneSourceMode.videoFile)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: 340)
+            .frame(maxWidth: 380)
 
             Spacer()
 
@@ -309,13 +308,15 @@ private struct LiveCanvasView: View {
     @State private var snapCenterX: Bool = false
     @State private var snapCenterY: Bool = false
     @State private var isDropTargeted: Bool = false
+    @State private var showBlankColorSheet: Bool = false
 
     var body: some View {
         GeometryReader { outer in
             let canvasPx = appState.effectiveOutputResolution.pixelSize
             let fitted = fittedAspectRect(in: outer.size, aspect: canvasPx.width / max(1, canvasPx.height))
-            let isCompositeMode = appState.editableScene.sourceMode == .videoFile
-            let showRecordingFrameHairline = isCompositeMode && !appState.isChromeHidden
+            let sourceMode = appState.editableScene.sourceMode
+            let isCompositeMode = sourceMode == .videoFile
+            let showRecordingFrameHairline = !appState.isChromeHidden
 
             ZStack {
                 // Clickable non-recorded outer border area clears layer selection
@@ -326,7 +327,7 @@ private struct LiveCanvasView: View {
                     }
 
                 ZStack(alignment: .topLeading) {
-                    // Pure black 16:9 recorded canvas base so it contrasts with the dark gray outer borders
+                    // Recorded canvas base contrasting with the dark gray outer borders
                     Color.black
                         .frame(width: fitted.width, height: fitted.height)
 
@@ -336,6 +337,8 @@ private struct LiveCanvasView: View {
                             Image(decorative: cgImage, scale: 1.0)
                                 .resizable()
                                 .interpolation(.medium)
+                        } else if sourceMode == .blank {
+                            Color(nsColor: TextLayerRenderer.parseHexColor(appState.editableScene.blankColorHex) ?? .black)
                         } else {
                             ZStack {
                                 Color(white: 0.08)
@@ -353,7 +356,7 @@ private struct LiveCanvasView: View {
                     .frame(width: fitted.width, height: fitted.height)
 
                 // Screen Share re-pick prompt (non-blocking)
-                if appState.editableScene.sourceMode == .screenShare && appState.screenCaptureManager.needsSelection {
+                if sourceMode == .screenShare && appState.screenCaptureManager.needsSelection {
                     VStack(spacing: 10) {
                         Text("Screen Share Not Selected")
                             .font(.headline)
@@ -380,22 +383,21 @@ private struct LiveCanvasView: View {
                 }
 
                 // Snap alignment guides while dragging
-                if snapCenterX {
+                if snapCenterX && isCompositeMode {
                     Rectangle()
                         .fill(Color.yellow.opacity(0.85))
                         .frame(width: 1, height: fitted.height)
                         .offset(x: fitted.width * 0.5)
                 }
-                if snapCenterY {
+                if snapCenterY && isCompositeMode {
                     Rectangle()
                         .fill(Color.yellow.opacity(0.85))
                         .frame(width: fitted.width, height: 1)
                         .offset(y: fitted.height * 0.5)
                 }
 
-                // Interactive overlay selection boxes (shown on-screen while editing live or staging in Preview Mode,
-                // never included in GPU-recorded frames; hidden only during fn chrome-hide)
-                let showOverlayBoxes = !appState.isChromeHidden
+                // Interactive overlay selection boxes (only in Composite mode; never included in GPU-recorded frames)
+                let showOverlayBoxes = isCompositeMode && !appState.isChromeHidden
 
                 if showOverlayBoxes {
                     let allEditable: [(layer: VideoLayer, scope: OverlayScope)] =
@@ -466,11 +468,44 @@ private struct LiveCanvasView: View {
                         isTargeted: $isDropTargeted
                     )
                 )
+                .onTapGesture(count: 2) {
+                    if sourceMode == .camera {
+                        FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.cameraSwitcher, appState: appState)
+                    }
+                }
                 .onTapGesture {
                     appState.clearLayerSelection()
                 }
+                .contextMenu {
+                    switch sourceMode {
+                    case .blank:
+                        Button("Set Blank Color...") {
+                            showBlankColorSheet = true
+                        }
+                    case .camera:
+                        Button("Show Camera Effects") {
+                            FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.cameraEffects, appState: appState)
+                        }
+                        Button("Show Switcher") {
+                            FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.cameraSwitcher, appState: appState)
+                        }
+                    case .screenShare:
+                        Button("Choose different screen or window...") {
+                            appState.screenCaptureManager.presentContentPicker()
+                        }
+                        Button("Stop sharing screen / window", role: .destructive) {
+                            appState.stopPrimaryScreenShare()
+                        }
+                        .disabled(appState.screenCaptureManager.needsSelection)
+                    case .videoFile:
+                        EmptyView()
+                    }
+                }
             }
             .frame(width: outer.size.width, height: outer.size.height)
+            .sheet(isPresented: $showBlankColorSheet) {
+                BlankColorPickerSheet(appState: appState)
+            }
         }
     }
 
@@ -479,6 +514,138 @@ private struct LiveCanvasView: View {
         let w = min(container.width, container.height * aspect)
         let h = w / aspect
         return CGRect(x: 0, y: 0, width: w, height: h)
+    }
+}
+
+private struct BlankColorPickerSheet: View {
+    @Bindable var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var initialHex: String = "#000000"
+    @State private var selectedColor: Color = .black
+    @State private var currentHex: String = "#000000"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "paintpalette")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Set Blank Color")
+                        .font(.headline)
+                    Text("Choose an opaque background color for Blank mode.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            Divider()
+
+            HStack(spacing: 14) {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(selectedColor)
+                    .frame(width: 72, height: 48)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(Color.secondary.opacity(0.4), lineWidth: 1)
+                    )
+
+                VStack(alignment: .leading, spacing: 6) {
+                    ColorPicker(
+                        "Blank Color:",
+                        selection: Binding(
+                            get: { selectedColor },
+                            set: { newColor in
+                                let ns = NSColor(newColor).usingColorSpace(.sRGB) ?? .black
+                                let opaque = NSColor(
+                                    srgbRed: ns.redComponent,
+                                    green: ns.greenComponent,
+                                    blue: ns.blueComponent,
+                                    alpha: 1.0
+                                )
+                                let hex = AppState.normalizedOpaqueHex(TextLayerRenderer.hexString(from: opaque))
+                                selectedColor = Color(nsColor: opaque)
+                                currentHex = hex
+                                appState.setBlankColorHex(hex, recordUndo: false)
+                            }
+                        ),
+                        supportsOpacity: false
+                    )
+                    Text(currentHex)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Button("Color Picker...") {
+                    openStandardColorPanel()
+                }
+                .controlSize(.small)
+            }
+
+            Divider()
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) {
+                    appState.setBlankColorHex(initialHex, recordUndo: false)
+                    NSColorPanel.shared.close()
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("OK") {
+                    // Revert briefly so recordUndoSnapshot captures the pre-edit color, then commit
+                    let finalHex = currentHex
+                    appState.setBlankColorHex(initialHex, recordUndo: false)
+                    appState.setBlankColorHex(finalHex, recordUndo: true)
+                    NSColorPanel.shared.close()
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(18)
+        .frame(width: 380)
+        .onAppear {
+            let startHex = AppState.normalizedOpaqueHex(appState.editableScene.blankColorHex)
+            initialHex = startHex
+            currentHex = startHex
+            let ns = TextLayerRenderer.parseHexColor(startHex) ?? .black
+            selectedColor = Color(nsColor: ns)
+            openStandardColorPanel()
+        }
+        .onDisappear {
+            NSColorPanel.shared.showsAlpha = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSColorPanel.colorDidChangeNotification)) { _ in
+            let ns = NSColorPanel.shared.color.usingColorSpace(.sRGB) ?? .black
+            let opaque = NSColor(
+                srgbRed: ns.redComponent,
+                green: ns.greenComponent,
+                blue: ns.blueComponent,
+                alpha: 1.0
+            )
+            let hex = AppState.normalizedOpaqueHex(TextLayerRenderer.hexString(from: opaque))
+            if hex != currentHex {
+                selectedColor = Color(nsColor: opaque)
+                currentHex = hex
+                appState.setBlankColorHex(hex, recordUndo: false)
+            }
+        }
+    }
+
+    private func openStandardColorPanel() {
+        let panel = NSColorPanel.shared
+        panel.showsAlpha = false
+        if let ns = TextLayerRenderer.parseHexColor(currentHex) {
+            panel.color = ns
+        }
+        panel.orderFront(nil)
     }
 }
 

@@ -211,19 +211,22 @@ public final class SceneCompositor: Sendable {
             canvas = primary.composited(over: canvas)
         }
 
-        // 2. "Show in All Scenes" global layers (bottom-most overlay group)
-        let sortedGlobals = globalLayers.sorted { $0.zIndex < $1.zIndex }
-        for layer in sortedGlobals {
-            if let renderedLayer = renderLayer(layer, canvasSize: canvasSize, input: input) {
-                canvas = renderedLayer.composited(over: canvas)
+        // Composite layers (both global "Show in All Scenes" and scene layers) are only rendered in Composite (.videoFile) mode.
+        if scene.sourceMode == .videoFile {
+            // 2. "Show in All Scenes" global layers (bottom-most overlay group)
+            let sortedGlobals = globalLayers.sorted { $0.zIndex < $1.zIndex }
+            for layer in sortedGlobals {
+                if let renderedLayer = renderLayer(layer, canvasSize: canvasSize, input: input) {
+                    canvas = renderedLayer.composited(over: canvas)
+                }
             }
-        }
 
-        // 3. "Show in Current Scene" layers (composited above all global layers)
-        let sortedLayers = scene.layers.sorted { $0.zIndex < $1.zIndex }
-        for layer in sortedLayers {
-            if let renderedLayer = renderLayer(layer, canvasSize: canvasSize, input: input) {
-                canvas = renderedLayer.composited(over: canvas)
+            // 3. "Show in Current Scene" layers (composited above all global layers)
+            let sortedLayers = scene.layers.sorted { $0.zIndex < $1.zIndex }
+            for layer in sortedLayers {
+                if let renderedLayer = renderLayer(layer, canvasSize: canvasSize, input: input) {
+                    canvas = renderedLayer.composited(over: canvas)
+                }
             }
         }
 
@@ -239,7 +242,15 @@ public final class SceneCompositor: Sendable {
 
         switch scene.sourceMode {
         case .blank:
-            return nil
+            let nsColor = (TextLayerRenderer.parseHexColor(scene.blankColorHex) ?? .black)
+                .usingColorSpace(.sRGB) ?? .black
+            let ciColor = CIColor(
+                red: nsColor.redComponent,
+                green: nsColor.greenComponent,
+                blue: nsColor.blueComponent,
+                alpha: 1.0
+            )
+            return CIImage(color: ciColor).cropped(to: canvasRect)
 
         case .camera:
             let ids = scene.primaryCameraDeviceIDs

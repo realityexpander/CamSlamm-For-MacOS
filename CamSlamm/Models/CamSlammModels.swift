@@ -340,6 +340,8 @@ public struct Scene: Identifiable, Codable, Sendable {
     public var outTransition: SceneTransitionConfig
     /// Per-scene camera effect overrides keyed by `AVCaptureDevice.uniqueID` (falls back to `Profile.cameraEffects`).
     public var cameraEffects: [String: CameraEffectConfig]
+    /// Opaque `#RRGGBB` fill color used when `sourceMode == .blank` (default `#000000`).
+    public var blankColorHex: String
 
     public var hasTransition: Bool {
         inTransition.isActive || outTransition.isActive
@@ -360,7 +362,8 @@ public struct Scene: Identifiable, Codable, Sendable {
         systemAudioGain: Float = 1.0,
         inTransition: SceneTransitionConfig = .none,
         outTransition: SceneTransitionConfig = .none,
-        cameraEffects: [String: CameraEffectConfig] = [:]
+        cameraEffects: [String: CameraEffectConfig] = [:],
+        blankColorHex: String = "#000000"
     ) {
         self.id = id
         self.name = name
@@ -377,13 +380,14 @@ public struct Scene: Identifiable, Codable, Sendable {
         self.inTransition = inTransition
         self.outTransition = outTransition
         self.cameraEffects = cameraEffects
+        self.blankColorHex = blankColorHex
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, isLocked, folderID, hotkey, sourceMode
         case primaryCameraDeviceIDs, primaryVideoBookmark, layers
         case audioMix, includeSystemAudio, systemAudioGain
-        case inTransition, outTransition, cameraEffects
+        case inTransition, outTransition, cameraEffects, blankColorHex
     }
 
     public init(from decoder: Decoder) throws {
@@ -403,6 +407,7 @@ public struct Scene: Identifiable, Codable, Sendable {
         inTransition = try c.decodeIfPresent(SceneTransitionConfig.self, forKey: .inTransition) ?? .none
         outTransition = try c.decodeIfPresent(SceneTransitionConfig.self, forKey: .outTransition) ?? .none
         cameraEffects = try c.decodeIfPresent([String: CameraEffectConfig].self, forKey: .cameraEffects) ?? [:]
+        blankColorHex = try c.decodeIfPresent(String.self, forKey: .blankColorHex) ?? "#000000"
     }
 }
 

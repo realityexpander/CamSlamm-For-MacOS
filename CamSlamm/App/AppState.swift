@@ -1439,11 +1439,42 @@ public final class AppState {
             }
         }
         guard updated else { return }
+        if mode != .videoFile {
+            clearLayerSelection()
+        }
         commitEditableSceneIntoProfileIfLive()
         if mode == .screenShare && screenCaptureManager.needsSelection {
             screenCaptureManager.presentContentPicker()
         }
         Task { await syncHardwareForActiveScene() }
+    }
+
+    /// Sets the opaque `#RRGGBB` fill color for Blank mode on the active scene.
+    public func setBlankColorHex(_ hex: String, recordUndo: Bool = true) {
+        let normalized = Self.normalizedOpaqueHex(hex)
+        if recordUndo {
+            recordUndoSnapshot()
+        }
+        let updated = presentation.updateEditableScene(ignoreLock: true) { scene in
+            scene.blankColorHex = normalized
+        }
+        guard updated else { return }
+        commitEditableSceneIntoProfileIfLive()
+        syncRenderPlan()
+    }
+
+    public static func normalizedOpaqueHex(_ raw: String) -> String {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
+        if cleaned.count >= 6 {
+            return "#\(String(cleaned.prefix(6)).uppercased())"
+        }
+        return "#000000"
+    }
+
+    public func stopPrimaryScreenShare() {
+        Task {
+            await screenCaptureManager.stopCapture()
+        }
     }
 
     public func switchCamera(index: Int) {

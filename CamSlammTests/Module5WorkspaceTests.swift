@@ -2486,4 +2486,39 @@ final class Module5WorkspaceTests: XCTestCase {
             "CamSlamm_Frame.png"
         )
     }
+
+    @MainActor
+    func testBuild53BlankColorAndSourceModeBehavior() throws {
+        // 1. Opaque hex normalization strips alpha and uppercases
+        XCTAssertEqual(AppState.normalizedOpaqueHex("#1a2b3c80"), "#1A2B3C")
+        XCTAssertEqual(AppState.normalizedOpaqueHex("ff00aa"), "#FF00AA")
+        XCTAssertEqual(AppState.normalizedOpaqueHex("bad"), "#000000")
+
+        // 2. Scene.blankColorHex Codable round-trip
+        let scene = Scene(name: "Blank Scene", sourceMode: .blank, blankColorHex: "#112233")
+        let decoded = try JSONDecoder().decode(Scene.self, from: JSONEncoder().encode(scene))
+        XCTAssertEqual(decoded.blankColorHex, "#112233")
+
+        // 3. AppState.setBlankColorHex updates editable scene + supports undo; leaving Composite clears selection
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild53Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        XCTAssertEqual(state.editableScene.blankColorHex, "#000000")
+
+        state.setSourceMode(.videoFile)
+        state.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
+        XCTAssertFalse(state.selectedLayerIDs.isEmpty)
+
+        state.setSourceMode(.blank)
+        XCTAssertTrue(state.selectedLayerIDs.isEmpty)
+
+        state.setBlankColorHex("#224466", recordUndo: true)
+        XCTAssertEqual(state.editableScene.blankColorHex, "#224466")
+
+        state.undo()
+        XCTAssertEqual(state.editableScene.blankColorHex, "#000000")
+    }
 }
