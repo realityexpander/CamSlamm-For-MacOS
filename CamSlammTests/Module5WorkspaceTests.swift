@@ -2146,8 +2146,8 @@ final class Module5WorkspaceTests: XCTestCase {
         // 5. FloatingPanelManager.hasObjectSettings classification
         XCTAssertTrue(FloatingPanelManager.hasObjectSettings(for: .text(content: "Hi", style: TextOverlayStyle())))
         XCTAssertTrue(FloatingPanelManager.hasObjectSettings(for: .camera(deviceID: "cam-1")))
-        XCTAssertTrue(FloatingPanelManager.hasObjectSettings(for: .video(bookmark: Data())))
-        XCTAssertTrue(FloatingPanelManager.hasObjectSettings(for: .screenShare(displayID: nil)))
+        XCTAssertTrue(FloatingPanelManager.hasObjectSettings(for: .video(bookmark: Data(), options: VideoPlaybackOptions())))
+        XCTAssertTrue(FloatingPanelManager.hasObjectSettings(for: .screenShare(displayHint: nil)))
         XCTAssertFalse(FloatingPanelManager.hasObjectSettings(for: .image(bookmark: Data())))
         XCTAssertFalse(FloatingPanelManager.hasObjectSettings(for: .shape(fillColorHex: "#FFFFFF")))
     }
