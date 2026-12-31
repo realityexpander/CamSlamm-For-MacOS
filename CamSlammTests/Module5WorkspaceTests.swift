@@ -2282,7 +2282,7 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertFalse(AIThumbnailGenerator.defaultAutoThumbnailPromptScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let template = ThumbnailTemplate()
         let defaultBuilt = AIThumbnailGenerator.buildAutoGenerateThumbnailPrompt(
-            title: "Build 47 Demo",
+            topic: "Build 47 Demo",
             transcriptSummary: "Fast Swift tips",
             hasAttachedTranscriptFile: true,
             template: template,
@@ -2294,7 +2294,7 @@ final class Module5WorkspaceTests: XCTestCase {
 
         // Custom prompt script replaces the default script
         let customBuilt = AIThumbnailGenerator.buildAutoGenerateThumbnailPrompt(
-            title: "Build 47 Demo",
+            topic: "Build 47 Demo",
             transcriptSummary: "Fast Swift tips",
             hasAttachedTranscriptFile: false,
             template: template,
