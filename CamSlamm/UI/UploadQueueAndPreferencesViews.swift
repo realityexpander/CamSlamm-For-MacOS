@@ -3837,9 +3837,9 @@ public struct PreferencesWindowView: View {
                             HStack(spacing: 4) {
                                 if let yt = profile.youtubeChannel {
                                     Image(systemName: hasTokens ? "play.rectangle.fill" : "exclamationmark.triangle")
-                                        .foregroundStyle(hasTokens ? .red : .orange)
+                                        .foregroundStyle(hasTokens ? Color.red : Color.orange)
                                     Text(hasTokens ? yt.channelTitle : "\(yt.channelTitle) (Reconnect)")
-                                        .foregroundStyle(hasTokens ? .primary : .orange)
+                                        .foregroundStyle(hasTokens ? Color.primary : Color.orange)
                                 } else {
                                     Image(systemName: "play.rectangle")
                                         .foregroundStyle(.secondary)
