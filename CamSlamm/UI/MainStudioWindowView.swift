@@ -44,7 +44,7 @@ public struct MainStudioWindowView: View {
         .task {
             await appState.bootstrap()
         }
-        .background(MainWindowNonClosableAccessor())
+        .background(MainWindowNonClosableAccessor(title: "CamSlamm • \(appState.activeProfile.name)"))
     }
 
     // MARK: - Top Toolbar (Ecamm-Parity Order)
@@ -1126,26 +1126,34 @@ private struct OverlayHandleBox: View {
     }
 }
 
-/// Ensures the Main Studio Window is never closable (disables close button and removes `.closable` style bit).
+/// Ensures the Main Studio Window is never closable (disables close button and removes `.closable` style bit)
+/// and keeps the window title bar synchronized to `CamSlamm • <PROFILE_NAME>`.
 private struct MainWindowNonClosableAccessor: NSViewRepresentable {
+    let title: String
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
+        let desiredTitle = title
         DispatchQueue.main.async {
-            configure(window: view.window)
+            configure(window: view.window, title: desiredTitle)
         }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        let desiredTitle = title
         DispatchQueue.main.async {
-            configure(window: nsView.window)
+            configure(window: nsView.window, title: desiredTitle)
         }
     }
 
     @MainActor
-    private func configure(window: NSWindow?) {
+    private func configure(window: NSWindow?, title: String) {
         guard let window else { return }
         window.identifier = NSUserInterfaceItemIdentifier(CamSlammWindowID.main)
+        if window.title != title {
+            window.title = title
+        }
         if window.styleMask.contains(.closable) {
             window.styleMask.remove(.closable)
         }

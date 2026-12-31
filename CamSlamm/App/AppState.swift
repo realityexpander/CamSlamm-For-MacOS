@@ -408,6 +408,8 @@ public final class AppState {
         redoStack.removeAll()
     }
 
+    public private(set) var undoRevision: Int = 0
+
     public func undo() {
         guard let previous = undoStack.popLast() else { return }
         redoStack.append(profiles)
@@ -415,6 +417,7 @@ public final class AppState {
         reconcileActiveSceneAfterProfileMutation()
         syncRenderPlan()
         persistProfilesAsync()
+        undoRevision &+= 1
     }
 
     public func redo() {
@@ -424,6 +427,7 @@ public final class AppState {
         reconcileActiveSceneAfterProfileMutation()
         syncRenderPlan()
         persistProfilesAsync()
+        undoRevision &+= 1
     }
 
     // MARK: - Profiles
@@ -1378,8 +1382,9 @@ public final class AppState {
         let frame = lowerThird
             ? CGRect(x: 0.04, y: 0.80, width: 0.44, height: 0.12)
             : CGRect(x: 0.25, y: 0.10, width: 0.50, height: 0.14)
+        let baseName = lowerThird ? "Lower Third" : "Text Overlay"
         let layer = VideoLayer(
-            name: lowerThird ? "Lower Third" : "Text Overlay",
+            name: nextNumberedLayerName(baseName: baseName),
             sourceType: .text(content: lowerThird ? "Host Name — CamSlamm" : "New Text", style: style),
             frame: frame,
             zIndex: nextZIndex(in: scope)
@@ -1392,8 +1397,9 @@ public final class AppState {
         guard let url = Self.openFilePanel(allowedTypes: types),
               let bookmark = try? BookmarkHelper.createBookmark(for: url) else { return }
         recordUndoSnapshot()
+        let baseName = url.deletingPathExtension().lastPathComponent
         let layer = VideoLayer(
-            name: url.lastPathComponent,
+            name: nextNumberedLayerName(baseName: baseName.isEmpty ? "Image" : baseName),
             sourceType: .image(bookmark: bookmark),
             frame: CGRect(x: 0.72, y: 0.05, width: 0.22, height: 0.22),
             zIndex: nextZIndex(in: scope)
@@ -1408,8 +1414,9 @@ public final class AppState {
               let bookmark = try? BookmarkHelper.createBookmark(for: url) else { return }
         recordUndoSnapshot()
         let options = VideoPlaybackOptions()
+        let baseName = url.deletingPathExtension().lastPathComponent
         let layer = VideoLayer(
-            name: url.lastPathComponent,
+            name: nextNumberedLayerName(baseName: baseName.isEmpty ? "Movie" : baseName),
             sourceType: .video(bookmark: bookmark, options: options),
             frame: CGRect(x: 0.62, y: 0.58, width: 0.34, height: 0.34),
             zIndex: nextZIndex(in: scope)
@@ -1561,7 +1568,7 @@ public final class AppState {
             height: min(1.0, max(0.05, targetFrame.height))
         )
         let layer = VideoLayer(
-            name: "PiP: \(resolvedName)",
+            name: nextNumberedLayerName(baseName: "PiP: \(resolvedName)"),
             sourceType: .camera(deviceID: resolvedID),
             frame: clampedFrame,
             zIndex: nextZIndex(in: scope),
@@ -1581,7 +1588,7 @@ public final class AppState {
         recordUndoSnapshot()
         let isCircle = shapeKind == .circle
         let layer = VideoLayer(
-            name: isCircle ? "Circle" : "Rectangle",
+            name: nextNumberedLayerName(baseName: isCircle ? "Circle" : "Rectangle"),
             sourceType: .shape(fillColorHex: fillColorHex),
             frame: isCircle
                 ? CGRect(x: 0.38, y: 0.28, width: 0.24, height: 0.42)
@@ -1600,7 +1607,7 @@ public final class AppState {
         recordUndoSnapshot()
         let initialFrame = ScreenCaptureManager.normalizedInitialFrame(for: source.pixelSize)
         let layer = VideoLayer(
-            name: source.title,
+            name: uniqueLayerName(proposed: source.title),
             sourceType: .screenShare(displayHint: source.id),
             frame: initialFrame,
             zIndex: nextZIndex(in: scope),
@@ -1616,25 +1623,86 @@ public final class AppState {
     public func updateDesktopOverlaySource(layerID: UUID, scope: OverlayScope, source: ShareableDesktopSource) {
         guard var existing = layer(withID: layerID, scope: scope) else { return }
         recordUndoSnapshot()
-        existing.name = source.title
+        existing.name = uniqueLayerName(proposed: source.title, excludingLayerID: layerID)
         existing.sourceType = .screenShare(displayHint: source.id)
         updateLayer(existing, scope: scope, persist: true, allowLockedEdit: true)
         Task { await syncHardwareForActiveScene() }
     }
 
+    public static let maxLayerNameLength = 128
+
+    public enum LayerRenameResult: Equatable, Sendable {
+        case renamed(String)
+        case unchanged
+        case empty
+        case duplicate
+    }
+
+    private func allLayerNamesInActiveScene(excludingLayerID: UUID? = nil) -> [String] {
+        let combined = editableScene.layers + activeProfile.globalLayers
+        return combined.compactMap { layer in
+            if let excluded = excludingLayerID, layer.id == excluded { return nil }
+            return layer.name
+        }
+    }
+
+    public func isLayerNameDuplicate(_ candidate: String, excludingLayerID: UUID? = nil) -> Bool {
+        let normalized = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return false }
+        return allLayerNamesInActiveScene(excludingLayerID: excludingLayerID).contains {
+            $0.caseInsensitiveCompare(normalized) == .orderedSame
+        }
+    }
+
+    public static func clampedLayerName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count <= maxLayerNameLength {
+            return trimmed
+        }
+        return String(trimmed.prefix(maxLayerNameLength))
+    }
+
+    /// Generates a unique numbered name starting at `1` for an object type (e.g. `"Rectangle 1"`, `"Rectangle 2"`).
+    public func nextNumberedLayerName(baseName: String, excludingLayerID: UUID? = nil) -> String {
+        let cleanBase = Self.clampedLayerName(baseName).isEmpty ? "Layer" : Self.clampedLayerName(baseName)
+        var counter = 1
+        while true {
+            let suffix = " \(counter)"
+            let maxPrefixLen = max(1, Self.maxLayerNameLength - suffix.count)
+            let prefix = cleanBase.count > maxPrefixLen ? String(cleanBase.prefix(maxPrefixLen)) : cleanBase
+            let candidate = "\(prefix)\(suffix)"
+            if !isLayerNameDuplicate(candidate, excludingLayerID: excludingLayerID) {
+                return candidate
+            }
+            counter += 1
+        }
+    }
+
+    /// Ensures `proposed` is non-empty, <= 128 characters, and unique in the active scene.
+    public func uniqueLayerName(proposed: String, excludingLayerID: UUID? = nil) -> String {
+        let clamped = Self.clampedLayerName(proposed)
+        let base = clamped.isEmpty ? "Layer" : clamped
+        if !isLayerNameDuplicate(base, excludingLayerID: excludingLayerID) {
+            return base
+        }
+        return nextNumberedLayerName(baseName: base, excludingLayerID: excludingLayerID)
+    }
+
     public func appendLayer(_ layer: VideoLayer, scope: OverlayScope) {
+        var uniqueLayer = layer
+        uniqueLayer.name = uniqueLayerName(proposed: layer.name, excludingLayerID: layer.id)
         switch scope {
         case .global:
             var profile = activeProfile
-            profile.globalLayers.append(layer)
+            profile.globalLayers.append(uniqueLayer)
             activeProfile = profile
         case .scene:
             _ = presentation.updateEditableScene { scene in
-                scene.layers.append(layer)
+                scene.layers.append(uniqueLayer)
             }
             commitEditableSceneIntoProfileIfLive()
         }
-        selectedLayerID = layer.id
+        selectedLayerID = uniqueLayer.id
         selectedLayerScope = scope
         syncRenderPlan()
     }
@@ -2005,14 +2073,25 @@ public final class AppState {
         Task { await syncHardwareForActiveScene() }
     }
 
-    public func renameLayer(id: UUID, scope: OverlayScope, newName: String) {
-        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, var target = layer(withID: id, scope: scope), target.name != trimmed else {
-            return
+    @discardableResult
+    public func renameLayer(id: UUID, scope: OverlayScope, newName: String) -> LayerRenameResult {
+        let trimmed = Self.clampedLayerName(newName)
+        guard !trimmed.isEmpty else {
+            return .empty
+        }
+        guard var target = layer(withID: id, scope: scope) else {
+            return .unchanged
+        }
+        if target.name == trimmed {
+            return .unchanged
+        }
+        if isLayerNameDuplicate(trimmed, excludingLayerID: id) {
+            return .duplicate
         }
         recordUndoSnapshot()
         target.name = trimmed
         updateLayer(target, scope: scope, persist: true, allowLockedEdit: true)
+        return .renamed(trimmed)
     }
 
     private func setLayers(_ layers: [VideoLayer], for scope: OverlayScope) {

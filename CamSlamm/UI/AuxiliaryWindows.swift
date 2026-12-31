@@ -1588,6 +1588,7 @@ public struct OverlaysWindowView: View {
     @State private var renamingLayerKey: LayerRowKey?
     @State private var renameDraftText: String = ""
     @State private var didCancelRename: Bool = false
+    @State private var isShowingRenameAlert: Bool = false
     @FocusState private var isSearchFieldFocused: Bool
     @FocusState private var isRenameFieldFocused: Bool
 
@@ -2085,14 +2086,39 @@ public struct OverlaysWindowView: View {
 
     private func commitRename(layer: VideoLayer, scope: OverlayScope) {
         let key = LayerRowKey(id: layer.id, scope: scope)
-        guard renamingLayerKey == key else { return }
-        renamingLayerKey = nil
-        isRenameFieldFocused = false
-        guard !didCancelRename else {
+        guard renamingLayerKey == key, !isShowingRenameAlert else { return }
+        if didCancelRename {
             didCancelRename = false
+            renamingLayerKey = nil
+            isRenameFieldFocused = false
             return
         }
-        appState.renameLayer(id: layer.id, scope: scope, newName: renameDraftText)
+
+        let result = appState.renameLayer(id: layer.id, scope: scope, newName: renameDraftText)
+        switch result {
+        case .renamed, .unchanged:
+            renamingLayerKey = nil
+            isRenameFieldFocused = false
+        case .duplicate:
+            isShowingRenameAlert = true
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Layer name exists, choose another name."
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            isShowingRenameAlert = false
+            // Stay in Rename Layer mode so the user can enter a unique name or press Esc to cancel.
+            renamingLayerKey = key
+            Task { @MainActor in
+                isRenameFieldFocused = true
+            }
+        case .empty:
+            // Layer must have at least 1 character in its name — stay in Rename mode.
+            renamingLayerKey = key
+            Task { @MainActor in
+                isRenameFieldFocused = true
+            }
+        }
     }
 
     private func cancelRename() {
@@ -2144,6 +2170,11 @@ public struct OverlaysWindowView: View {
                         .textFieldStyle(.roundedBorder)
                         .font(.body)
                         .focused($isRenameFieldFocused)
+                        .onChange(of: renameDraftText) { _, newValue in
+                            if newValue.count > AppState.maxLayerNameLength {
+                                renameDraftText = String(newValue.prefix(AppState.maxLayerNameLength))
+                            }
+                        }
                         .onSubmit {
                             commitRename(layer: layer, scope: scope)
                         }
@@ -2155,7 +2186,7 @@ public struct OverlaysWindowView: View {
                             return .handled
                         }
                         .onChange(of: isRenameFieldFocused) { _, focused in
-                            if !focused && renamingLayerKey == rowKey {
+                            if !focused && !isShowingRenameAlert && renamingLayerKey == rowKey {
                                 commitRename(layer: layer, scope: scope)
                             }
                         }
@@ -3693,39 +3724,10 @@ private struct OverlayInspectorSection: View {
     }
 
     private func presentChromaKeyDialog() {
-        let initialLayer = layer
-        let targetScope = scope
-        appState.recordUndoSnapshot()
-
-        DispatchQueue.main.async {
-            DraggableModalPanelPresenter.present(
-                title: "Green Screen Settings — \(initialLayer.name)",
-                contentSize: NSSize(width: 440, height: 440),
-                onCancelClose: {
-                    appState.updateLayer(initialLayer, scope: targetScope, persist: true)
-                }
-            ) { dismiss, shortcuts in
-                ChromaKeySettingsDialogView(
-                    initialConfig: initialLayer.chromaKey,
-                    shortcuts: shortcuts,
-                    onLiveChange: { newConfig in
-                        var updated = initialLayer
-                        updated.chromaKey = newConfig
-                        appState.updateLayer(updated, scope: targetScope, persist: false)
-                    },
-                    onOK: { finalConfig in
-                        var updated = initialLayer
-                        updated.chromaKey = finalConfig
-                        appState.updateLayer(updated, scope: targetScope, persist: true)
-                        dismiss(true)
-                    },
-                    onCancel: {
-                        appState.updateLayer(initialLayer, scope: targetScope, persist: true)
-                        dismiss(false)
-                    }
-                )
-            }
+        if appState.selectedLayerID != layer.id || appState.selectedLayerScope != scope {
+            appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
         }
+        FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.greenScreen, appState: appState)
     }
 
     private func inlinePixelField(
@@ -4510,6 +4512,7 @@ public struct TextSettingsWindowView: View {
     @State private var bgBaseColor: Color = .black
     @State private var bgOpacityPercent: Double = 67
     @State private var isLoadingLayer: Bool = false
+    @State private var textEditUndoHistory: [(content: String, style: TextOverlayStyle)] = []
 
     private let availableFontFamilies: [String] = {
         let families = NSFontManager.shared.availableFontFamilies.sorted()
@@ -4565,6 +4568,7 @@ public struct TextSettingsWindowView: View {
         .frame(minWidth: 500, minHeight: 420)
         .onAppear {
             loadCurrentSelection(promptIfDirty: false)
+            updatePanelTitle()
             FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.textSettings) {
                 resolveUnsavedChangesIfNeeded()
                 return true
@@ -4577,6 +4581,10 @@ public struct TextSettingsWindowView: View {
                 }
                 if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
                     applyAndClose()
+                    return true
+                }
+                if event.keyCode == 6 && cleanMods == .command { // ⌘Z -> Synchronized Undo
+                    performSynchronizedUndo()
                     return true
                 }
                 return false
@@ -4592,12 +4600,21 @@ public struct TextSettingsWindowView: View {
             if !hasUnsavedChanges {
                 loadCurrentSelection(promptIfDirty: false, forceReloadSameLayer: true)
             }
+            updatePanelTitle()
         }
         .onChange(of: appState.selectedLayerID) { _, _ in
             loadCurrentSelection(promptIfDirty: true)
+            updatePanelTitle()
         }
         .onChange(of: appState.selectedLayerScope) { _, _ in
             loadCurrentSelection(promptIfDirty: true)
+            updatePanelTitle()
+        }
+        .onChange(of: displayedTextLayer?.name) { _, _ in
+            updatePanelTitle()
+        }
+        .onChange(of: appState.undoRevision) { _, _ in
+            reloadAfterGlobalUndo()
         }
     }
 
@@ -4924,7 +4941,7 @@ public struct TextSettingsWindowView: View {
 
                 Spacer()
 
-                Button("Discard") {
+                Button("Discard - esc") {
                     discardAndClose()
                 }
                 .help("Revert all changes and close Text Settings (Esc)")
@@ -4937,6 +4954,14 @@ public struct TextSettingsWindowView: View {
             }
         }
         .padding(14)
+    }
+
+    private func updatePanelTitle() {
+        if let layer = displayedTextLayer {
+            FloatingPanelManager.shared.setPanelTitle("Text Settings for Layer \(layer.name)", for: CamSlammWindowID.textSettings)
+        } else {
+            FloatingPanelManager.shared.setPanelTitle("Text Settings", for: CamSlammWindowID.textSettings)
+        }
     }
 
     private func shadowStepperField(
@@ -4999,45 +5024,12 @@ public struct TextSettingsWindowView: View {
         .buttonStyle(.plain)
     }
 
-    private func loadCurrentSelection(promptIfDirty: Bool, forceReloadSameLayer: Bool = false) {
-        let nextTextLayer = selectedTextLayerFromAppState
-        let nextScope = appState.selectedLayerScope
-
-        // Sticky behavior: if user selects a non-text layer (or clears selection),
-        // keep the current text layer active as long as it still exists.
-        guard let target = nextTextLayer, case .text(let content, let style) = target.sourceType else {
-            if let currentSnap = snapshotLayer,
-               appState.layer(withID: currentSnap.id, scope: snapshotScope) != nil {
-                return
-            }
-            snapshotLayer = nil
-            hasUnsavedChanges = false
-            return
-        }
-
-        // If still on the exact same text layer and not forcing a clean reload, keep current draft.
-        if !forceReloadSameLayer,
-           let currentSnap = snapshotLayer,
-           currentSnap.id == target.id,
-           snapshotScope == nextScope {
-            return
-        }
-
-        // Switching to a DIFFERENT text layer while current text layer has unapplied edits.
-        if promptIfDirty,
-           let currentSnap = snapshotLayer,
-           (currentSnap.id != target.id || snapshotScope != nextScope) {
-            resolveUnsavedChangesIfNeeded()
-        }
-
+    private func applyStateToEditor(content: String, style: TextOverlayStyle) {
         isLoadingLayer = true
         defer { isLoadingLayer = false }
 
-        snapshotLayer = target
-        snapshotScope = nextScope
         draftContent = content
         draftStyle = style
-        hasUnsavedChanges = false
 
         let baseFont = RichTextEditorController.resolveFont(family: style.fontName, size: style.fontSize, preservingTraitsFrom: nil)
         if let fam = baseFont.familyName, availableFontFamilies.contains(fam) {
@@ -5065,6 +5057,85 @@ public struct TextSettingsWindowView: View {
         syncSelectionState(controller.currentSelectionAttributes())
     }
 
+    private func loadCurrentSelection(promptIfDirty: Bool, forceReloadSameLayer: Bool = false) {
+        let nextTextLayer = selectedTextLayerFromAppState
+        let nextScope = appState.selectedLayerScope
+
+        // Sticky behavior: if user selects a non-text layer (or clears selection),
+        // keep the current text layer active as long as it still exists.
+        guard let target = nextTextLayer, case .text(let content, let style) = target.sourceType else {
+            if let currentSnap = snapshotLayer,
+               appState.layer(withID: currentSnap.id, scope: snapshotScope) != nil {
+                return
+            }
+            snapshotLayer = nil
+            textEditUndoHistory = []
+            hasUnsavedChanges = false
+            return
+        }
+
+        // If still on the exact same text layer and not forcing a clean reload, keep current draft.
+        if !forceReloadSameLayer,
+           let currentSnap = snapshotLayer,
+           currentSnap.id == target.id,
+           snapshotScope == nextScope {
+            return
+        }
+
+        // Switching to a DIFFERENT text layer while current text layer has unapplied edits.
+        if promptIfDirty,
+           let currentSnap = snapshotLayer,
+           (currentSnap.id != target.id || snapshotScope != nextScope) {
+            resolveUnsavedChangesIfNeeded()
+        }
+
+        snapshotLayer = target
+        snapshotScope = nextScope
+        hasUnsavedChanges = false
+        textEditUndoHistory = [(content, style)]
+        applyStateToEditor(content: content, style: style)
+    }
+
+    private func performSynchronizedUndo() {
+        guard let snap = snapshotLayer else {
+            appState.undo()
+            return
+        }
+        if textEditUndoHistory.count > 1 {
+            textEditUndoHistory.removeLast()
+            if let prev = textEditUndoHistory.last {
+                applyStateToEditor(content: prev.content, style: prev.style)
+                var updated = snap
+                updated.sourceType = .text(content: prev.content, style: prev.style)
+                appState.updateLayer(updated, scope: snapshotScope, persist: false)
+                hasUnsavedChanges = textEditUndoHistory.count > 1
+            }
+        } else {
+            appState.undo()
+        }
+    }
+
+    private func reloadAfterGlobalUndo() {
+        guard let snap = snapshotLayer else {
+            loadCurrentSelection(promptIfDirty: false)
+            updatePanelTitle()
+            return
+        }
+        guard let live = appState.layer(withID: snap.id, scope: snapshotScope),
+              case .text(let content, let style) = live.sourceType else {
+            snapshotLayer = nil
+            textEditUndoHistory = []
+            hasUnsavedChanges = false
+            updatePanelTitle()
+            return
+        }
+        snapshotLayer = live
+        hasUnsavedChanges = false
+        textEditUndoHistory = [(content, style)]
+        applyStateToEditor(content: content, style: style)
+        updatePanelTitle()
+    }
+
     private func resolveUnsavedChangesIfNeeded() {
         guard hasUnsavedChanges, let snap = snapshotLayer else { return }
         let alert = NSAlert()
@@ -5090,6 +5161,7 @@ public struct TextSettingsWindowView: View {
             committed.sourceType = .text(content: draftContent, style: draftStyle)
             appState.updateLayer(committed, scope: snapshotScope, persist: true)
             snapshotLayer = committed
+            textEditUndoHistory = [(draftContent, draftStyle)]
             hasUnsavedChanges = false
         }
     }
@@ -5109,24 +5181,8 @@ public struct TextSettingsWindowView: View {
             hasUnsavedChanges = false
             return
         }
-        isLoadingLayer = true
-        draftContent = initialContent
-        draftStyle = initialStyle
-        if let bgHex = initialStyle.backgroundColorHex, let bgNS = TextLayerRenderer.parseHexColor(bgHex) {
-            let srgb = bgNS.usingColorSpace(.sRGB) ?? bgNS
-            hasBackgroundBox = true
-            bgBaseColor = Color(nsColor: NSColor(srgbRed: srgb.redComponent, green: srgb.greenComponent, blue: srgb.blueComponent, alpha: 1.0))
-            bgOpacityPercent = Double(srgb.alphaComponent * 100.0).rounded()
-        } else {
-            hasBackgroundBox = false
-            bgBaseColor = .black
-            bgOpacityPercent = 67
-        }
-        let restored = TextLayerRenderer.makeAttributedString(content: initialContent, style: initialStyle, includeShadow: false)
-        controller.replaceContents(with: restored)
-        syncSelectionState(controller.currentSelectionAttributes())
-        isLoadingLayer = false
-
+        applyStateToEditor(content: initialContent, style: initialStyle)
+        textEditUndoHistory = [(initialContent, initialStyle)]
         appState.updateLayer(snap, scope: snapshotScope, persist: true)
         hasUnsavedChanges = false
     }
@@ -5166,6 +5222,16 @@ public struct TextSettingsWindowView: View {
     private func markDirtyAndEmitLive() {
         guard !isLoadingLayer, let snap = snapshotLayer else { return }
         hasUnsavedChanges = true
+        if let last = textEditUndoHistory.last {
+            if last.content != draftContent || last.style != draftStyle {
+                textEditUndoHistory.append((draftContent, draftStyle))
+                if textEditUndoHistory.count > 50 {
+                    textEditUndoHistory.removeFirst()
+                }
+            }
+        } else {
+            textEditUndoHistory = [(draftContent, draftStyle)]
+        }
         var updated = snap
         updated.sourceType = .text(content: draftContent, style: draftStyle)
         appState.updateLayer(updated, scope: snapshotScope, persist: false)
@@ -7179,74 +7245,278 @@ private struct ChromaKeyControlsView: View {
     }
 }
 
-private struct ChromaKeySettingsDialogView: View {
-    let initialConfig: ChromaKeyConfig
-    let shortcuts: ModalShortcutBridge
-    let onLiveChange: (ChromaKeyConfig) -> Void
-    let onOK: (ChromaKeyConfig) -> Void
-    let onCancel: () -> Void
+public struct GreenScreenSettingsWindowView: View {
+    @Bindable var appState: AppState
 
-    @State private var draft: ChromaKeyConfig
+    @State private var snapshotLayer: VideoLayer? = nil
+    @State private var snapshotScope: OverlayScope = .scene
+    @State private var draftConfig: ChromaKeyConfig = ChromaKeyConfig()
+    @State private var hasUnsavedChanges: Bool = false
+    @State private var isLoadingLayer: Bool = false
 
-    init(
-        initialConfig: ChromaKeyConfig,
-        shortcuts: ModalShortcutBridge,
-        onLiveChange: @escaping (ChromaKeyConfig) -> Void,
-        onOK: @escaping (ChromaKeyConfig) -> Void,
-        onCancel: @escaping () -> Void
-    ) {
-        self.initialConfig = initialConfig
-        self.shortcuts = shortcuts
-        self.onLiveChange = onLiveChange
-        self.onOK = onOK
-        self.onCancel = onCancel
-        _draft = State(initialValue: initialConfig)
+    public init(appState: AppState) {
+        self.appState = appState
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Toggle("Enable Green Screen", isOn: $draft.isEnabled)
-                .toggleStyle(.checkbox)
-                .font(.headline)
+    private var selectedChromaLayerFromAppState: VideoLayer? {
+        guard let selected = appState.selectedLayer,
+              selected.sourceType.supportsChromaKey else {
+            return nil
+        }
+        return selected
+    }
 
-            Divider()
+    /// Sticky green screen layer: remains displayed even if the user selects a non-green-screen layer,
+    /// as long as the layer still exists in the scene/global overlays.
+    private var displayedChromaLayer: VideoLayer? {
+        guard let snap = snapshotLayer,
+              let live = appState.layer(withID: snap.id, scope: snapshotScope),
+              live.sourceType.supportsChromaKey else {
+            return nil
+        }
+        return live
+    }
 
-            ChromaKeyControlsView(config: $draft)
-
-            Spacer(minLength: 4)
-            Divider()
-
-            HStack {
-                Button("Reset ⌘R") {
-                    draft = initialConfig
-                    onLiveChange(draft)
+    public var body: some View {
+        Group {
+            if let layer = displayedChromaLayer {
+                editorBody(for: layer)
+            } else {
+                VStack(spacing: 10) {
+                    Image(systemName: "person.and.background.dotted")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("No green screen layer selected. Select a camera, movie, GIF, image, or desktop layer.")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
-                .buttonStyle(.bordered)
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(minWidth: 420, minHeight: 380)
+        .onAppear {
+            loadCurrentSelection(promptIfDirty: false)
+            updatePanelTitle()
+            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.greenScreen) {
+                resolveUnsavedChangesIfNeeded()
+                return true
+            }
+            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.greenScreen) { event in
+                let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+                if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
+                    discardAndClose()
+                    return true
+                }
+                if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
+                    applyAndClose()
+                    return true
+                }
+                return false
+            }
+        }
+        .onDisappear {
+            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.greenScreen, handler: nil)
+            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.greenScreen, handler: nil)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            guard let win = notification.object as? NSWindow,
+                  win.identifier?.rawValue == CamSlammWindowID.greenScreen else { return }
+            if !hasUnsavedChanges {
+                loadCurrentSelection(promptIfDirty: false, forceReloadSameLayer: true)
+            }
+            updatePanelTitle()
+        }
+        .onChange(of: appState.selectedLayerID) { _, _ in
+            loadCurrentSelection(promptIfDirty: true)
+            updatePanelTitle()
+        }
+        .onChange(of: appState.selectedLayerScope) { _, _ in
+            loadCurrentSelection(promptIfDirty: true)
+            updatePanelTitle()
+        }
+        .onChange(of: displayedChromaLayer?.name) { _, _ in
+            updatePanelTitle()
+        }
+        .onChange(of: appState.undoRevision) { _, _ in
+            reloadAfterGlobalUndo()
+        }
+    }
+
+    private func editorBody(for layer: VideoLayer) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Toggle("Enable Green Screen", isOn: $draftConfig.isEnabled)
+                    .toggleStyle(.checkbox)
+                    .font(.headline)
+                Spacer()
+                if hasUnsavedChanges {
+                    Text("Unapplied edits")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
+            }
+
+            Divider()
+
+            ScrollView {
+                ChromaKeyControlsView(config: $draftConfig)
+                    .padding(.vertical, 2)
+            }
+
+            Divider()
+
+            // Footer: Revert ⌘R (keeps panel open), Discard - esc (reverts & closes), Apply ⇧⏎ (commits & closes)
+            HStack(spacing: 8) {
+                Button("Revert ⌘R") {
+                    revertChanges()
+                }
+                .keyboardShortcut("r", modifiers: [.command])
+                .disabled(!hasUnsavedChanges)
+                .help("Revert to settings when Green Screen Settings was opened (keeps panel open)")
 
                 Spacer()
 
-                Button("Cancel - esc") {
-                    onCancel()
+                Button("Discard - esc") {
+                    discardAndClose()
                 }
-                .buttonStyle(.bordered)
+                .help("Revert all changes and close Green Screen Settings (Esc)")
 
-                Button("OK ⏎") {
-                    onOK(draft)
+                Button("Apply ⇧⏎") {
+                    applyAndClose()
                 }
                 .buttonStyle(.borderedProminent)
+                .help("Apply changes and close Green Screen Settings (Shift-Return)")
             }
         }
         .padding(14)
-        .onChange(of: draft) { _, newValue in
-            onLiveChange(newValue)
+        .onChange(of: draftConfig) { _, _ in
+            markDirtyAndEmitLive()
         }
-        .onAppear {
-            shortcuts.onCancel = { onCancel() }
-            shortcuts.onOK = { onOK(draft) }
-            shortcuts.onReset = {
-                draft = initialConfig
-                onLiveChange(draft)
+    }
+
+    private func updatePanelTitle() {
+        if let layer = displayedChromaLayer {
+            FloatingPanelManager.shared.setPanelTitle("Green Screen Settings for Layer \(layer.name)", for: CamSlammWindowID.greenScreen)
+        } else {
+            FloatingPanelManager.shared.setPanelTitle("Green Screen Settings", for: CamSlammWindowID.greenScreen)
+        }
+    }
+
+    private func loadCurrentSelection(promptIfDirty: Bool, forceReloadSameLayer: Bool = false) {
+        let nextChromaLayer = selectedChromaLayerFromAppState
+        let nextScope = appState.selectedLayerScope
+
+        // Sticky behavior: if user selects a non-green-screen layer (or clears selection),
+        // keep the current layer active as long as it still exists.
+        guard let target = nextChromaLayer else {
+            if let currentSnap = snapshotLayer,
+               appState.layer(withID: currentSnap.id, scope: snapshotScope) != nil {
+                return
             }
+            snapshotLayer = nil
+            hasUnsavedChanges = false
+            return
         }
+
+        if !forceReloadSameLayer,
+           let currentSnap = snapshotLayer,
+           currentSnap.id == target.id,
+           snapshotScope == nextScope {
+            return
+        }
+
+        if promptIfDirty,
+           let currentSnap = snapshotLayer,
+           (currentSnap.id != target.id || snapshotScope != nextScope) {
+            resolveUnsavedChangesIfNeeded()
+        }
+
+        isLoadingLayer = true
+        snapshotLayer = target
+        snapshotScope = nextScope
+        draftConfig = target.chromaKey
+        hasUnsavedChanges = false
+        isLoadingLayer = false
+    }
+
+    private func reloadAfterGlobalUndo() {
+        guard let snap = snapshotLayer else {
+            loadCurrentSelection(promptIfDirty: false)
+            updatePanelTitle()
+            return
+        }
+        guard let live = appState.layer(withID: snap.id, scope: snapshotScope),
+              live.sourceType.supportsChromaKey else {
+            snapshotLayer = nil
+            hasUnsavedChanges = false
+            updatePanelTitle()
+            return
+        }
+        isLoadingLayer = true
+        snapshotLayer = live
+        draftConfig = live.chromaKey
+        hasUnsavedChanges = false
+        isLoadingLayer = false
+        updatePanelTitle()
+    }
+
+    private func resolveUnsavedChangesIfNeeded() {
+        guard hasUnsavedChanges, let snap = snapshotLayer else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "There are unapplied green screen edits for layer \(snap.name). Do you want to Discard or Apply the edits?"
+        alert.addButton(withTitle: "Apply")
+        alert.addButton(withTitle: "Discard")
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            applyChanges()
+        } else {
+            revertChanges()
+        }
+    }
+
+    private func applyChanges() {
+        guard let snap = snapshotLayer else { return }
+        if hasUnsavedChanges {
+            appState.updateLayer(snap, scope: snapshotScope, persist: false)
+            appState.recordUndoSnapshot()
+            var committed = snap
+            committed.chromaKey = draftConfig
+            appState.updateLayer(committed, scope: snapshotScope, persist: true)
+            snapshotLayer = committed
+            hasUnsavedChanges = false
+        }
+    }
+
+    private func applyAndClose() {
+        applyChanges()
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.greenScreen)
+    }
+
+    private func discardAndClose() {
+        revertChanges()
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.greenScreen)
+    }
+
+    private func revertChanges() {
+        guard let snap = snapshotLayer else {
+            hasUnsavedChanges = false
+            return
+        }
+        isLoadingLayer = true
+        draftConfig = snap.chromaKey
+        isLoadingLayer = false
+        appState.updateLayer(snap, scope: snapshotScope, persist: true)
+        hasUnsavedChanges = false
+    }
+
+    private func markDirtyAndEmitLive() {
+        guard !isLoadingLayer, let snap = snapshotLayer else { return }
+        hasUnsavedChanges = true
+        var updated = snap
+        updated.chromaKey = draftConfig
+        appState.updateLayer(updated, scope: snapshotScope, persist: false)
     }
 }

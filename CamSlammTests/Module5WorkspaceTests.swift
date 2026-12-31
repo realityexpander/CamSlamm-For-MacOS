@@ -1877,7 +1877,7 @@ final class Module5WorkspaceTests: XCTestCase {
         // 1. Circle / Oval shape creation & backward-compatible Codable
         state.addShapeOverlay(scope: .scene, fillColorHex: "#FF0000FF", shapeKind: .circle)
         let circleLayer = try XCTUnwrap(state.editableScene.layers.first(where: { $0.shapeKind == .circle }))
-        XCTAssertEqual(circleLayer.name, "Circle")
+        XCTAssertEqual(circleLayer.name, "Circle 1")
         let encoded = try JSONEncoder().encode(circleLayer)
         let decoded = try JSONDecoder().decode(VideoLayer.self, from: encoded)
         XCTAssertEqual(decoded.shapeKind, .circle)
@@ -2150,5 +2150,51 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertTrue(FloatingPanelManager.hasObjectSettings(for: .screenShare(displayHint: nil)))
         XCTAssertFalse(FloatingPanelManager.hasObjectSettings(for: .image(bookmark: Data())))
         XCTAssertFalse(FloatingPanelManager.hasObjectSettings(for: .shape(fillColorHex: "#FFFFFF")))
+    }
+
+    @MainActor
+    func testBuild44UniqueLayerNamesUndoRevisionAndGreenScreenPanel() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild44Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+
+        // 1. Per-type numbering starting at 1
+        state.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
+        state.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
+        state.addShapeOverlay(scope: .scene, shapeKind: .circle)
+        state.addTextOverlay(scope: .scene, lowerThird: false)
+        state.addTextOverlay(scope: .scene, lowerThird: false)
+
+        let names = state.editableScene.layers.map(\.name)
+        XCTAssertTrue(names.contains("Rectangle 1"))
+        XCTAssertTrue(names.contains("Rectangle 2"))
+        XCTAssertTrue(names.contains("Circle 1"))
+        XCTAssertTrue(names.contains("Text Overlay 1"))
+        XCTAssertTrue(names.contains("Text Overlay 2"))
+
+        // 2. Rename validation: empty rejected, duplicate rejected (case-insensitive), 128-char clamp
+        let rect1 = try XCTUnwrap(state.editableScene.layers.first(where: { $0.name == "Rectangle 1" }))
+        XCTAssertEqual(state.renameLayer(id: rect1.id, scope: .scene, newName: "   "), .empty)
+        XCTAssertEqual(state.renameLayer(id: rect1.id, scope: .scene, newName: "rectangle 2"), .duplicate)
+        XCTAssertEqual(state.layer(withID: rect1.id, scope: .scene)?.name, "Rectangle 1")
+
+        let overlong = String(repeating: "A", count: 150)
+        let renamedResult = state.renameLayer(id: rect1.id, scope: .scene, newName: overlong)
+        XCTAssertEqual(renamedResult, .renamed(String(repeating: "A", count: 128)))
+        XCTAssertEqual(state.layer(withID: rect1.id, scope: .scene)?.name.count, 128)
+
+        // 3. undoRevision increments on undo() and redo()
+        let revBefore = state.undoRevision
+        state.undo()
+        XCTAssertEqual(state.undoRevision, revBefore + 1)
+        XCTAssertEqual(state.layer(withID: rect1.id, scope: .scene)?.name, "Rectangle 1")
+        state.redo()
+        XCTAssertEqual(state.undoRevision, revBefore + 2)
+
+        // 4. Green Screen panel registered as floating panel
+        XCTAssertTrue(FloatingPanelManager.shared.isFloatingPanel(CamSlammWindowID.greenScreen))
     }
 }

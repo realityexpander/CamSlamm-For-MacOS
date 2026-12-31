@@ -23,6 +23,9 @@ private final class NonEscClosablePanel: NSPanel {
     }
 
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .rightMouseDown {
+            makeKeyAndOrderFront(nil)
+        }
         if event.type == .keyDown, let onKeyDown, onKeyDown(event) {
             return
         }
@@ -44,7 +47,8 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
         CamSlammWindowID.soundEffects,
         CamSlammWindowID.cameraSwitcher,
         CamSlammWindowID.cameraEffects,
-        CamSlammWindowID.textSettings
+        CamSlammWindowID.textSettings,
+        CamSlammWindowID.greenScreen
     ]
 
     private var panels: [String: NonEscClosablePanel] = [:]
@@ -57,6 +61,10 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
 
     public func isFloatingPanel(_ id: String) -> Bool {
         Self.floatingWindowIDs.contains(id)
+    }
+
+    public func setPanelTitle(_ title: String, for id: String) {
+        panels[id]?.title = title
     }
 
     public func setShouldCloseHandler(for id: String, handler: (@MainActor () -> Bool)?) {
@@ -206,6 +214,12 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
                 title: "Text Settings",
                 defaultSize: NSSize(width: 560, height: 460),
                 rootView: AnyView(TextSettingsWindowView(appState: appState))
+            )
+        case CamSlammWindowID.greenScreen:
+            return PanelDescriptor(
+                title: "Green Screen Settings",
+                defaultSize: NSSize(width: 450, height: 450),
+                rootView: AnyView(GreenScreenSettingsWindowView(appState: appState))
             )
         default:
             return nil
