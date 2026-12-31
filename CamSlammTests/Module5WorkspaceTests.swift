@@ -2074,4 +2074,81 @@ final class Module5WorkspaceTests: XCTestCase {
         state.updateLayer(pipLayer, scope: .scene)
         XCTAssertEqual(state.effectiveOutputResolution, .uhd4K30)
     }
+
+    @MainActor
+    func testBuild43TextDropShadowItalicFontSteppingAndObjectSettings() throws {
+        // 1. TextOverlayStyle backward-compatible Codable for expanded Drop Shadow
+        let legacyJSON = """
+        {
+          "fontName": "HelveticaNeue-Bold",
+          "fontSize": 48,
+          "textColorHex": "#FFFFFF",
+          "horizontalPadding": 20,
+          "verticalPadding": 10,
+          "alignment": "leading",
+          "isLowerThird": false,
+          "lineHeightMultiple": 1.15,
+          "hasDropShadow": true
+        }
+        """.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(TextOverlayStyle.self, from: legacyJSON)
+        XCTAssertTrue(decodedLegacy.hasDropShadow)
+        XCTAssertEqual(decodedLegacy.shadowAngleDegrees, 90)
+        XCTAssertEqual(decodedLegacy.shadowBlurRadius, 6)
+        XCTAssertEqual(decodedLegacy.shadowOffsetDistance, 2)
+        XCTAssertEqual(decodedLegacy.shadowIntensity, 75)
+
+        var customStyle = TextOverlayStyle(
+            hasDropShadow: true,
+            shadowAngleDegrees: 180,
+            shadowBlurRadius: 12,
+            shadowOffsetDistance: 8,
+            shadowIntensity: 180
+        )
+        let roundTrip = try JSONDecoder().decode(TextOverlayStyle.self, from: JSONEncoder().encode(customStyle))
+        XCTAssertEqual(roundTrip, customStyle)
+
+        // 2. TextLayerRenderer.makeDropShadow geometry & boosted >100% render
+        let shadow180 = TextLayerRenderer.makeDropShadow(style: customStyle, intensityFraction: 1.0)
+        XCTAssertEqual(shadow180.shadowOffset.width, -8, accuracy: 0.01)
+        XCTAssertEqual(shadow180.shadowOffset.height, 0, accuracy: 0.01)
+        XCTAssertEqual(shadow180.shadowBlurRadius, 12, accuracy: 0.01)
+
+        customStyle.shadowAngleDegrees = 90
+        let shadow90 = TextLayerRenderer.makeDropShadow(style: customStyle, intensityFraction: 0.75)
+        XCTAssertEqual(shadow90.shadowOffset.width, 0, accuracy: 0.01)
+        XCTAssertEqual(shadow90.shadowOffset.height, -8, accuracy: 0.01)
+
+        let renderer = TextLayerRenderer()
+        let rendered = renderer.render(content: "Shadow Test", style: customStyle, maxWidth: 800)
+        XCTAssertNotNil(rendered)
+
+        // 3. Wrap-around font stepping (Up / Down)
+        let families = ["Avenir", "Georgia", "Helvetica Neue", "Menlo"]
+        XCTAssertEqual(RichTextEditorController.steppedFontFamily(current: "Avenir", in: families, delta: -1), "Menlo")
+        XCTAssertEqual(RichTextEditorController.steppedFontFamily(current: "Menlo", in: families, delta: 1), "Avenir")
+        XCTAssertEqual(RichTextEditorController.steppedFontFamily(current: "Georgia", in: families, delta: 1), "Helvetica Neue")
+        XCTAssertEqual(RichTextEditorController.steppedFontFamily(current: "Georgia", in: families, delta: -1), "Avenir")
+
+        // 4. Italic toggle (native italic or obliqueness fallback) + turn off
+        let baseFont = NSFont.systemFont(ofSize: 32)
+        let italicResult = RichTextEditorController.applyItalic(to: baseFont, enable: true)
+        var attrs: [NSAttributedString.Key: Any] = [.font: italicResult.font]
+        if let obliq = italicResult.obliqueness {
+            attrs[.obliqueness] = NSNumber(value: Double(obliq))
+        }
+        XCTAssertTrue(RichTextEditorController.hasItalic(in: attrs), "System font must become italic via trait or obliqueness")
+
+        let unitalicResult = RichTextEditorController.applyItalic(to: italicResult.font, enable: false)
+        let plainAttrs: [NSAttributedString.Key: Any] = [.font: unitalicResult.font]
+        XCTAssertFalse(RichTextEditorController.hasItalic(in: plainAttrs), "Un-italicizing must clear italic state")
+
+        // 5. FloatingPanelManager.hasObjectSettings classification
+        XCTAssertTrue(FloatingPanelManager.hasObjectSettings(for: .text(content: "Hi", style: TextOverlayStyle())))
+        XCTAssertTrue(FloatingPanelManager.hasObjectSettings(for: .camera(deviceID: "cam-1")))
+        XCTAssertTrue(FloatingPanelManager.hasObjectSettings(for: .video(bookmark: Data())))
+        XCTAssertTrue(FloatingPanelManager.hasObjectSettings(for: .screenShare(displayID: nil)))
+        XCTAssertFalse(FloatingPanelManager.hasObjectSettings(for: .image(bookmark: Data())))
+        XCTAssertFalse(FloatingPanelManager.hasObjectSettings(for: .shape(fillColorHex: "#FFFFFF")))
+    }
 }

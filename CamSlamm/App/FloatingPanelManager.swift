@@ -1,10 +1,32 @@
 import AppKit
 import SwiftUI
 
-/// Utility panel subclass that ignores `Esc` (`cancelOperation(_:)`) so only `⌘W` or the close button closes floating panels.
+public struct PendingLayerSettingsRequest: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let layerID: UUID
+    public let scope: OverlayScope
+
+    public init(id: UUID = UUID(), layerID: UUID, scope: OverlayScope) {
+        self.id = id
+        self.layerID = layerID
+        self.scope = scope
+    }
+}
+
+/// Utility panel subclass that ignores `Esc` (`cancelOperation(_:)`) so only `⌘W` or the close button closes floating panels,
+/// while optionally letting a panel (such as Text Settings) intercept key-down events (e.g. `⇧⏎` and `Esc`).
 private final class NonEscClosablePanel: NSPanel {
+    var onKeyDown: (@MainActor (NSEvent) -> Bool)?
+
     override func cancelOperation(_ sender: Any?) {
         // Intentionally ignored: only ⌘W or clicking the close button should close panels.
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, let onKeyDown, onKeyDown(event) {
+            return
+        }
+        super.sendEvent(event)
     }
 }
 
@@ -25,8 +47,9 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
         CamSlammWindowID.textSettings
     ]
 
-    private var panels: [String: NSPanel] = [:]
+    private var panels: [String: NonEscClosablePanel] = [:]
     private var shouldCloseHandlers: [String: @MainActor () -> Bool] = [:]
+    private var keyDownHandlers: [String: @MainActor (NSEvent) -> Bool] = [:]
 
     private override init() {
         super.init()
@@ -41,6 +64,49 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
             shouldCloseHandlers[id] = handler
         } else {
             shouldCloseHandlers.removeValue(forKey: id)
+        }
+    }
+
+    public func setKeyDownHandler(for id: String, handler: (@MainActor (NSEvent) -> Bool)?) {
+        if let handler {
+            keyDownHandlers[id] = handler
+        } else {
+            keyDownHandlers.removeValue(forKey: id)
+        }
+        panels[id]?.onKeyDown = handler
+    }
+
+    public func closePanel(id: String) {
+        panels[id]?.orderOut(nil)
+    }
+
+    public static func hasObjectSettings(for source: SourceType) -> Bool {
+        switch source {
+        case .camera, .video, .screenShare, .text:
+            return true
+        case .image, .shape:
+            return false
+        }
+    }
+
+    public func openObjectSettings(for layer: VideoLayer, scope: OverlayScope, appState: AppState) {
+        switch layer.sourceType {
+        case .camera(let deviceID):
+            appState.selectedCameraEffectsDeviceID = deviceID
+            showPanel(id: CamSlammWindowID.cameraEffects, appState: appState)
+        case .text:
+            if appState.selectedLayerID != layer.id || appState.selectedLayerScope != scope {
+                appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
+            }
+            showPanel(id: CamSlammWindowID.textSettings, appState: appState)
+        case .screenShare, .video:
+            if appState.selectedLayerID != layer.id || appState.selectedLayerScope != scope {
+                appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
+            }
+            showPanel(id: CamSlammWindowID.overlays, appState: appState)
+            appState.pendingLayerSettingsRequest = PendingLayerSettingsRequest(layerID: layer.id, scope: scope)
+        case .image, .shape:
+            break
         }
     }
 
@@ -71,6 +137,7 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
         panel.title = descriptor.title
         panel.identifier = NSUserInterfaceItemIdentifier(id)
         panel.delegate = self
+        panel.onKeyDown = keyDownHandlers[id]
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.hidesOnDeactivate = true

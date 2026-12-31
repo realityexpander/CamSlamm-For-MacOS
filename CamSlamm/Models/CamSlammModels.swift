@@ -1085,8 +1085,16 @@ public struct TextOverlayStyle: Codable, Hashable, Sendable {
     public var richTextRTFData: Data?
     /// Line-height multiplier (`0.8 ... 2.5`, default `1.15`).
     public var lineHeightMultiple: CGFloat
-    /// Whether to draw a subtle drop shadow behind the text.
+    /// Whether to draw a drop shadow behind the text.
     public var hasDropShadow: Bool
+    /// Drop shadow direction angle in degrees (`0...360`; `0°` = right, `90°` = down, `180°` = left, `270°` = up).
+    public var shadowAngleDegrees: CGFloat
+    /// Drop shadow blur radius / size in points (`0...50`, default `6`).
+    public var shadowBlurRadius: CGFloat
+    /// Drop shadow offset distance in points (`0...50`, default `2`).
+    public var shadowOffsetDistance: CGFloat
+    /// Drop shadow intensity percentage (`0...200`, default `75`).
+    public var shadowIntensity: CGFloat
 
     public init(
         fontName: String = "HelveticaNeue-Bold",
@@ -1099,7 +1107,11 @@ public struct TextOverlayStyle: Codable, Hashable, Sendable {
         isLowerThird: Bool = false,
         richTextRTFData: Data? = nil,
         lineHeightMultiple: CGFloat = 1.15,
-        hasDropShadow: Bool = true
+        hasDropShadow: Bool = true,
+        shadowAngleDegrees: CGFloat = 90,
+        shadowBlurRadius: CGFloat = 6,
+        shadowOffsetDistance: CGFloat = 2,
+        shadowIntensity: CGFloat = 75
     ) {
         self.fontName = fontName
         self.fontSize = fontSize
@@ -1112,12 +1124,17 @@ public struct TextOverlayStyle: Codable, Hashable, Sendable {
         self.richTextRTFData = richTextRTFData
         self.lineHeightMultiple = lineHeightMultiple
         self.hasDropShadow = hasDropShadow
+        self.shadowAngleDegrees = shadowAngleDegrees
+        self.shadowBlurRadius = shadowBlurRadius
+        self.shadowOffsetDistance = shadowOffsetDistance
+        self.shadowIntensity = shadowIntensity
     }
 
     private enum CodingKeys: String, CodingKey {
         case fontName, fontSize, textColorHex, backgroundColorHex
         case horizontalPadding, verticalPadding, alignment, isLowerThird
         case richTextRTFData, lineHeightMultiple, hasDropShadow
+        case shadowAngleDegrees, shadowBlurRadius, shadowOffsetDistance, shadowIntensity
     }
 
     public init(from decoder: Decoder) throws {
@@ -1133,6 +1150,10 @@ public struct TextOverlayStyle: Codable, Hashable, Sendable {
         richTextRTFData = try c.decodeIfPresent(Data.self, forKey: .richTextRTFData)
         lineHeightMultiple = try c.decodeIfPresent(CGFloat.self, forKey: .lineHeightMultiple) ?? 1.15
         hasDropShadow = try c.decodeIfPresent(Bool.self, forKey: .hasDropShadow) ?? true
+        shadowAngleDegrees = try c.decodeIfPresent(CGFloat.self, forKey: .shadowAngleDegrees) ?? 90
+        shadowBlurRadius = try c.decodeIfPresent(CGFloat.self, forKey: .shadowBlurRadius) ?? 6
+        shadowOffsetDistance = try c.decodeIfPresent(CGFloat.self, forKey: .shadowOffsetDistance) ?? 2
+        shadowIntensity = try c.decodeIfPresent(CGFloat.self, forKey: .shadowIntensity) ?? 75
     }
 }
 

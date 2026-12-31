@@ -824,17 +824,30 @@ public final class TextLayerRenderer: Sendable {
         let fullRange = NSRange(location: 0, length: mutable.length)
         mutable.addAttribute(.paragraphStyle, value: paragraphStyle, range: fullRange)
 
-        if includeShadow && style.hasDropShadow {
-            let shadow = NSShadow()
-            shadow.shadowOffset = NSSize(width: 0, height: -2)
-            shadow.shadowBlurRadius = 6
-            shadow.shadowColor = NSColor.black.withAlphaComponent(0.75)
+        if includeShadow && style.hasDropShadow && style.shadowIntensity > 0 {
+            let shadow = makeDropShadow(style: style, intensityFraction: min(1.0, max(0.0, style.shadowIntensity / 100.0)))
             mutable.addAttribute(.shadow, value: shadow, range: fullRange)
         } else {
             mutable.removeAttribute(.shadow, range: fullRange)
         }
 
         return mutable
+    }
+
+    public static func makeDropShadow(style: TextOverlayStyle, intensityFraction: CGFloat) -> NSShadow {
+        let clampedOffset = max(0, min(50, style.shadowOffsetDistance))
+        let clampedBlur = max(0, min(50, style.shadowBlurRadius))
+        let clampedAlpha = max(0, min(1, intensityFraction))
+        let radians = style.shadowAngleDegrees * .pi / 180.0
+        // AppKit non-flipped coordinates: +x is right, -y is down (so 90° casts downward).
+        let dx = cos(radians) * clampedOffset
+        let dy = -sin(radians) * clampedOffset
+
+        let shadow = NSShadow()
+        shadow.shadowOffset = NSSize(width: dx, height: dy)
+        shadow.shadowBlurRadius = clampedBlur
+        shadow.shadowColor = NSColor.black.withAlphaComponent(clampedAlpha)
+        return shadow
     }
 
     private static func renderImage(
@@ -845,8 +858,11 @@ public final class TextLayerRenderer: Sendable {
         let textColor = parseHexColor(style.textColorHex) ?? .white
         let attrString = makeAttributedString(content: content, style: style, includeShadow: true)
 
-        let horizontalPad = max(0, style.horizontalPadding)
-        let verticalPad = max(0, style.verticalPadding)
+        let shadowMargin: CGFloat = (style.hasDropShadow && style.shadowIntensity > 0)
+            ? ceil(max(0, min(50, style.shadowOffsetDistance)) + max(0, min(50, style.shadowBlurRadius)) * 0.5)
+            : 0
+        let horizontalPad = max(0, style.horizontalPadding) + shadowMargin
+        let verticalPad = max(0, style.verticalPadding) + shadowMargin
         let constrainedWidth = max(40, maxWidth - horizontalPad * 2)
         let measured = attrString.boundingRect(
             with: NSSize(width: constrainedWidth, height: 10_000),
@@ -898,6 +914,14 @@ public final class TextLayerRenderer: Sendable {
             width: textWidth,
             height: textHeight
         )
+        // For intensities above 100% (101–200%), draw a boosted under-pass so the shadow deepens cleanly.
+        if style.hasDropShadow && style.shadowIntensity > 100 {
+            let extraFraction = min(1.0, (style.shadowIntensity - 100.0) / 100.0)
+            let boostString = NSMutableAttributedString(attributedString: attrString)
+            let fullRange = NSRange(location: 0, length: boostString.length)
+            boostString.addAttribute(.shadow, value: makeDropShadow(style: style, intensityFraction: extraFraction), range: fullRange)
+            boostString.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading])
+        }
         attrString.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading])
         NSGraphicsContext.restoreGraphicsState()
 

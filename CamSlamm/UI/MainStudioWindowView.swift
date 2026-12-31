@@ -823,15 +823,30 @@ private struct OverlayHandleBox: View {
                         }
                 )
                 .onTapGesture(count: 2) {
-                    appState.handleLayerDoubleClick(id: layer.id, scope: scope)
-                    if appState.editableScene.sourceMode == .videoFile {
+                    if appState.selectedLayerIDs.count > 1 && appState.isLayerSelected(layer.id, scope: scope) {
                         FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.overlays, appState: appState)
+                    } else if FloatingPanelManager.hasObjectSettings(for: layer.sourceType) {
+                        ensureLayerSelected()
+                        FloatingPanelManager.shared.openObjectSettings(for: layer, scope: scope, appState: appState)
+                    } else {
+                        appState.handleLayerDoubleClick(id: layer.id, scope: scope)
+                        if appState.editableScene.sourceMode == .videoFile {
+                            FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.overlays, appState: appState)
+                        }
                     }
                 }
                 .onTapGesture {
                     onSelect()
                 }
                 .contextMenu {
+                    let isSingleSelection = isSelected ? (appState.selectedLayerIDs.count == 1) : (appState.selectedLayerIDs.count <= 1)
+                    if isSingleSelection && FloatingPanelManager.hasObjectSettings(for: layer.sourceType) {
+                        Button("Edit Settings...") {
+                            ensureLayerSelected()
+                            FloatingPanelManager.shared.openObjectSettings(for: layer, scope: scope, appState: appState)
+                        }
+                        Divider()
+                    }
                     if isCropping {
                         Button("Finish Crop") {
                             appState.exitCropMode(commit: true)

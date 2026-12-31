@@ -96,6 +96,7 @@ public final class AppState {
     public var selectedPreferencesTab: PreferencesTab = .profiles
     public var showSubscriptionRequiredAlert: Bool = false
     public var pendingOpenPreferencesRequest: Int = 0
+    public var pendingLayerSettingsRequest: PendingLayerSettingsRequest?
     public private(set) var screenRecordingGranted: Bool = false
     public var statusBannerMessage: String?
     public var isHeadphoneMonitoringEnabled: Bool = false

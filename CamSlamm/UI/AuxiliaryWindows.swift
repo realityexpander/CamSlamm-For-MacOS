@@ -1911,6 +1911,20 @@ public struct OverlaysWindowView: View {
         .sheet(item: $settingsEditingLayer) { request in
             LayerObjectSettingsSheet(appState: appState, layerID: request.layerID, scope: request.scope)
         }
+        .onAppear {
+            consumePendingLayerSettingsRequest()
+        }
+        .onChange(of: appState.pendingLayerSettingsRequest) { _, _ in
+            consumePendingLayerSettingsRequest()
+        }
+    }
+
+    private func consumePendingLayerSettingsRequest() {
+        guard let req = appState.pendingLayerSettingsRequest else { return }
+        appState.pendingLayerSettingsRequest = nil
+        if let layer = appState.layer(id: req.layerID, scope: req.scope) {
+            openObjectSettings(for: layer, scope: req.scope)
+        }
     }
 
     @ViewBuilder
@@ -2394,12 +2408,18 @@ public struct OverlaysWindowView: View {
 
         switch session {
         case .pendingClickOrReorder(let layerID, let scope, _, let commandPressed):
+            let clickCount = NSApp.currentEvent?.clickCount ?? 1
             appState.handleLayerClick(
                 id: layerID,
                 scope: scope,
                 commandPressed: commandPressed,
                 shiftPressed: false
             )
+            if !commandPressed, clickCount >= 2,
+               let layer = appState.layer(id: layerID, scope: scope),
+               hasObjectSettings(for: layer.sourceType) {
+                openObjectSettings(for: layer, scope: scope)
+            }
 
         case .shiftSelecting:
             break
@@ -3677,32 +3697,34 @@ private struct OverlayInspectorSection: View {
         let targetScope = scope
         appState.recordUndoSnapshot()
 
-        DraggableModalPanelPresenter.present(
-            title: "Green Screen Settings — \(initialLayer.name)",
-            contentSize: NSSize(width: 440, height: 420),
-            onCancelClose: {
-                appState.updateLayer(initialLayer, scope: targetScope, persist: true)
-            }
-        ) { dismiss, shortcuts in
-            ChromaKeySettingsDialogView(
-                initialConfig: initialLayer.chromaKey,
-                shortcuts: shortcuts,
-                onLiveChange: { newConfig in
-                    var updated = initialLayer
-                    updated.chromaKey = newConfig
-                    appState.updateLayer(updated, scope: targetScope, persist: false)
-                },
-                onOK: { finalConfig in
-                    var updated = initialLayer
-                    updated.chromaKey = finalConfig
-                    appState.updateLayer(updated, scope: targetScope, persist: true)
-                    dismiss(true)
-                },
-                onCancel: {
+        DispatchQueue.main.async {
+            DraggableModalPanelPresenter.present(
+                title: "Green Screen Settings — \(initialLayer.name)",
+                contentSize: NSSize(width: 440, height: 440),
+                onCancelClose: {
                     appState.updateLayer(initialLayer, scope: targetScope, persist: true)
-                    dismiss(false)
                 }
-            )
+            ) { dismiss, shortcuts in
+                ChromaKeySettingsDialogView(
+                    initialConfig: initialLayer.chromaKey,
+                    shortcuts: shortcuts,
+                    onLiveChange: { newConfig in
+                        var updated = initialLayer
+                        updated.chromaKey = newConfig
+                        appState.updateLayer(updated, scope: targetScope, persist: false)
+                    },
+                    onOK: { finalConfig in
+                        var updated = initialLayer
+                        updated.chromaKey = finalConfig
+                        appState.updateLayer(updated, scope: targetScope, persist: true)
+                        dismiss(true)
+                    },
+                    onCancel: {
+                        appState.updateLayer(initialLayer, scope: targetScope, persist: true)
+                        dismiss(false)
+                    }
+                )
+            }
         }
     }
 
@@ -3955,9 +3977,10 @@ private enum DraggableModalPanelPresenter {
             defer: false
         )
         panel.title = title
-        panel.isFloatingPanel = true
+        panel.isFloatingPanel = false
+        panel.worksWhenModal = true
         panel.becomesKeyOnlyIfNeeded = false
-        panel.isMovableByWindowBackground = true
+        panel.isMovableByWindowBackground = false
         panel.level = .modalPanel
 
         let delegate = CloseDelegate(onCancelClose: onCancelClose)
@@ -3975,6 +3998,7 @@ private enum DraggableModalPanelPresenter {
         panel.contentViewController = hosting
         panel.setContentSize(contentSize)
         panel.center()
+        panel.makeKeyAndOrderFront(nil)
 
         let keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -4114,14 +4138,100 @@ public final class RichTextEditorController {
         tv.didChangeText()
     }
 
+    public static func steppedFontFamily(current: String, in families: [String], delta: Int) -> String {
+        guard !families.isEmpty else { return current }
+        let count = families.count
+        guard let idx = families.firstIndex(of: current) else {
+            return delta >= 0 ? families[0] : families[count - 1]
+        }
+        let nextIdx = ((idx + delta) % count + count) % count
+        return families[nextIdx]
+    }
+
+    public static func hasItalic(in attrs: [NSAttributedString.Key: Any]) -> Bool {
+        if let obliqueness = attrs[.obliqueness] as? NSNumber, obliqueness.doubleValue > 0.01 {
+            return true
+        }
+        if let font = attrs[.font] as? NSFont {
+            if NSFontManager.shared.traits(of: font).contains(.italicFontMask) {
+                return true
+            }
+            if font.fontDescriptor.symbolicTraits.contains(.italic) {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func applyItalic(to font: NSFont, enable: Bool) -> (font: NSFont, obliqueness: CGFloat?) {
+        let manager = NSFontManager.shared
+        if enable {
+            let converted = manager.convert(font, toHaveTrait: .italicFontMask)
+            if manager.traits(of: converted).contains(.italicFontMask)
+                || converted.fontDescriptor.symbolicTraits.contains(.italic) {
+                return (converted, nil)
+            }
+            let italicDesc = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.italic))
+            if let descFont = NSFont(descriptor: italicDesc, size: font.pointSize),
+               (manager.traits(of: descFont).contains(.italicFontMask)
+                || descFont.fontDescriptor.symbolicTraits.contains(.italic)) {
+                return (descFont, nil)
+            }
+            // Fallback for fonts without a dedicated italic member (e.g. system UI or display fonts).
+            return (font, 0.22)
+        } else {
+            var unitalic = manager.convert(font, toNotHaveTrait: .italicFontMask)
+            if manager.traits(of: unitalic).contains(.italicFontMask)
+                || unitalic.fontDescriptor.symbolicTraits.contains(.italic) {
+                var traits = unitalic.fontDescriptor.symbolicTraits
+                traits.remove(.italic)
+                let plainDesc = unitalic.fontDescriptor.withSymbolicTraits(traits)
+                if let descFont = NSFont(descriptor: plainDesc, size: unitalic.pointSize) {
+                    unitalic = descFont
+                }
+            }
+            return (unitalic, nil)
+        }
+    }
+
     func toggleTrait(_ trait: NSFontTraitMask) {
         guard let tv = textView, let storage = tv.textStorage else { return }
         let targetRange = effectiveRange(in: tv)
         let manager = NSFontManager.shared
         let currentAttrs = currentSelectionAttributes()
         let curFont = (currentAttrs[.font] as? NSFont) ?? NSFont.systemFont(ofSize: 36)
-        let hasTrait = manager.traits(of: curFont).contains(trait)
 
+        if trait == .italicFontMask {
+            let currentlyItalic = Self.hasItalic(in: currentAttrs)
+            let enable = !currentlyItalic
+            storage.beginEditing()
+            if targetRange.length > 0 {
+                storage.enumerateAttribute(.font, in: targetRange) { value, subRange, _ in
+                    let oldFont = (value as? NSFont) ?? curFont
+                    let result = Self.applyItalic(to: oldFont, enable: enable)
+                    storage.addAttribute(.font, value: result.font, range: subRange)
+                    if let obliq = result.obliqueness {
+                        storage.addAttribute(.obliqueness, value: NSNumber(value: Double(obliq)), range: subRange)
+                    } else {
+                        storage.removeAttribute(.obliqueness, range: subRange)
+                    }
+                }
+            }
+            storage.endEditing()
+            if let typingFont = tv.typingAttributes[.font] as? NSFont {
+                let result = Self.applyItalic(to: typingFont, enable: enable)
+                tv.typingAttributes[.font] = result.font
+                if let obliq = result.obliqueness {
+                    tv.typingAttributes[.obliqueness] = NSNumber(value: Double(obliq))
+                } else {
+                    tv.typingAttributes.removeValue(forKey: .obliqueness)
+                }
+            }
+            tv.didChangeText()
+            return
+        }
+
+        let hasTrait = manager.traits(of: curFont).contains(trait)
         storage.beginEditing()
         if targetRange.length > 0 {
             storage.enumerateAttribute(.font, in: targetRange) { value, subRange, _ in
@@ -4309,6 +4419,74 @@ private struct RichTextEditorView: NSViewRepresentable {
     }
 }
 
+private struct WYSIWYGFontPopUpButton: NSViewRepresentable {
+    let families: [String]
+    let selection: String
+    let onSelect: (String) -> Void
+
+    final class Coordinator: NSObject {
+        var onSelect: (String) -> Void
+        var populatedFamilies: [String] = []
+
+        init(onSelect: @escaping (String) -> Void) {
+            self.onSelect = onSelect
+        }
+
+        @objc func selectionChanged(_ sender: NSPopUpButton) {
+            guard let title = sender.selectedItem?.representedObject as? String
+                    ?? sender.selectedItem?.title else { return }
+            onSelect(title)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSelect: onSelect)
+    }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let popUp = NSPopUpButton(frame: .zero, pullsDown: false)
+        popUp.controlSize = .regular
+        popUp.target = context.coordinator
+        popUp.action = #selector(Coordinator.selectionChanged(_:))
+        popUp.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        populateMenu(popUp, families: families, coordinator: context.coordinator)
+        selectItem(in: popUp, family: selection)
+        return popUp
+    }
+
+    func updateNSView(_ nsView: NSPopUpButton, context: Context) {
+        context.coordinator.onSelect = onSelect
+        if context.coordinator.populatedFamilies != families {
+            populateMenu(nsView, families: families, coordinator: context.coordinator)
+        }
+        selectItem(in: nsView, family: selection)
+    }
+
+    private func populateMenu(_ popUp: NSPopUpButton, families: [String], coordinator: Coordinator) {
+        let menu = NSMenu()
+        for family in families {
+            let item = NSMenuItem(title: family, action: nil, keyEquivalent: "")
+            item.representedObject = family
+            let previewFont = RichTextEditorController.resolveFont(family: family, size: 13, preservingTraitsFrom: nil)
+            item.attributedTitle = NSAttributedString(
+                string: family,
+                attributes: [.font: previewFont]
+            )
+            menu.addItem(item)
+        }
+        popUp.menu = menu
+        coordinator.populatedFamilies = families
+    }
+
+    private func selectItem(in popUp: NSPopUpButton, family: String) {
+        if let idx = families.firstIndex(of: family) {
+            if popUp.indexOfSelectedItem != idx {
+                popUp.selectItem(at: idx)
+            }
+        }
+    }
+}
+
 public struct TextSettingsWindowView: View {
     @Bindable var appState: AppState
     @Environment(\.self) private var environment
@@ -4341,12 +4519,23 @@ public struct TextSettingsWindowView: View {
         self.appState = appState
     }
 
-    private var activeTextLayer: VideoLayer? {
+    private var selectedTextLayerFromAppState: VideoLayer? {
         guard let selected = appState.selectedLayer,
               case .text = selected.sourceType else {
             return nil
         }
         return selected
+    }
+
+    /// Sticky text layer: remains displayed even if the user selects a non-text layer,
+    /// as long as the text layer still exists in the scene/global overlays.
+    private var displayedTextLayer: VideoLayer? {
+        guard let snap = snapshotLayer,
+              let live = appState.layer(id: snap.id, scope: snapshotScope),
+              case .text = live.sourceType else {
+            return nil
+        }
+        return live
     }
 
     private var previewBgColor: Color {
@@ -4356,7 +4545,7 @@ public struct TextSettingsWindowView: View {
 
     public var body: some View {
         Group {
-            if let layer = activeTextLayer, snapshotLayer?.id == layer.id {
+            if let layer = displayedTextLayer {
                 editorBody(for: layer)
             } else {
                 VStack(spacing: 10) {
@@ -4372,16 +4561,36 @@ public struct TextSettingsWindowView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 460, minHeight: 380)
+        .frame(minWidth: 500, minHeight: 420)
         .onAppear {
             loadCurrentSelection(promptIfDirty: false)
             FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.textSettings) {
                 resolveUnsavedChangesIfNeeded()
                 return true
             }
+            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.textSettings) { event in
+                let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+                if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
+                    discardAndClose()
+                    return true
+                }
+                if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
+                    applyAndClose()
+                    return true
+                }
+                return false
+            }
         }
         .onDisappear {
             FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.textSettings, handler: nil)
+            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.textSettings, handler: nil)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            guard let win = notification.object as? NSWindow,
+                  win.identifier?.rawValue == CamSlammWindowID.textSettings else { return }
+            if !hasUnsavedChanges {
+                loadCurrentSelection(promptIfDirty: false, forceReloadSameLayer: true)
+            }
         }
         .onChange(of: appState.selectedLayerID) { _, _ in
             loadCurrentSelection(promptIfDirty: true)
@@ -4393,38 +4602,54 @@ public struct TextSettingsWindowView: View {
 
     private func editorBody(for layer: VideoLayer) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            // Row 1: Font Family + Emoji & Symbols
-            HStack(spacing: 8) {
+            // Row 1: WYSIWYG Font Family + Up/Down wrap-around steppers + right-aligned Emoji & Symbols
+            HStack(alignment: .bottom, spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Font Family")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Picker("", selection: Binding(
-                        get: { selectedFontFamily },
-                        set: { newFamily in
-                            selectedFontFamily = newFamily
-                            draftStyle.fontName = newFamily
-                            controller.applyFontFamily(newFamily)
-                            markDirtyAndEmitLive()
+                    HStack(spacing: 4) {
+                        WYSIWYGFontPopUpButton(
+                            families: availableFontFamilies,
+                            selection: selectedFontFamily,
+                            onSelect: { newFamily in
+                                applyFontFamilySelection(newFamily)
+                            }
+                        )
+                        .frame(minWidth: 180, maxWidth: 260, minHeight: 24, maxHeight: 24)
+
+                        Button {
+                            stepFontFamily(delta: -1)
+                        } label: {
+                            Image(systemName: "chevron.up")
+                                .font(.caption2.weight(.semibold))
+                                .frame(width: 22, height: 22)
                         }
-                    )) {
-                        ForEach(availableFontFamilies, id: \.self) { fam in
-                            Text(fam).tag(fam)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Previous font (wraps around)")
+
+                        Button {
+                            stepFontFamily(delta: 1)
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.weight(.semibold))
+                                .frame(width: 22, height: 22)
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Next font (wraps around)")
                     }
-                    .labelsHidden()
                 }
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(" ")
-                        .font(.caption)
-                    Button {
-                        controller.openEmojiPicker()
-                    } label: {
-                        Label("Emoji & Symbols", systemImage: "face.smiling")
-                    }
-                    .help("Open macOS Emoji & Symbols (⌃⌘Space)")
+                Spacer(minLength: 8)
+
+                Button {
+                    controller.openEmojiPicker()
+                } label: {
+                    Label("Emoji & Symbols", systemImage: "face.smiling")
                 }
+                .help("Open macOS Emoji & Symbols (⌃⌘Space)")
             }
 
             // Row 2: Selection Formatting Bar (Size, B/I/U/S, Color, Alignment)
@@ -4546,118 +4771,206 @@ public struct TextSettingsWindowView: View {
                     .id(layer.id)
                     .padding(10)
                 }
-                .frame(minHeight: 120, maxHeight: .infinity)
+                .frame(minHeight: 110, maxHeight: .infinity)
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
                         .strokeBorder(Color.secondary.opacity(0.3), lineWidth: 1)
                 )
             }
 
-            // Block Styling (Line Height, Drop Shadow, Background Box)
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        Text("Line Height")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Slider(
-                            value: Binding(
-                                get: { Double(draftStyle.lineHeightMultiple) },
-                                set: { val in
-                                    draftStyle.lineHeightMultiple = CGFloat(val)
-                                    controller.applyBlockParagraph(alignment: draftStyle.alignment, lineHeightMultiple: draftStyle.lineHeightMultiple)
-                                    markDirtyAndEmitLive()
-                                }
-                            ),
-                            in: 0.8...2.2
-                        )
-                        Text(String(format: "%.2f", draftStyle.lineHeightMultiple))
-                            .font(.caption.monospacedDigit())
-                            .frame(width: 34, alignment: .trailing)
-                    }
-
-                    Toggle("Drop Shadow", isOn: Binding(
-                        get: { draftStyle.hasDropShadow },
-                        set: { val in
-                            draftStyle.hasDropShadow = val
-                            markDirtyAndEmitLive()
+            // Block Styling (Line Height, Background Box, Drop Shadow)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Text("Line Height")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Slider(
+                                value: Binding(
+                                    get: { Double(draftStyle.lineHeightMultiple) },
+                                    set: { val in
+                                        draftStyle.lineHeightMultiple = CGFloat(val)
+                                        controller.applyBlockParagraph(alignment: draftStyle.alignment, lineHeightMultiple: draftStyle.lineHeightMultiple)
+                                        markDirtyAndEmitLive()
+                                    }
+                                ),
+                                in: 0.8...2.2
+                            )
+                            Text(String(format: "%.2f", draftStyle.lineHeightMultiple))
+                                .font(.caption.monospacedDigit())
+                                .frame(width: 34, alignment: .trailing)
                         }
-                    ))
-                    .toggleStyle(.checkbox)
-                    .font(.caption)
-                }
-                .frame(maxWidth: .infinity)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Toggle("Background Box", isOn: Binding(
-                            get: { hasBackgroundBox },
+                        Toggle("Drop Shadow", isOn: Binding(
+                            get: { draftStyle.hasDropShadow },
                             set: { val in
-                                hasBackgroundBox = val
-                                updateBackgroundHex()
+                                draftStyle.hasDropShadow = val
+                                markDirtyAndEmitLive()
                             }
                         ))
                         .toggleStyle(.checkbox)
                         .font(.caption)
-
-                        Spacer()
-
-                        ColorPicker("", selection: Binding(
-                            get: { bgBaseColor },
-                            set: { newCol in
-                                bgBaseColor = newCol
-                                updateBackgroundHex()
-                            }
-                        ), supportsOpacity: false)
-                        .labelsHidden()
-                        .disabled(!hasBackgroundBox)
                     }
+                    .frame(maxWidth: .infinity)
 
-                    HStack(spacing: 6) {
-                        Text("Opacity")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Slider(
-                            value: Binding(
-                                get: { bgOpacityPercent },
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Toggle("Background Box", isOn: Binding(
+                                get: { hasBackgroundBox },
                                 set: { val in
-                                    bgOpacityPercent = val.rounded()
+                                    hasBackgroundBox = val
                                     updateBackgroundHex()
                                 }
-                            ),
-                            in: 0...100
-                        )
-                        .disabled(!hasBackgroundBox)
-                        Text("\(Int(bgOpacityPercent))%")
-                            .font(.caption.monospacedDigit())
-                            .frame(width: 34, alignment: .trailing)
+                            ))
+                            .toggleStyle(.checkbox)
+                            .font(.caption)
+
+                            Spacer()
+
+                            ColorPicker("", selection: Binding(
+                                get: { bgBaseColor },
+                                set: { newCol in
+                                    bgBaseColor = newCol
+                                    updateBackgroundHex()
+                                }
+                            ), supportsOpacity: false)
+                            .labelsHidden()
+                            .disabled(!hasBackgroundBox)
+                        }
+
+                        HStack(spacing: 6) {
+                            Text("Opacity")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Slider(
+                                value: Binding(
+                                    get: { bgOpacityPercent },
+                                    set: { val in
+                                        bgOpacityPercent = val.rounded()
+                                        updateBackgroundHex()
+                                    }
+                                ),
+                                in: 0...100
+                            )
+                            .disabled(!hasBackgroundBox)
+                            Text("\(Int(bgOpacityPercent))%")
+                                .font(.caption.monospacedDigit())
+                                .frame(width: 34, alignment: .trailing)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+
+                if draftStyle.hasDropShadow {
+                    Divider()
+                    HStack(spacing: 10) {
+                        shadowStepperField(
+                            label: "Angle",
+                            suffix: "°",
+                            value: Int(draftStyle.shadowAngleDegrees.rounded()),
+                            range: 0...360
+                        ) { newVal in
+                            draftStyle.shadowAngleDegrees = CGFloat(newVal)
+                            markDirtyAndEmitLive()
+                        }
+
+                        shadowStepperField(
+                            label: "Size",
+                            suffix: "px",
+                            value: Int(draftStyle.shadowBlurRadius.rounded()),
+                            range: 0...50
+                        ) { newVal in
+                            draftStyle.shadowBlurRadius = CGFloat(newVal)
+                            markDirtyAndEmitLive()
+                        }
+
+                        shadowStepperField(
+                            label: "Offset",
+                            suffix: "px",
+                            value: Int(draftStyle.shadowOffsetDistance.rounded()),
+                            range: 0...50
+                        ) { newVal in
+                            draftStyle.shadowOffsetDistance = CGFloat(newVal)
+                            markDirtyAndEmitLive()
+                        }
+
+                        shadowStepperField(
+                            label: "Intensity",
+                            suffix: "%",
+                            value: Int(draftStyle.shadowIntensity.rounded()),
+                            range: 0...200
+                        ) { newVal in
+                            draftStyle.shadowIntensity = CGFloat(newVal)
+                            markDirtyAndEmitLive()
+                        }
                     }
                 }
-                .frame(maxWidth: .infinity)
             }
             .padding(8)
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.08)))
 
             Divider()
 
-            // Footer: Reset ⌘R & Apply (no Cancel button)
-            HStack {
-                Button("Reset ⌘R") {
+            // Footer: Revert (keeps panel open), Discard (reverts & closes), Apply ⇧⏎ (commits & closes)
+            HStack(spacing: 8) {
+                Button("Revert ⌘R") {
                     revertChanges()
                 }
                 .keyboardShortcut("r", modifiers: [.command])
                 .disabled(!hasUnsavedChanges)
+                .help("Revert to settings when Text Settings was opened (keeps panel open)")
 
                 Spacer()
 
-                Button("Apply") {
-                    applyChanges()
+                Button("Discard") {
+                    discardAndClose()
+                }
+                .help("Revert all changes and close Text Settings (Esc)")
+
+                Button("Apply ⇧⏎") {
+                    applyAndClose()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!hasUnsavedChanges)
+                .help("Apply changes and close Text Settings (Shift-Return)")
             }
         }
         .padding(14)
+    }
+
+    private func shadowStepperField(
+        label: String,
+        suffix: String,
+        value: Int,
+        range: ClosedRange<Int>,
+        onChange: @escaping (Int) -> Void
+    ) -> some View {
+        HStack(spacing: 3) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            PixelStepperTextField(value: value, range: range, onChange: onChange)
+                .frame(width: 44, height: 22)
+            Text(suffix)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func applyFontFamilySelection(_ newFamily: String) {
+        selectedFontFamily = newFamily
+        draftStyle.fontName = newFamily
+        controller.applyFontFamily(newFamily)
+        markDirtyAndEmitLive()
+    }
+
+    private func stepFontFamily(delta: Int) {
+        let next = RichTextEditorController.steppedFontFamily(
+            current: selectedFontFamily,
+            in: availableFontFamilies,
+            delta: delta
+        )
+        applyFontFamilySelection(next)
     }
 
     private func styleToggleButton(
@@ -4685,30 +4998,39 @@ public struct TextSettingsWindowView: View {
         .buttonStyle(.plain)
     }
 
-    private func loadCurrentSelection(promptIfDirty: Bool) {
-        let nextLayer = activeTextLayer
+    private func loadCurrentSelection(promptIfDirty: Bool, forceReloadSameLayer: Bool = false) {
+        let nextTextLayer = selectedTextLayerFromAppState
         let nextScope = appState.selectedLayerScope
 
-        // If still on the exact same text layer, nothing to reload.
-        if let currentSnap = snapshotLayer,
-           let nextLayer,
-           currentSnap.id == nextLayer.id,
+        // Sticky behavior: if user selects a non-text layer (or clears selection),
+        // keep the current text layer active as long as it still exists.
+        guard let target = nextTextLayer, case .text(let content, let style) = target.sourceType else {
+            if let currentSnap = snapshotLayer,
+               appState.layer(id: currentSnap.id, scope: snapshotScope) != nil {
+                return
+            }
+            snapshotLayer = nil
+            hasUnsavedChanges = false
+            return
+        }
+
+        // If still on the exact same text layer and not forcing a clean reload, keep current draft.
+        if !forceReloadSameLayer,
+           let currentSnap = snapshotLayer,
+           currentSnap.id == target.id,
            snapshotScope == nextScope {
             return
         }
 
-        if promptIfDirty {
+        // Switching to a DIFFERENT text layer while current text layer has unapplied edits.
+        if promptIfDirty,
+           let currentSnap = snapshotLayer,
+           (currentSnap.id != target.id || snapshotScope != nextScope) {
             resolveUnsavedChangesIfNeeded()
         }
 
         isLoadingLayer = true
         defer { isLoadingLayer = false }
-
-        guard let target = nextLayer, case .text(let content, let style) = target.sourceType else {
-            snapshotLayer = nil
-            hasUnsavedChanges = false
-            return
-        }
 
         snapshotLayer = target
         snapshotScope = nextScope
@@ -4743,12 +5065,12 @@ public struct TextSettingsWindowView: View {
     }
 
     private func resolveUnsavedChangesIfNeeded() {
-        guard hasUnsavedChanges, snapshotLayer != nil else { return }
+        guard hasUnsavedChanges, let snap = snapshotLayer else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Text has been changed. Apply changes?"
+        alert.messageText = "There are unapplied text edits for layer \(snap.name). Do you want to Discard or Apply the text edits?"
         alert.addButton(withTitle: "Apply")
-        alert.addButton(withTitle: "Revert")
+        alert.addButton(withTitle: "Discard")
         let response = alert.runModal()
         if response == .alertFirstButtonReturn {
             applyChanges()
@@ -4759,14 +5081,26 @@ public struct TextSettingsWindowView: View {
 
     private func applyChanges() {
         guard let snap = snapshotLayer else { return }
-        // Restore pre-edit snapshot briefly so Undo captures the pre-edit state cleanly.
-        appState.updateLayer(snap, scope: snapshotScope, persist: false)
-        appState.recordUndoSnapshot()
-        var committed = snap
-        committed.sourceType = .text(content: draftContent, style: draftStyle)
-        appState.updateLayer(committed, scope: snapshotScope, persist: true)
-        snapshotLayer = committed
-        hasUnsavedChanges = false
+        if hasUnsavedChanges {
+            // Restore pre-edit snapshot briefly so Undo captures the pre-edit state cleanly.
+            appState.updateLayer(snap, scope: snapshotScope, persist: false)
+            appState.recordUndoSnapshot()
+            var committed = snap
+            committed.sourceType = .text(content: draftContent, style: draftStyle)
+            appState.updateLayer(committed, scope: snapshotScope, persist: true)
+            snapshotLayer = committed
+            hasUnsavedChanges = false
+        }
+    }
+
+    private func applyAndClose() {
+        applyChanges()
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.textSettings)
+    }
+
+    private func discardAndClose() {
+        revertChanges()
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.textSettings)
     }
 
     private func revertChanges() {
@@ -4804,8 +5138,8 @@ public struct TextSettingsWindowView: View {
             selectedFontSize = Int(font.pointSize.rounded())
             let traits = NSFontManager.shared.traits(of: font)
             isBold = traits.contains(.boldFontMask)
-            isItalic = traits.contains(.italicFontMask)
         }
+        isItalic = RichTextEditorController.hasItalic(in: attrs)
         isUnderline = ((attrs[.underlineStyle] as? Int) ?? 0) != 0
         isStrikethrough = ((attrs[.strikethroughStyle] as? Int) ?? 0) != 0
         if let color = attrs[.foregroundColor] as? NSColor {
@@ -6713,14 +7047,19 @@ private struct ChromaKeyControlsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             // Mode: Transparent vs. Blur Background
-            Picker("", selection: $config.mode) {
+            Picker("", selection: Binding(
+                get: { config.mode },
+                set: { newMode in
+                    config.mode = newMode
+                    config.isEnabled = true
+                }
+            )) {
                 ForEach(ChromaKeyMode.allCases, id: \.self) { mode in
                     Text(mode.displayName).tag(mode)
                 }
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .disabled(!config.isEnabled)
 
             // Key Color (no alpha) + Green / Blue defaults + Eyedropper
             HStack(spacing: 6) {
@@ -6738,28 +7077,33 @@ private struct ChromaKeyControlsView: View {
                             blue: CGFloat(resolved.blue),
                             alpha: 1.0
                         ))
+                        config.isEnabled = true
                     }
                 ), supportsOpacity: false)
                 .labelsHidden()
 
                 Button {
                     config.keyColorHex = ChromaKeyConfig.defaultGreenHex
+                    config.isEnabled = true
                 } label: {
                     HStack(spacing: 3) {
                         Circle().fill(Color(red: 0, green: 0.694, blue: 0.251)).frame(width: 8, height: 8)
                         Text("Green")
                     }
                 }
+                .buttonStyle(.bordered)
                 .controlSize(.small)
 
                 Button {
                     config.keyColorHex = ChromaKeyConfig.defaultBlueHex
+                    config.isEnabled = true
                 } label: {
                     HStack(spacing: 3) {
                         Circle().fill(Color(red: 0, green: 0.278, blue: 0.733)).frame(width: 8, height: 8)
                         Text("Blue")
                     }
                 }
+                .buttonStyle(.bordered)
                 .controlSize(.small)
 
                 Spacer(minLength: 2)
@@ -6769,10 +7113,10 @@ private struct ChromaKeyControlsView: View {
                 } label: {
                     Image(systemName: "eyedropper")
                 }
+                .buttonStyle(.bordered)
                 .controlSize(.small)
                 .help("Pick key color from screen")
             }
-            .disabled(!config.isEnabled)
 
             chromaSliderRow(title: "Fade Level", value: $config.fadeLevel)
             chromaSliderRow(title: "Smoothness", value: $config.smoothness)
@@ -6785,7 +7129,6 @@ private struct ChromaKeyControlsView: View {
             Toggle("Cap output to 1080p30 while active", isOn: $config.capOutputTo1080p30)
                 .toggleStyle(.checkbox)
                 .font(.caption)
-                .disabled(!config.isEnabled)
         }
     }
 
@@ -6799,21 +7142,23 @@ private struct ChromaKeyControlsView: View {
             Slider(
                 value: Binding(
                     get: { Double(value.wrappedValue) },
-                    set: { value.wrappedValue = CGFloat($0.rounded()) }
+                    set: {
+                        value.wrappedValue = CGFloat($0.rounded())
+                        if !config.isEnabled { config.isEnabled = true }
+                    }
                 ),
                 in: 0...100
             )
-            .disabled(!config.isEnabled)
 
             PixelStepperTextField(
                 value: Int(value.wrappedValue.rounded()),
                 range: 0...100,
                 onChange: { newVal in
                     value.wrappedValue = CGFloat(newVal)
+                    if !config.isEnabled { config.isEnabled = true }
                 }
             )
             .frame(width: 46, height: 22)
-            .disabled(!config.isEnabled)
         }
     }
 
@@ -6828,6 +7173,7 @@ private struct ChromaKeyControlsView: View {
                 blue: srgb.blueComponent,
                 alpha: 1.0
             ))
+            config.isEnabled = true
         }
     }
 }
@@ -6874,10 +7220,15 @@ private struct ChromaKeySettingsDialogView: View {
                     draft = initialConfig
                     onLiveChange(draft)
                 }
+                .buttonStyle(.bordered)
+
                 Spacer()
+
                 Button("Cancel - esc") {
                     onCancel()
                 }
+                .buttonStyle(.bordered)
+
                 Button("OK ⏎") {
                     onOK(draft)
                 }
