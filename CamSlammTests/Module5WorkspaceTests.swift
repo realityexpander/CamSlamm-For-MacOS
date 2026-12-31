@@ -2424,4 +2424,42 @@ final class Module5WorkspaceTests: XCTestCase {
         state.sceneTransitionsPanelSceneID = scene2.id
         XCTAssertEqual(state.sceneTransitionsPanelSceneID, scene2.id)
     }
+
+    @MainActor
+    func testBuild50AppUpdateCheckerVersionComparisonAndParsing() throws {
+        // 1. Semantic version comparison
+        XCTAssertTrue(AppUpdateChecker.isVersion("0.1.2", newerThan: "0.1.1"))
+        XCTAssertTrue(AppUpdateChecker.isVersion("0.2.0", newerThan: "0.1.9"))
+        XCTAssertTrue(AppUpdateChecker.isVersion("1.0", newerThan: "0.9.9"))
+        XCTAssertTrue(AppUpdateChecker.isVersion("0.1.1.1", newerThan: "0.1.1"))
+        XCTAssertFalse(AppUpdateChecker.isVersion("0.1.1", newerThan: "0.1.1"))
+        XCTAssertFalse(AppUpdateChecker.isVersion("0.1.0", newerThan: "0.1.1"))
+
+        // 2. iTunes Lookup API JSON parsing
+        let json = """
+        {
+          "resultCount": 1,
+          "results": [
+            {
+              "version": "0.2.0",
+              "trackId": 6740001234,
+              "releaseNotes": "New sticky panels & performance improvements.",
+              "trackViewUrl": "https://apps.apple.com/us/app/camslamm/id6740001234"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let info = try XCTUnwrap(AppUpdateChecker.parseLookupResponse(json))
+        XCTAssertEqual(info.version, "0.2.0")
+        XCTAssertEqual(info.trackId, 6740001234)
+        XCTAssertEqual(info.releaseNotes, "New sticky panels & performance improvements.")
+
+        // 3. App Store macappstore:// URL generation
+        let storeURL = AppUpdateChecker.appStoreURL(forTrackID: info.trackId, fallback: info.trackViewUrl)
+        XCTAssertEqual(storeURL.absoluteString, "macappstore://apps.apple.com/app/id6740001234")
+
+        // Empty results returns nil cleanly
+        let emptyJSON = #"{"resultCount":0,"results":[]}"#.data(using: .utf8)!
+        XCTAssertNil(try AppUpdateChecker.parseLookupResponse(emptyJSON))
+    }
 }

@@ -40,6 +40,12 @@ private struct CamSlammCommands: Commands {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Check for Update...") {
+                AppUpdateChecker.shared.presentCheckForUpdatesUI()
+            }
+        }
+
         // Replace macOS File -> Save so ⌘S cleanly triggers Screen Share Mode.
         CommandGroup(replacing: .saveItem) {
             Button("Start / Stop Recording") {
