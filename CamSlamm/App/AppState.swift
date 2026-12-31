@@ -3019,7 +3019,7 @@ public final class AppState {
         }
     }
 
-    private func layer(withID id: UUID, scope: OverlayScope) -> VideoLayer? {
+    public func layer(withID id: UUID, scope: OverlayScope) -> VideoLayer? {
         switch scope {
         case .global:
             return activeProfile.globalLayers.first(where: { $0.id == id })

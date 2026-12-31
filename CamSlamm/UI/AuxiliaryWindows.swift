@@ -1922,7 +1922,7 @@ public struct OverlaysWindowView: View {
     private func consumePendingLayerSettingsRequest() {
         guard let req = appState.pendingLayerSettingsRequest else { return }
         appState.pendingLayerSettingsRequest = nil
-        if let layer = appState.layer(id: req.layerID, scope: req.scope) {
+        if let layer = appState.layer(withID: req.layerID, scope: req.scope) {
             openObjectSettings(for: layer, scope: req.scope)
         }
     }
@@ -2416,7 +2416,7 @@ public struct OverlaysWindowView: View {
                 shiftPressed: false
             )
             if !commandPressed, clickCount >= 2,
-               let layer = appState.layer(id: layerID, scope: scope),
+               let layer = appState.layer(withID: layerID, scope: scope),
                hasObjectSettings(for: layer.sourceType) {
                 openObjectSettings(for: layer, scope: scope)
             }
@@ -4424,6 +4424,7 @@ private struct WYSIWYGFontPopUpButton: NSViewRepresentable {
     let selection: String
     let onSelect: (String) -> Void
 
+    @MainActor
     final class Coordinator: NSObject {
         var onSelect: (String) -> Void
         var populatedFamilies: [String] = []
@@ -4531,7 +4532,7 @@ public struct TextSettingsWindowView: View {
     /// as long as the text layer still exists in the scene/global overlays.
     private var displayedTextLayer: VideoLayer? {
         guard let snap = snapshotLayer,
-              let live = appState.layer(id: snap.id, scope: snapshotScope),
+              let live = appState.layer(withID: snap.id, scope: snapshotScope),
               case .text = live.sourceType else {
             return nil
         }
@@ -5006,7 +5007,7 @@ public struct TextSettingsWindowView: View {
         // keep the current text layer active as long as it still exists.
         guard let target = nextTextLayer, case .text(let content, let style) = target.sourceType else {
             if let currentSnap = snapshotLayer,
-               appState.layer(id: currentSnap.id, scope: snapshotScope) != nil {
+               appState.layer(withID: currentSnap.id, scope: snapshotScope) != nil {
                 return
             }
             snapshotLayer = nil
