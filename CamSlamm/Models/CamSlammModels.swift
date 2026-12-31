@@ -1208,6 +1208,16 @@ public enum YouTubePrivacyStatus: String, Codable, CaseIterable, Sendable {
     case `private` = "private"
     case unlisted = "unlisted"
     case `public` = "public"
+    case scheduled = "scheduled"
+
+    /// Value sent to YouTube Data API v3 `status.privacyStatus` (`scheduled` requires `"private"` + `publishAt`).
+    public var apiPrivacyValue: String {
+        switch self {
+        case .private, .scheduled: return "private"
+        case .unlisted: return "unlisted"
+        case .public: return "public"
+        }
+    }
 }
 
 public struct ThumbnailTemplate: Codable, Sendable {
@@ -1646,9 +1656,14 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
     public var description: String
     public var tags: [String]
     public var privacyStatus: YouTubePrivacyStatus
+    /// Optional scheduled future release date when `privacyStatus == .scheduled`.
+    public var scheduledPublishAt: Date?
     public var categoryID: String
 
     public var transcript: String?
+    public var aiDraftTitle: String?
+    public var aiDraftDescription: String?
+    public var aiDraftSynopsis: String?
     public var thumbnailPromptConcept: String?
     public var thumbnailPromptDescription: String?
     public var thumbnailPromptImages: [ThumbnailPromptImageRef]?
@@ -1726,8 +1741,12 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         description: String = "",
         tags: [String] = [],
         privacyStatus: YouTubePrivacyStatus = .private,
+        scheduledPublishAt: Date? = nil,
         categoryID: String = "22",
         transcript: String? = nil,
+        aiDraftTitle: String? = nil,
+        aiDraftDescription: String? = nil,
+        aiDraftSynopsis: String? = nil,
         thumbnailPromptConcept: String? = nil,
         thumbnailPromptDescription: String? = nil,
         thumbnailPromptImages: [ThumbnailPromptImageRef]? = nil,
@@ -1757,8 +1776,12 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         self.description = description
         self.tags = tags
         self.privacyStatus = privacyStatus
+        self.scheduledPublishAt = scheduledPublishAt
         self.categoryID = categoryID
         self.transcript = transcript
+        self.aiDraftTitle = aiDraftTitle
+        self.aiDraftDescription = aiDraftDescription
+        self.aiDraftSynopsis = aiDraftSynopsis
         self.thumbnailPromptConcept = thumbnailPromptConcept
         self.thumbnailPromptDescription = thumbnailPromptDescription
         self.thumbnailPromptImages = thumbnailPromptImages
@@ -1784,6 +1807,7 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
             description: description,
             tags: tags,
             privacyStatus: privacyStatus,
+            scheduledPublishAt: privacyStatus == .scheduled ? scheduledPublishAt : nil,
             categoryID: categoryID,
             thumbnailPromptDescription: {
                 let trimmed = (thumbnailPromptDescription ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1801,13 +1825,14 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
 }
 
 /// Snapshot of user-editable metadata draft fields on an `UploadQueueItem`.
-/// Deliberately excludes `transcript`, `localThumbnailFilename`, `localThumbnailFilePath`,
+/// Deliberately excludes `transcript`, `aiDraft*`, `localThumbnailFilename`, `localThumbnailFilePath`,
 /// and `generatedThumbnailFilenames` so discarding or reverting edits always retains them.
 public struct UploadQueueDraftSnapshot: Equatable, Sendable {
     public var title: String
     public var description: String
     public var tags: [String]
     public var privacyStatus: YouTubePrivacyStatus
+    public var scheduledPublishAt: Date?
     public var categoryID: String
     public var thumbnailPromptDescription: String?
     public var thumbnailPromptImages: [ThumbnailPromptImageRef]?
@@ -1820,6 +1845,7 @@ public struct UploadQueueDraftSnapshot: Equatable, Sendable {
         description: String,
         tags: [String],
         privacyStatus: YouTubePrivacyStatus,
+        scheduledPublishAt: Date? = nil,
         categoryID: String,
         thumbnailPromptDescription: String?,
         thumbnailPromptImages: [ThumbnailPromptImageRef]?,
@@ -1831,6 +1857,7 @@ public struct UploadQueueDraftSnapshot: Equatable, Sendable {
         self.description = description
         self.tags = tags
         self.privacyStatus = privacyStatus
+        self.scheduledPublishAt = scheduledPublishAt
         self.categoryID = categoryID
         self.thumbnailPromptDescription = thumbnailPromptDescription
         self.thumbnailPromptImages = thumbnailPromptImages

@@ -23,19 +23,29 @@ public struct YouTubeUploadMetadata: Sendable, Equatable {
     public let tags: [String]
     public let privacyStatus: YouTubePrivacyStatus
     public let categoryID: String
+    public let publishAt: Date?
 
     public init(
         title: String,
         description: String,
         tags: [String],
         privacyStatus: YouTubePrivacyStatus,
-        categoryID: String
+        categoryID: String,
+        publishAt: Date? = nil
     ) {
         self.title = title
         self.description = description
         self.tags = tags
         self.privacyStatus = privacyStatus
         self.categoryID = categoryID
+        self.publishAt = publishAt
+    }
+
+    public static func iso8601PublishAt(from date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        return formatter.string(from: date)
     }
 }
 
@@ -153,6 +163,13 @@ public final class YouTubeResumableUploader: Sendable {
         request.setValue(String(fileSizeBytes), forHTTPHeaderField: "X-Upload-Content-Length")
         request.setValue(mimeType, forHTTPHeaderField: "X-Upload-Content-Type")
 
+        let publishAtISO: String? = {
+            guard metadata.privacyStatus == .scheduled else { return nil }
+            let minFuture = Date().addingTimeInterval(60)
+            let effective = max(minFuture, metadata.publishAt ?? minFuture)
+            return YouTubeUploadMetadata.iso8601PublishAt(from: effective)
+        }()
+
         let payload = VideoInsertPayload(
             snippet: .init(
                 title: metadata.title,
@@ -161,7 +178,8 @@ public final class YouTubeResumableUploader: Sendable {
                 categoryId: metadata.categoryID
             ),
             status: .init(
-                privacyStatus: metadata.privacyStatus.rawValue
+                privacyStatus: metadata.privacyStatus.apiPrivacyValue,
+                publishAt: publishAtISO
             )
         )
         request.httpBody = try JSONEncoder().encode(payload)
@@ -358,6 +376,7 @@ private struct VideoInsertPayload: Encodable {
 
     struct Status: Encodable {
         let privacyStatus: String
+        let publishAt: String?
     }
 
     let snippet: Snippet

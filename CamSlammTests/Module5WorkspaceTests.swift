@@ -2231,4 +2231,48 @@ final class Module5WorkspaceTests: XCTestCase {
         state.greenScreenPanelCameraID = nil
         XCTAssertNil(state.greenScreenPanelCameraID)
     }
+
+    func testBuild46ScheduledReleaseDateAndAIMetadataDraftPersistence() throws {
+        // 1. YouTubePrivacyStatus.scheduled maps to API "private" + ISO-8601 UTC publishAt
+        XCTAssertEqual(YouTubePrivacyStatus.scheduled.apiPrivacyValue, "private")
+        XCTAssertEqual(YouTubePrivacyStatus.private.apiPrivacyValue, "private")
+        XCTAssertEqual(YouTubePrivacyStatus.unlisted.apiPrivacyValue, "unlisted")
+        XCTAssertEqual(YouTubePrivacyStatus.public.apiPrivacyValue, "public")
+
+        let fixedDate = Date(timeIntervalSince1970: 1_800_000_000) // 2027-01-15T08:00:00Z
+        let iso = YouTubeUploadMetadata.iso8601PublishAt(from: fixedDate)
+        XCTAssertEqual(iso, "2027-01-15T08:00:00Z")
+
+        // 2. UploadQueueItem Codable round-trip for scheduledPublishAt + AI draft fields
+        var item = UploadQueueItem(
+            profileID: UUID(),
+            videoFileBookmark: Data([0x01]),
+            durationSeconds: 120,
+            fileSizeBytes: 10_000_000,
+            title: "My Video",
+            description: "Desc",
+            privacyStatus: .scheduled,
+            scheduledPublishAt: fixedDate,
+            transcript: "Full spoken transcript here.",
+            aiDraftTitle: "AI Draft Title",
+            aiDraftDescription: "AI Draft Description",
+            aiDraftSynopsis: "AI Draft Synopsis"
+        )
+        let decoded = try JSONDecoder().decode(UploadQueueItem.self, from: JSONEncoder().encode(item))
+        XCTAssertEqual(decoded.privacyStatus, .scheduled)
+        XCTAssertEqual(decoded.scheduledPublishAt, fixedDate)
+        XCTAssertEqual(decoded.aiDraftTitle, "AI Draft Title")
+        XCTAssertEqual(decoded.aiDraftDescription, "AI Draft Description")
+        XCTAssertEqual(decoded.aiDraftSynopsis, "AI Draft Synopsis")
+        XCTAssertEqual(decoded.transcript, "Full spoken transcript here.")
+
+        // 3. draftSnapshot includes scheduledPublishAt only when .scheduled, and excludes aiDraft* / transcript
+        let snap1 = item.draftSnapshot
+        XCTAssertEqual(snap1.scheduledPublishAt, fixedDate)
+        item.aiDraftTitle = "Mutated AI Draft"
+        XCTAssertEqual(item.draftSnapshot, snap1)
+
+        item.privacyStatus = .private
+        XCTAssertNil(item.draftSnapshot.scheduledPublishAt)
+    }
 }

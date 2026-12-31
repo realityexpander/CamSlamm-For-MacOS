@@ -538,6 +538,11 @@ private struct UploadQueueItemInspector: View {
     @State private var descriptionText: String = ""
     @State private var tagsText: String = ""
     @State private var privacyStatus: YouTubePrivacyStatus = .private
+    @State private var scheduledPublishAt: Date = Date().addingTimeInterval(3600)
+    @State private var releaseDays: Int = 0
+    @State private var releaseHours: Int = 1
+    @State private var releaseMinutes: Int = 0
+    @State private var showAIMetadataDraftSheet: Bool = false
     @State private var categoryID: String = "22"
     @State private var thumbnailPromptDescription: String = ""
     @State private var promptImages: [ThumbnailPromptImageRef] = []
@@ -678,7 +683,12 @@ private struct UploadQueueItemInspector: View {
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 8) {
+                            aiProgressStatusIcon(
+                                isWorking: item.status == .transcribing,
+                                isCompleted: !(item.transcript?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                            )
+
                             Button {
                                 runTranscribeAndDraft()
                             } label: {
@@ -692,6 +702,16 @@ private struct UploadQueueItemInspector: View {
                             .keyboardShortcut("t", modifiers: [.command])
                             .disabled(item.status == .transcribing || item.status == .uploading)
 
+                            Button {
+                                showAIMetadataDraftSheet = true
+                            } label: {
+                                Image(systemName: "gearshape")
+                                    .symbolRenderingMode(.monochrome)
+                                    .font(.body)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("View & edit AI-generated Title, Description, Synopsis & Transcript")
+
                             Toggle("Auto-generate upon end of recording", isOn: Binding(
                                 get: { itemProfile.autoTranscribeAfterRecording },
                                 set: { enabled in
@@ -704,7 +724,12 @@ private struct UploadQueueItemInspector: View {
                             .font(.callout)
                         }
 
-                        HStack(spacing: 10) {
+                        HStack(spacing: 8) {
+                            aiProgressStatusIcon(
+                                isWorking: item.status == .generatingThumbnail,
+                                isCompleted: !(item.generatedThumbnailFilenames?.isEmpty ?? true)
+                            )
+
                             Button {
                                 runAutoGenerateThumbnail()
                             } label: {
@@ -781,51 +806,58 @@ private struct UploadQueueItemInspector: View {
                 aiThumbnailPromptSection
 
                 // Section 8: After AI Thumbnail Generation section — Privacy + Default (left) & Category popup + Default (right)
-                HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 12) {
-                        Picker("Privacy", selection: $privacyStatus) {
-                            Text("Private").tag(YouTubePrivacyStatus.private)
-                            Text("Unlisted").tag(YouTubePrivacyStatus.unlisted)
-                            Text("Public").tag(YouTubePrivacyStatus.public)
-                        }
-                        .frame(maxWidth: 170)
+                        HStack(spacing: 12) {
+                            Picker("Privacy", selection: $privacyStatus) {
+                                Text("Private").tag(YouTubePrivacyStatus.private)
+                                Text("Unlisted").tag(YouTubePrivacyStatus.unlisted)
+                                Text("Public").tag(YouTubePrivacyStatus.public)
+                                Text("Release at Future Date").tag(YouTubePrivacyStatus.scheduled)
+                            }
+                            .frame(maxWidth: 230)
 
-                        Toggle("Default", isOn: Binding(
-                            get: { itemProfile.defaultPrivacyStatus == privacyStatus },
-                            set: { isDefault in
-                                if isDefault {
-                                    appState.setDefaultPrivacyStatus(privacyStatus, forProfileID: itemProfile.id)
-                                } else if itemProfile.defaultPrivacyStatus == privacyStatus {
-                                    appState.setDefaultPrivacyStatus(nil, forProfileID: itemProfile.id)
+                            Toggle("Default", isOn: Binding(
+                                get: { itemProfile.defaultPrivacyStatus == privacyStatus },
+                                set: { isDefault in
+                                    if isDefault {
+                                        appState.setDefaultPrivacyStatus(privacyStatus, forProfileID: itemProfile.id)
+                                    } else if itemProfile.defaultPrivacyStatus == privacyStatus {
+                                        appState.setDefaultPrivacyStatus(nil, forProfileID: itemProfile.id)
+                                    }
+                                }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .help("Automatically use this privacy setting for future recordings")
+                        }
+
+                        Spacer(minLength: 24)
+
+                        HStack(spacing: 12) {
+                            Picker("Category", selection: $categoryID) {
+                                ForEach(YouTubeVideoCategory.options(includingCustomID: categoryID)) { cat in
+                                    Text(cat.name).tag(cat.id)
                                 }
                             }
-                        ))
-                        .toggleStyle(.checkbox)
-                        .help("Automatically use this privacy setting for future recordings")
+                            .frame(maxWidth: 245)
+
+                            Toggle("Default", isOn: Binding(
+                                get: { itemProfile.defaultCategoryID == categoryID },
+                                set: { isDefault in
+                                    if isDefault {
+                                        appState.setDefaultCategoryID(categoryID, forProfileID: itemProfile.id)
+                                    } else if itemProfile.defaultCategoryID == categoryID {
+                                        appState.setDefaultCategoryID(nil, forProfileID: itemProfile.id)
+                                    }
+                                }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .help("Automatically set this category for the next video recorded")
+                        }
                     }
 
-                    Spacer(minLength: 24)
-
-                    HStack(spacing: 12) {
-                        Picker("Category", selection: $categoryID) {
-                            ForEach(YouTubeVideoCategory.options(includingCustomID: categoryID)) { cat in
-                                Text(cat.name).tag(cat.id)
-                            }
-                        }
-                        .frame(maxWidth: 245)
-
-                        Toggle("Default", isOn: Binding(
-                            get: { itemProfile.defaultCategoryID == categoryID },
-                            set: { isDefault in
-                                if isDefault {
-                                    appState.setDefaultCategoryID(categoryID, forProfileID: itemProfile.id)
-                                } else if itemProfile.defaultCategoryID == categoryID {
-                                    appState.setDefaultCategoryID(nil, forProfileID: itemProfile.id)
-                                }
-                            }
-                        ))
-                        .toggleStyle(.checkbox)
-                        .help("Automatically set this category for the next video recorded")
+                    if privacyStatus == .scheduled {
+                        scheduledReleaseDateSection
                     }
                 }
 
@@ -1036,6 +1068,40 @@ private struct UploadQueueItemInspector: View {
                 }
             )
         }
+        .sheet(isPresented: $showAIMetadataDraftSheet) {
+            AIMetadataDraftEditorSheet(
+                initialTitle: item.aiDraftTitle ?? item.title,
+                initialDescription: item.aiDraftDescription ?? item.description,
+                initialSynopsis: item.aiDraftSynopsis ?? item.thumbnailPromptConcept ?? "",
+                initialTranscript: item.transcript ?? "",
+                onSetVideoTitle: { newTitle in
+                    title = YouTubeTitleValidator.clamp(newTitle)
+                },
+                onSetVideoDescription: { newDesc in
+                    descriptionText = newDesc
+                },
+                onAppendSynopsisToThumbnailPrompt: { synopsis in
+                    let trimmed = synopsis.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    let existing = thumbnailPromptDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if existing.isEmpty {
+                        thumbnailPromptDescription = trimmed
+                    } else {
+                        thumbnailPromptDescription = existing + "\n\n" + trimmed
+                    }
+                },
+                onSaveAIDrafts: { dTitle, dDesc, dSynopsis, dTranscript in
+                    Task {
+                        var updated = item
+                        updated.aiDraftTitle = dTitle
+                        updated.aiDraftDescription = dDesc
+                        updated.aiDraftSynopsis = dSynopsis
+                        updated.transcript = dTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : dTranscript
+                        try? await appState.uploadQueueManager.updateItem(updated)
+                    }
+                }
+            )
+        }
         .alert(
             "Aspect Ratio Warning",
             isPresented: Binding(
@@ -1198,16 +1264,17 @@ private struct UploadQueueItemInspector: View {
                 .fixedSize()
             }
 
-            YouTubeHighlightedTextEditor(text: $descriptionText)
-                .frame(minHeight: 120)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(
-                            validation.hasIllegalText ? Color.yellow.opacity(0.9) : Color.secondary.opacity(0.35),
-                            lineWidth: validation.hasIllegalText ? 1.5 : 1
-                        )
-                )
+            VerticalResizableBox(initialHeight: 130, minHeight: 80, maxHeight: 480) {
+                YouTubeHighlightedTextEditor(text: $descriptionText)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(
+                        validation.hasIllegalText ? Color.yellow.opacity(0.9) : Color.secondary.opacity(0.35),
+                        lineWidth: validation.hasIllegalText ? 1.5 : 1
+                    )
+            )
 
             if validation.hasIllegalText {
                 HStack(alignment: .top, spacing: 6) {
@@ -1417,18 +1484,12 @@ private struct UploadQueueItemInspector: View {
                 .font(.caption.bold())
                 .foregroundStyle(.secondary)
 
-            TextField(
-                "Describe your thumbnail layout, text, and colors (refer to images below as Image 1, Image 2, etc.)...",
+            ResizablePlainTextEditor(
                 text: $thumbnailPromptDescription,
-                axis: .vertical
-            )
-            .lineLimit(3...12)
-            .textFieldStyle(.plain)
-            .padding(8)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(Color.secondary.opacity(0.35), lineWidth: 1)
+                placeholder: "Describe your thumbnail layout, text, and colors (refer to images below as Image 1, Image 2, etc.)...",
+                initialHeight: 90,
+                minHeight: 60,
+                maxHeight: 360
             )
 
             // 7c: Horizontally scrollable Prompt Images (1..10) + Add Image placeholder
@@ -1883,10 +1944,153 @@ private struct UploadQueueItemInspector: View {
     }
 
     @ViewBuilder
+    private func aiProgressStatusIcon(isWorking: Bool, isCompleted: Bool) -> some View {
+        Group {
+            if isWorking {
+                ProgressView()
+                    .controlSize(.mini)
+            } else if isCompleted {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                    .help("Completed")
+            } else {
+                Image(systemName: "circle")
+                    .foregroundStyle(.secondary.opacity(0.65))
+                    .help("Incomplete")
+            }
+        }
+        .frame(width: 16, height: 16, alignment: .center)
+    }
+
+    private var scheduledReleaseDateSection: some View {
+        let minFuture = Date().addingTimeInterval(60)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Label("Release Date & Time", systemImage: "calendar.badge.clock")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+
+                DatePicker(
+                    "",
+                    selection: Binding(
+                        get: { max(minFuture, scheduledPublishAt) },
+                        set: { newDate in
+                            let clamped = max(Date().addingTimeInterval(60), newDate)
+                            scheduledPublishAt = clamped
+                            syncOffsetsFromScheduledDate(clamped)
+                        }
+                    ),
+                    in: minFuture...,
+                    displayedComponents: [.date]
+                )
+                .labelsHidden()
+                .datePickerStyle(.compact)
+
+                DatePicker(
+                    "",
+                    selection: Binding(
+                        get: { max(minFuture, scheduledPublishAt) },
+                        set: { newDate in
+                            let clamped = max(Date().addingTimeInterval(60), newDate)
+                            scheduledPublishAt = clamped
+                            syncOffsetsFromScheduledDate(clamped)
+                        }
+                    ),
+                    in: minFuture...,
+                    displayedComponents: [.hourAndMinute]
+                )
+                .labelsHidden()
+                .datePickerStyle(.compact)
+
+                Spacer()
+            }
+
+            HStack(spacing: 10) {
+                Text("From upload time:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                releaseOffsetField(label: "Days", value: releaseDays, range: 0...365) { newDays in
+                    releaseDays = newDays
+                    applyOffsetsToScheduledDate()
+                }
+
+                releaseOffsetField(label: "Hours", value: releaseHours, range: 0...23) { newHours in
+                    releaseHours = newHours
+                    applyOffsetsToScheduledDate()
+                }
+
+                releaseOffsetField(label: "Min", value: releaseMinutes, range: 0...59) { newMin in
+                    releaseMinutes = newMin
+                    applyOffsetsToScheduledDate()
+                }
+
+                Spacer()
+
+                Text("Min 1 min")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(10)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+        )
+    }
+
+    private func releaseOffsetField(
+        label: String,
+        value: Int,
+        range: ClosedRange<Int>,
+        onChange: @escaping (Int) -> Void
+    ) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            QueueNumericStepperField(value: value, range: range, onChange: onChange)
+                .frame(width: 48, height: 22)
+        }
+    }
+
+    private func applyOffsetsToScheduledDate() {
+        var totalMinutes = (releaseDays * 24 * 60) + (releaseHours * 60) + releaseMinutes
+        if totalMinutes < 1 {
+            totalMinutes = 1
+            releaseDays = 0
+            releaseHours = 0
+            releaseMinutes = 1
+        }
+        scheduledPublishAt = Date().addingTimeInterval(TimeInterval(totalMinutes * 60))
+    }
+
+    private func syncOffsetsFromScheduledDate(_ date: Date) {
+        let deltaMinutes = max(1, Int(ceil(date.timeIntervalSinceNow / 60.0)))
+        releaseDays = deltaMinutes / (24 * 60)
+        let remAfterDays = deltaMinutes % (24 * 60)
+        releaseHours = remAfterDays / 60
+        releaseMinutes = remAfterDays % 60
+    }
+
+    @ViewBuilder
     private var aiProviderBanner: some View {
         let providers = appState.configuredAIProviders
         if providers.isEmpty {
             HStack(spacing: 8) {
+                Text("✨ Thumbnail & Auto-AI")
+                    .font(.subheadline.bold())
+                Button {
+                    appState.openPreferences(tab: .aiThumbnails)
+                    openWindow(id: CamSlammWindowID.preferences)
+                } label: {
+                    Text("⚙️")
+                        .font(.callout)
+                }
+                .buttonStyle(.borderless)
+                .help("Open AI & Thumbnails Preferences")
+
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                 Text("Need to add AI key in Preferences")
@@ -1902,7 +2106,9 @@ private struct UploadQueueItemInspector: View {
             .padding(10)
             .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
         } else if providers.count == 1, let single = providers.first {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Text("✨ Thumbnail & Auto-AI")
+                    .font(.subheadline.bold())
                 Button {
                     appState.openPreferences(tab: .aiThumbnails)
                     openWindow(id: CamSlammWindowID.preferences)
@@ -1913,8 +2119,8 @@ private struct UploadQueueItemInspector: View {
                 .buttonStyle(.borderless)
                 .help("Open AI & Thumbnails Preferences")
 
-                Image(systemName: "sparkles")
-                    .foregroundStyle(Color.accentColor)
+                Divider().frame(height: 16)
+
                 Text("Using AI Key: \(single.displayName)")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
@@ -1923,6 +2129,8 @@ private struct UploadQueueItemInspector: View {
         } else {
             let active = appState.effectiveAIProvider(for: itemProfile) ?? providers[0]
             HStack(spacing: 8) {
+                Text("✨ Thumbnail & Auto-AI")
+                    .font(.subheadline.bold())
                 Button {
                     appState.openPreferences(tab: .aiThumbnails)
                     openWindow(id: CamSlammWindowID.preferences)
@@ -1933,8 +2141,8 @@ private struct UploadQueueItemInspector: View {
                 .buttonStyle(.borderless)
                 .help("Open AI & Thumbnails Preferences")
 
-                Image(systemName: "sparkles")
-                    .foregroundStyle(Color.accentColor)
+                Divider().frame(height: 16)
+
                 Picker("AI Key", selection: Binding(
                     get: { active },
                     set: { chosen in
@@ -1958,6 +2166,7 @@ private struct UploadQueueItemInspector: View {
             description: descriptionText,
             tags: parsedTags(from: tagsText),
             privacyStatus: privacyStatus,
+            scheduledPublishAt: privacyStatus == .scheduled ? scheduledPublishAt : nil,
             categoryID: categoryID,
             thumbnailPromptDescription: trimmedPrompt.isEmpty ? nil : thumbnailPromptDescription,
             thumbnailPromptImages: promptImages.isEmpty ? nil : Array(promptImages.prefix(ThumbnailPromptImageRef.maxAllowedCount)),
@@ -1973,6 +2182,9 @@ private struct UploadQueueItemInspector: View {
         descriptionText = item.description
         tagsText = item.tags.joined(separator: ", ")
         privacyStatus = item.privacyStatus
+        let effectiveDate = max(Date().addingTimeInterval(60), item.scheduledPublishAt ?? Date().addingTimeInterval(3600))
+        scheduledPublishAt = effectiveDate
+        syncOffsetsFromScheduledDate(effectiveDate)
         categoryID = item.categoryID
         thumbnailPromptDescription = item.thumbnailPromptDescription ?? ""
         promptImages = item.thumbnailPromptImages ?? []
@@ -1995,6 +2207,7 @@ private struct UploadQueueItemInspector: View {
         copy.description = descriptionText
         copy.tags = parsedTags(from: tagsText)
         copy.privacyStatus = privacyStatus
+        copy.scheduledPublishAt = privacyStatus == .scheduled ? max(Date().addingTimeInterval(60), scheduledPublishAt) : nil
         copy.categoryID = categoryID
         let trimmedPrompt = thumbnailPromptDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.thumbnailPromptDescription = trimmedPrompt.isEmpty ? nil : thumbnailPromptDescription
@@ -4300,6 +4513,474 @@ public struct ProfileInformationWindowView: View {
                 }
             } catch {
                 oauthStatus = "Sign-in failed: \(error.localizedDescription)"
+            }
+        }
+    }
+}
+
+// MARK: - Resizable Multi-Line Text Container (Bottom-Right Resize Grip)
+
+struct VerticalResizableBox<Content: View>: View {
+    let minHeight: CGFloat
+    let maxHeight: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    @State private var height: CGFloat
+    @State private var dragStartHeight: CGFloat? = nil
+
+    init(
+        initialHeight: CGFloat,
+        minHeight: CGFloat = 60,
+        maxHeight: CGFloat = 520,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.minHeight = minHeight
+        self.maxHeight = maxHeight
+        self.content = content
+        _height = State(initialValue: max(minHeight, min(maxHeight, initialHeight)))
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            content()
+                .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
+
+            ResizeGripHandle()
+                .padding(3)
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    if hovering {
+                        NSCursor.resizeUpDown.push()
+                    } else {
+                        NSCursor.pop()
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 1)
+                        .onChanged { value in
+                            if dragStartHeight == nil {
+                                dragStartHeight = height
+                            }
+                            let start = dragStartHeight ?? height
+                            height = max(minHeight, min(maxHeight, start + value.translation.height))
+                        }
+                        .onEnded { _ in
+                            dragStartHeight = nil
+                        }
+                )
+                .help("Drag vertically to resize")
+        }
+    }
+}
+
+private struct ResizeGripHandle: View {
+    var body: some View {
+        Canvas { ctx, size in
+            let stroke = StrokeStyle(lineWidth: 1.1, lineCap: .round)
+            let color = Color.secondary.opacity(0.65)
+            let offsets: [CGFloat] = [3, 6.5, 10]
+            for d in offsets {
+                var p = Path()
+                p.move(to: CGPoint(x: size.width - d, y: size.height))
+                p.addLine(to: CGPoint(x: size.width, y: size.height - d))
+                ctx.stroke(p, with: .color(color), style: stroke)
+            }
+        }
+        .frame(width: 12, height: 12)
+    }
+}
+
+struct ResizablePlainTextEditor: View {
+    @Binding var text: String
+    let placeholder: String
+    let initialHeight: CGFloat
+    let minHeight: CGFloat
+    let maxHeight: CGFloat
+
+    init(
+        text: Binding<String>,
+        placeholder: String = "",
+        initialHeight: CGFloat = 90,
+        minHeight: CGFloat = 60,
+        maxHeight: CGFloat = 420
+    ) {
+        self._text = text
+        self.placeholder = placeholder
+        self.initialHeight = initialHeight
+        self.minHeight = minHeight
+        self.maxHeight = maxHeight
+    }
+
+    var body: some View {
+        VerticalResizableBox(initialHeight: initialHeight, minHeight: minHeight, maxHeight: maxHeight) {
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $text)
+                    .font(.body)
+                    .scrollContentBackground(.hidden)
+                    .padding(4)
+                    .background(Color(nsColor: .textBackgroundColor))
+
+                if text.isEmpty && !placeholder.isEmpty {
+                    Text(placeholder)
+                        .font(.body)
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(Color.secondary.opacity(0.35), lineWidth: 1)
+        )
+    }
+}
+
+// MARK: - Arrow-Steppable Integer Field for Queue Release Offset (`↑`/`↓` ±1, `⇧↑`/`⇧↓` ±10)
+
+private struct QueueNumericStepperField: NSViewRepresentable {
+    let value: Int
+    let range: ClosedRange<Int>
+    let onChange: (Int) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.alignment = .right
+        field.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        field.isBezeled = true
+        field.bezelStyle = .roundedBezel
+        field.stringValue = "\(value)"
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if nsView.currentEditor() == nil {
+            let text = "\(value)"
+            if nsView.stringValue != text {
+                nsView.stringValue = text
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: QueueNumericStepperField
+
+        init(parent: QueueNumericStepperField) {
+            self.parent = parent
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            commit(from: field)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard let field = control as? NSTextField else { return false }
+            let isShift = NSApp.currentEvent?.modifierFlags.contains(.shift) ?? false
+            let step = isShift ? 10 : 1
+            if commandSelector == #selector(NSResponder.moveUp(_:)) {
+                applyStep(step, to: field)
+                return true
+            }
+            if commandSelector == #selector(NSResponder.moveDown(_:)) {
+                applyStep(-step, to: field)
+                return true
+            }
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                commit(from: field)
+                return true
+            }
+            return false
+        }
+
+        private func applyStep(_ delta: Int, to field: NSTextField) {
+            let current = Int(field.stringValue.trimmingCharacters(in: .whitespaces)) ?? parent.value
+            let clamped = max(parent.range.lowerBound, min(parent.range.upperBound, current + delta))
+            field.stringValue = "\(clamped)"
+            parent.onChange(clamped)
+        }
+
+        private func commit(from field: NSTextField) {
+            let parsed = Int(field.stringValue.trimmingCharacters(in: .whitespaces)) ?? parent.value
+            let clamped = max(parent.range.lowerBound, min(parent.range.upperBound, parsed))
+            field.stringValue = "\(clamped)"
+            parent.onChange(clamped)
+        }
+    }
+}
+
+// MARK: - AI Generated Metadata Draft Editor Modal
+
+private struct AIMetadataDraftEditorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var draftTitle: String
+    @State private var draftDescription: String
+    @State private var draftSynopsis: String
+    @State private var draftTranscript: String
+    @State private var statusBanner: String? = nil
+
+    let onSetVideoTitle: (String) -> Void
+    let onSetVideoDescription: (String) -> Void
+    let onAppendSynopsisToThumbnailPrompt: (String) -> Void
+    let onSaveAIDrafts: (String, String, String, String) -> Void
+
+    private static let maxSynopsisChars = 5_000
+    private static let maxTranscriptChars = 500_000
+
+    init(
+        initialTitle: String,
+        initialDescription: String,
+        initialSynopsis: String,
+        initialTranscript: String,
+        onSetVideoTitle: @escaping (String) -> Void,
+        onSetVideoDescription: @escaping (String) -> Void,
+        onAppendSynopsisToThumbnailPrompt: @escaping (String) -> Void,
+        onSaveAIDrafts: @escaping (String, String, String, String) -> Void
+    ) {
+        _draftTitle = State(initialValue: initialTitle)
+        _draftDescription = State(initialValue: initialDescription)
+        _draftSynopsis = State(initialValue: initialSynopsis)
+        _draftTranscript = State(initialValue: initialTranscript)
+        self.onSetVideoTitle = onSetVideoTitle
+        self.onSetVideoDescription = onSetVideoDescription
+        self.onAppendSynopsisToThumbnailPrompt = onAppendSynopsisToThumbnailPrompt
+        self.onSaveAIDrafts = onSaveAIDrafts
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("AI Generated Metadata Drafts", systemImage: "sparkles")
+                    .font(.headline)
+                Spacer()
+                if let banner = statusBanner {
+                    Text(banner)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    // 1. Video Title
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Video Title")
+                                .font(.subheadline.bold())
+                            Spacer()
+                            Text("\(draftTitle.count) / \(YouTubeTitleValidator.maxCharacters) chars")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(draftTitle.count > YouTubeTitleValidator.maxCharacters ? .red : .secondary)
+                        }
+                        TextField("AI-generated video title...", text: $draftTitle)
+                            .textFieldStyle(.roundedBorder)
+                            .onChange(of: draftTitle) { _, newVal in
+                                if newVal.count > YouTubeTitleValidator.maxCharacters {
+                                    draftTitle = YouTubeTitleValidator.clamp(newVal)
+                                }
+                            }
+                        HStack(spacing: 8) {
+                            Button("Set as Video Title") {
+                                onSetVideoTitle(draftTitle)
+                                statusBanner = "Video Title updated."
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+
+                            Button("Save File...") {
+                                saveTextToFile(draftTitle, defaultFilename: "video-title.txt")
+                            }
+                            .controlSize(.small)
+
+                            Button("Load File...") {
+                                loadTextFromFile(maxChars: YouTubeTitleValidator.maxCharacters, fieldName: "Video Title") { loaded in
+                                    draftTitle = loaded
+                                }
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+
+                    // 2. Video Description
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Video Description")
+                                .font(.subheadline.bold())
+                            Spacer()
+                            Text("\(draftDescription.count) / \(YouTubeDescriptionValidator.maxUTF8Bytes) chars")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(draftDescription.count > YouTubeDescriptionValidator.maxUTF8Bytes ? .red : .secondary)
+                        }
+                        ResizablePlainTextEditor(
+                            text: $draftDescription,
+                            placeholder: "AI-generated video description...",
+                            initialHeight: 110,
+                            minHeight: 70,
+                            maxHeight: 300
+                        )
+                        HStack(spacing: 8) {
+                            Button("Set as Video Description") {
+                                onSetVideoDescription(draftDescription)
+                                statusBanner = "Video Description updated."
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+
+                            Button("Save File...") {
+                                saveTextToFile(draftDescription, defaultFilename: "video-description.txt")
+                            }
+                            .controlSize(.small)
+
+                            Button("Load File...") {
+                                loadTextFromFile(maxChars: YouTubeDescriptionValidator.maxUTF8Bytes, fieldName: "Video Description") { loaded in
+                                    draftDescription = loaded
+                                }
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+
+                    // 3. Video Synopsis
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Video Synopsis")
+                                .font(.subheadline.bold())
+                            Spacer()
+                            Text("\(draftSynopsis.count) chars")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        ResizablePlainTextEditor(
+                            text: $draftSynopsis,
+                            placeholder: "AI-generated video synopsis...",
+                            initialHeight: 85,
+                            minHeight: 60,
+                            maxHeight: 240
+                        )
+                        HStack(spacing: 8) {
+                            Button("Add Synopsis to AI Thumbnail Prompt") {
+                                onAppendSynopsisToThumbnailPrompt(draftSynopsis)
+                                statusBanner = "Appended synopsis to AI Thumbnail Prompt."
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+
+                            Button("Save File...") {
+                                saveTextToFile(draftSynopsis, defaultFilename: "video-synopsis.txt")
+                            }
+                            .controlSize(.small)
+
+                            Button("Load File...") {
+                                loadTextFromFile(maxChars: Self.maxSynopsisChars, fieldName: "Video Synopsis") { loaded in
+                                    draftSynopsis = loaded
+                                }
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+
+                    // 4. Transcription (larger, vertically resizable)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Transcription")
+                                .font(.subheadline.bold())
+                            Spacer()
+                            Text("\(draftTranscript.count) chars")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        ResizablePlainTextEditor(
+                            text: $draftTranscript,
+                            placeholder: "No transcription yet. Run Transcribe & Draft Metadata or load a transcript file...",
+                            initialHeight: 210,
+                            minHeight: 120,
+                            maxHeight: 520
+                        )
+                        HStack(spacing: 8) {
+                            Button("Save File...") {
+                                saveTextToFile(draftTranscript, defaultFilename: "transcript.txt")
+                            }
+                            .controlSize(.small)
+
+                            Button("Load File...") {
+                                loadTextFromFile(maxChars: Self.maxTranscriptChars, fieldName: "Transcription") { loaded in
+                                    draftTranscript = loaded
+                                }
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            Divider()
+
+            HStack {
+                Spacer()
+                Button("Close") {
+                    onSaveAIDrafts(draftTitle, draftDescription, draftSynopsis, draftTranscript)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 640, minHeight: 620)
+    }
+
+    private func saveTextToFile(_ text: String, defaultFilename: String) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = defaultFilename
+        panel.allowedContentTypes = [.plainText]
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try text.write(to: url, atomically: true, encoding: .utf8)
+                statusBanner = "Saved \(url.lastPathComponent)."
+            } catch {
+                statusBanner = "Save failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func loadTextFromFile(maxChars: Int, fieldName: String, onLoaded: (String) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.plainText, .text]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                let raw = try String(contentsOf: url, encoding: .utf8)
+                if raw.count > maxChars {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "\(fieldName) exceeds the \(maxChars)-character limit (\(raw.count) chars)."
+                    alert.informativeText = "Truncate to the first \(maxChars) characters?"
+                    alert.addButton(withTitle: "Truncate & Load")
+                    alert.addButton(withTitle: "Cancel")
+                    if alert.runModal() == .alertFirstButtonReturn {
+                        onLoaded(String(raw.prefix(maxChars)))
+                        statusBanner = "Loaded & truncated \(url.lastPathComponent)."
+                    }
+                } else {
+                    onLoaded(raw)
+                    statusBanner = "Loaded \(url.lastPathComponent)."
+                }
+            } catch {
+                statusBanner = "Load failed: \(error.localizedDescription)"
             }
         }
     }

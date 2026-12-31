@@ -415,6 +415,9 @@ public final class UploadQueueManager {
                 item.description = drafted.description
                 item.tags = drafted.tags
                 item.thumbnailPromptConcept = drafted.thumbnailConcept
+                item.aiDraftTitle = drafted.title
+                item.aiDraftDescription = drafted.description
+                item.aiDraftSynopsis = drafted.thumbnailConcept
             }
 
             item.status = (previousStatus == .uploaded) ? .uploaded : .draft
@@ -926,7 +929,8 @@ public final class UploadQueueManager {
             description: item.description,
             tags: item.tags,
             privacyStatus: item.privacyStatus,
-            categoryID: item.categoryID
+            categoryID: item.categoryID,
+            publishAt: item.privacyStatus == .scheduled ? item.scheduledPublishAt : nil
         )
 
         var sessionURI: String
