@@ -12,6 +12,7 @@ struct CamSlammApp: App {
         }
         .commands {
             CamSlammCommands(appState: appState)
+            CamSlammHelpCommands()
         }
 
         // Note: Scenes, Compositing, Sound Levels, Camera Switcher, and Camera Effects
@@ -443,7 +444,11 @@ private struct CamSlammCommands: Commands {
                 }
             }
         }
+    }
+}
 
+private struct CamSlammHelpCommands: Commands {
+    var body: some Commands {
         CommandGroup(replacing: .help) {
             Button("CamSlamm Help") {
                 if let url = URL(string: "https://realityexpander.github.io/CamSlamm-For-MacOS/USER_DOCS.html") {
