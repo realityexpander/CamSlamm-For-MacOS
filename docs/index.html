@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#08090b">
+  <title>CamSlamm — Your YouTube studio for Mac</title>
+  <meta name="description" content="Record in 4K, mix microphones, switch scenes and publish to YouTube from your Mac. AI can create thumbnails, titles and descriptions. Try CamSlamm free for 7 days.">
+  <!-- Set the Mac App Store product URL once, between the empty quotes below.
+       All Download Today links use this value. Leave blank until launch. -->
+  <meta name="app-store-url" content="">
+  <link rel="icon" type="image/webp" href="assets/logo.webp">
+  <link rel="preload" href="assets/Inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/podcast.webp" as="image">
+  <link rel="stylesheet" href="style.css">
+  <script src="page.js" defer></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="apple" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M17.1.6c.12 1.53-.48 3-1.29 4.01-1.02 1.21-2.52 2-4.02 1.89-.16-1.42.46-2.9 1.34-3.9C14.04 1.49 15.7.7 17.1.6ZM21.23 8.35c-3.83 2.31-3.46 7.35.53 9.12-.53 1.38-1.18 2.56-2.08 3.83-1.14 1.49-2.24 2.23-3.86 1.66-1.16-.45-2.14-.95-3.77-.69-1.76.28-2.88 1.58-4.51.86-1.2-.54-2.36-2.05-3.23-3.52-1.77-3.05-2.68-7.38-.73-10.31C4.74 7.53 6.56 6.53 8.49 6.54c1.49.02 2.79.97 3.82.97 1.18 0 2.66-1.17 4.57-1.06 1.41.06 3.02.46 4.35 1.9Z"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6C9 4 5 3.9 2 5v14c3-1.1 7-1 10 1 3-2 7-2.1 10-1V5c-3-1.1-7-1-10 1v14"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M7 5.1c0-1 1-1.5 1.8-1l11 6.9a1.2 1.2 0 0 1 0 2l-11 6.9c-.8.5-1.8 0-1.8-1z"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M5 4h5v16H5Zm9 0h5v16h-5Z"/></symbol>
+    <symbol id="cam" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4"/></symbol>
+    <symbol id="screen" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+    <symbol id="layers" viewBox="0 0 24 24"><path d="M12 2 1.5 7.5 12 13l10.5-5.5ZM2 12l10 5.3L22 12M2 16.5l10 5.4 10-5.4"/></symbol>
+    <symbol id="mic" viewBox="0 0 24 24"><rect x="8.5" y="2" width="7" height="13" rx="3.5"/><path d="M5 11v.8a7 7 0 0 0 14 0V11m-7 8v3M9 22h6"/></symbol>
+    <symbol id="mixer" viewBox="0 0 24 24"><path d="M4 3v9m0 5v4m8-18v4m0 5v9m8-18v9m0 5v4"/><circle cx="4" cy="14.5" r="2.4"/><circle cx="12" cy="9.5" r="2.4"/><circle cx="20" cy="14.5" r="2.4"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
+    <symbol id="menu" viewBox="0 0 24 24"><path d="M3 7h18M3 17h18"/></symbol>
+    <symbol id="zoom" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M10 7v6m-3-3h6"/></symbol>
+    <symbol id="spark" viewBox="0 0 24 24"><path d="M9.5 4C8.9 10 7 12 1.5 13 7 14 8.9 16 9.5 22 10.4 16 12 14 17.5 13 12 12 10.4 10 9.5 4Zm9.6-2.5c-.4 2.7-1.3 3.7-3.7 4.1 2.4.5 3.3 1.5 3.7 4.1.4-2.6 1.3-3.6 3.7-4.1-2.4-.4-3.3-1.4-3.7-4.1Z"/></symbol>
+    <symbol id="yt" viewBox="0 0 24 24"><path stroke="none" fill="#ff1735" d="M23.5 6.4c-.3-1.2-1.1-2-2.3-2.3-2-.5-9.2-.5-9.2-.5s-7.2 0-9.2.5C1.6 4.4.8 5.2.5 6.4 0 8.4 0 12 0 12s0 3.6.5 5.6c.3 1.2 1.1 2 2.3 2.3 2 .5 9.2.5 9.2.5s7.2 0 9.2-.5c1.2-.3 2-1.1 2.3-2.3.5-2 .5-5.6.5-5.6s0-3.6-.5-5.6Z"/><path fill="white" stroke="none" d="m9.6 15.6 6.3-3.6-6.3-3.6Z"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap head">
+      <a class="wordmark" href="#top" aria-label="CamSlamm home">
+        <span class="logo"><img src="assets/logo.webp" width="627" height="627" alt=""></span>CamSlamm
+      </a>
+      <nav id="navigation" aria-label="Main">
+        <a href="#features">Features</a>
+        <a href="#ai-tools">AI Tools</a>
+        <a href="#pricing">Pricing</a>
+        <a href="https://realityexpander.github.io/CamSlamm-For-MacOS/USER_DOCS.html" target="_blank" rel="noopener">User Guide</a>
+      </nav>
+      <a class="cta small" data-download href="#availability"><svg aria-hidden="true"><use href="#apple"/></svg>Download Today</a>
+      <button class="nav-toggle" aria-expanded="false" aria-controls="navigation" aria-label="Open navigation"><svg aria-hidden="true"><use href="#menu"/></svg></button>
+    </div>
+  </header>
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <div class="mac-label"><svg aria-hidden="true"><use href="#apple"/></svg>Exclusively for macOS</div>
+          <h1 id="hero-title">Your YouTube<br>studio <span>for Mac.</span></h1>
+          <p>Record your video, let AI create the thumbnail, title, and description, then publish straight to YouTube.</p>
+          <div class="actions">
+            <a class="cta" data-download href="#availability"><svg aria-hidden="true"><use href="#apple"/></svg>Download Today</a>
+            <a class="tour-link" href="#studio" id="launch-tour"><span><svg aria-hidden="true"><use href="#play"/></svg></span>See how it works</a>
+          </div>
+          <p class="terms">7-day free trial <span>·</span> $7.99/month after trial</p>
+        </div>
+
+        <figure class="preview" role="img" aria-label="Illustration of two podcast hosts recording in CamSlamm on Mac, with an audio waveform and a YouTube play symbol.">
+          <img alt="" aria-hidden="true" class="ribbon" width="1536" height="1024" src="assets/ribbon.webp">
+          <div class="window" aria-hidden="true">
+            <div class="titlebar"><span class="lights"><i></i><i></i><i></i></span>CamSlamm</div>
+            <div class="scene">
+              <img src="assets/podcast.webp" width="1672" height="941" alt="" fetchpriority="high">
+              <span class="rec"><i></i>REC<span>00:12:48</span></span>
+            </div>
+            <div class="toolbar">
+              <div class="sources"><svg><use href="#cam"/></svg><svg><use href="#screen"/></svg><svg><use href="#layers"/></svg></div>
+              <span class="stop"></span>
+              <div class="controls"><span>4K</span><span>30 fps</span><svg><use href="#mixer"/></svg></div>
+            </div>
+          </div>
+          <div class="voice" aria-hidden="true"><svg><use href="#mic"/></svg><div class="wave"></div></div>
+          <img class="youtube" aria-hidden="true" src="assets/play.webp" width="1254" height="1254" alt="">
+        </figure>
+      </div>
+    </section>
+
+    <section class="features wrap" id="features" aria-label="CamSlamm features">
+      <article>
+        <div class="illustration camera" aria-hidden="true"></div>
+        <h2>4K Recording</h2>
+        <p>Capture cameras and your screen, or go vertical for Shorts.</p>
+      </article>
+      <article>
+        <div class="illustration layers" aria-hidden="true"></div>
+        <h2>Live Compositing</h2>
+        <p>Layer video, text, and graphics. Switch scenes as you record.</p>
+      </article>
+      <article>
+        <div class="illustration mic" aria-hidden="true"></div>
+        <h2>Audio Mixing</h2>
+        <p>Balance multiple microphones and Mac audio in real time.</p>
+      </article>
+      <article>
+        <div class="illustration ai" aria-hidden="true"></div>
+        <h2>AI Publishing Tools</h2>
+        <p>Turn your recording into a thumbnail, title, and description.</p>
+      </article>
+    </section>
+
+    <section id="studio" class="wrap split studio" aria-labelledby="studio-title">
+      <div class="copy">
+        <div class="eyebrow"><svg aria-hidden="true"><use href="#layers"/></svg>Inside CamSlamm</div>
+        <h2 id="studio-title">Direct the show<br>as you record.</h2>
+        <div class="stories">
+          <article class="story">
+            <h3>Scenes and layers</h3>
+            <p>Go from a wide shot to a close-up with a shortcut. Combine cameras, screen captures, and GIFs, or swap the background with green screen. Preview a scene before it appears in your recording.</p>
+            <button class="show-shot" aria-haspopup="dialog" aria-label="Open Compositing screenshot"><svg aria-hidden="true"><use href="#zoom"/></svg>View screenshot</button>
+            <button class="gallery compositing" aria-label="Enlarge the Compositing screenshot" aria-haspopup="dialog">
+              <img src="assets/compositing.webp" alt="CamSlamm Compositing panel with scene layers, crop, opacity, borders, and green screen settings" loading="lazy">
+              <span aria-hidden="true" class="art illustration layers"></span>
+              <span class="expand"><svg aria-hidden="true"><use href="#zoom"/></svg></span>
+            </button>
+          </article>
+          <article class="story">
+            <h3>Titles and lower thirds</h3>
+            <p>Introduce a guest with a name and title. Style the text, add a backdrop or shadow, then slide it into the shot and fade it out.</p>
+            <button class="show-shot" aria-haspopup="dialog" aria-label="Open Text Settings screenshot"><svg aria-hidden="true"><use href="#zoom"/></svg>View screenshot</button>
+            <button class="gallery text" aria-label="Enlarge the Text Settings screenshot" aria-haspopup="dialog">
+              <img src="assets/text.webp" alt="CamSlamm Text Settings with font, style, color, shadow, and backdrop controls" loading="lazy">
+              <span aria-hidden="true" class="art type-art"><i></i>Aa<i></i></span>
+              <span class="expand"><svg aria-hidden="true"><use href="#zoom"/></svg></span>
+            </button>
+          </article>
+          <article class="story">
+            <h3>Sound levels</h3>
+            <p>Mix your mic with a guest’s voice from Zoom or Meet. Check the meters, mute individual sources, and turn on echo cancellation for each microphone.</p>
+            <button class="show-shot" aria-haspopup="dialog" aria-label="Open Sound Levels screenshot"><svg aria-hidden="true"><use href="#zoom"/></svg>View screenshot</button>
+            <button class="gallery levels" aria-label="Enlarge the Sound Levels screenshot" aria-haspopup="dialog">
+              <img src="assets/levels.webp" alt="CamSlamm Sound Levels panel with master meter, microphones, echo cancellation, and system audio" loading="lazy">
+              <span aria-hidden="true" class="art illustration mic"></span>
+              <span class="expand"><svg aria-hidden="true"><use href="#zoom"/></svg></span>
+            </button>
+          </article>
+        </div>
+        <a class="guide" href="https://realityexpander.github.io/CamSlamm-For-MacOS/USER_DOCS.html" target="_blank" rel="noopener"><svg aria-hidden="true"><use href="#book"/></svg>Explore the full user guide</a>
+      </div>
+      <div class="stage"></div>
+    </section>
+
+    <section class="wrap split ai-tools" id="ai-tools" aria-labelledby="ai-title">
+      <div class="copy">
+        <div class="eyebrow"><svg aria-hidden="true"><use href="#spark"/></svg>AI tools</div>
+        <h2 id="ai-title">From recording to<br>YouTube draft.</h2>
+        <p>CamSlamm transcribes your recording on your Mac. Once you stop recording, AI can automatically draft your title, write a description with chapters, and generate a thumbnail.</p>
+        <p>Give each channel its own scenes, presets, and AI prompts. Add up to 10 reference images to guide the look. Review your draft before you upload or schedule it.</p>
+        <p class="note">AI features use your own OpenAI or Google Gemini API key. Provider charges may apply.</p>
+      </div>
+      <figure class="draft">
+        <div class="illustration ai" aria-hidden="true"></div>
+        <div class="draft-title"><svg aria-hidden="true"><use href="#yt"/></svg> YouTube <span>Example draft</span></div>
+        <div class="draft-image">
+          <img src="assets/thumb.webp" loading="lazy" width="1672" height="941" alt="Example AI thumbnail featuring the two hosts and the words Home Podcast Studio">
+          <span>12:48</span>
+        </div>
+        <figcaption>
+          <strong>How We Built Our Home Podcast Studio</strong>
+          <span>We turned a spare room into a two-person studio. Here’s where we put our cameras, lights, and mics.</span>
+          <div class="chapters"><span>0:00</span> Room tour <span>1:35</span> Lighting <span>5:10</span> Mic setup</div>
+        </figcaption>
+      </figure>
+    </section>
+    <section id="pricing" class="wrap pricing" aria-labelledby="price-title">
+      <div>
+        <span class="logo"><img src="assets/logo.webp" width="627" height="627" alt=""></span>
+        <h2 id="price-title">Try CamSlamm free for 7 days.</h2>
+        <p>Then <strong>$7.99/month.</strong> Exclusively for macOS.</p>
+        <a class="cta" data-download href="#availability"><svg aria-hidden="true"><use href="#apple"/></svg>Download Today</a>
+        <small>Optional AI features require your own API key and may incur separate charges.</small>
+        <p id="availability">The Mac App Store link is coming soon.</p>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <div class="footer-row">
+      <a class="wordmark" href="#top"><span class="logo"><img src="assets/logo.webp" width="627" height="627" alt=""></span>CamSlamm</a>
+      <a href="https://realityexpander.github.io/CamSlamm-For-MacOS/USER_DOCS.html" target="_blank" rel="noopener">User Guide</a>
+      <a href="#top">Back to top</a>
+    </div>
+    <small>YouTube is a trademark of Google LLC. Apple, Mac, and macOS are trademarks of Apple Inc. App Store is a service mark of Apple Inc. CamSlamm is independent of Google and Apple. All trademarks and other rights belong to their respective holders.</small>
+  </footer>
+
+  <dialog id="store" class="store" aria-labelledby="store-label">
+    <button class="close" aria-label="Close"><svg aria-hidden="true"><use href="#close"/></svg></button>
+    <span class="logo"><img src="assets/logo.webp" alt="" width="627" height="627"></span>
+    <h2 id="store-label">CamSlamm for Mac</h2>
+    <p>The Mac App Store link is coming soon.</p>
+    <p>7 days free, then $7.99/month.</p>
+    <a class="guide" href="https://realityexpander.github.io/CamSlamm-For-MacOS/USER_DOCS.html" target="_blank" rel="noopener"><svg aria-hidden="true"><use href="#book"/></svg>Read the user guide</a>
+  </dialog>
+  <dialog id="lightbox" class="lightbox" aria-label="Full-size CamSlamm screenshot">
+    <button class="close" aria-label="Close"><svg aria-hidden="true"><use href="#close"/></svg></button>
+    <img alt="">
+  </dialog>
+  <dialog id="tour" class="tour" aria-label="How CamSlamm works">
+    <div class="tour-bar">
+      <strong>How CamSlamm works</strong>
+      <button class="close" aria-label="Close"><svg aria-hidden="true"><use href="#close"/></svg></button>
+    </div>
+    <div class="slides">
+      <div class="slide"><img src="assets/podcast.webp" alt="Two hosts recording in a studio" width="1672" height="941"><span class="rec"><i></i>REC</span></div>
+      <div class="slide slide-mix" hidden><img loading="lazy" src="assets/levels.webp" alt="Sound Levels" width="772" height="1066"><img loading="lazy" src="assets/compositing.webp" alt="Compositing" width="988" height="1406"></div>
+      <div class="slide" hidden><img loading="lazy" src="assets/thumb.webp" alt="AI-generated Home Podcast Studio thumbnail" width="1672" height="941"></div>
+      <div class="slide slide-post" hidden><svg aria-hidden="true"><use href="#yt"/></svg><strong>How We Built Our Home Podcast Studio</strong><span>0:00 &nbsp; Room tour<br>1:35 &nbsp; Lighting<br>5:10 &nbsp; Mic setup</span></div>
+    </div>
+    <div class="transport">
+      <button id="playback" aria-label="Pause tour"><svg aria-hidden="true"><use href="#pause"/></svg></button>
+      <div class="steps">
+        <button aria-current="step">Record</button><button>Mix</button><button>Create</button><button>Upload</button>
+      </div>
+    </div>
+    <p id="caption" aria-live="polite">Choose a camera, share a window, or combine both. Record up to 4K and save the video on your Mac.</p>
+  </dialog>
+</body>
+</html>
