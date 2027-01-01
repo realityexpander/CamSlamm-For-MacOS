@@ -3107,6 +3107,94 @@ final class Module5WorkspaceTests: XCTestCase {
         surfaceController.present(latestBuf)
         surfaceController.clear()
     }
+
+    @MainActor
+    func testBuild60AppMenusContextMenuAndMultiLayerActions() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild60Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        state.setSourceMode(.videoFile)
+
+        // Add 3 layers in Composite mode: A (bottom), B (middle), C (top)
+        state.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
+        let idA = try XCTUnwrap(state.editableScene.layers.last?.id)
+        state.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
+        let idB = try XCTUnwrap(state.editableScene.layers.last?.id)
+        state.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
+        let idC = try XCTUnwrap(state.editableScene.layers.last?.id)
+
+        // Display order is front-to-back: [C, B, A]
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).map(\.id), [idC, idB, idA])
+        XCTAssertTrue(state.hasCompositeLayerSelection)
+
+        // 1. Multi-layer Move Up / Down & Send to Front / Back
+        state.setLayerSelection(ids: [idB, idA], primaryID: idB, anchorID: idB, scope: .scene)
+        state.moveSelectedLayersUp()
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).map(\.id), [idB, idA, idC])
+
+        state.sendSelectedLayersToBack()
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).map(\.id), [idC, idB, idA])
+
+        state.sendSelectedLayersToFront()
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).map(\.id), [idB, idA, idC])
+
+        state.moveSelectedLayersDown()
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).map(\.id), [idC, idB, idA])
+
+        // 2. Hide Layer works even when locked, and toggleHideSelectedLayers hides then shows
+        state.toggleLayerLock(id: idA, scope: .scene)
+        XCTAssertEqual(state.layer(withID: idA, scope: .scene)?.isLocked, true)
+        state.hideLayers(ids: [idA], scope: .scene)
+        XCTAssertEqual(state.layer(withID: idA, scope: .scene)?.isVisible, false, "Hide Layer must hide even locked layers")
+
+        state.setLayerSelection(ids: [idA, idB], primaryID: idA, anchorID: idA, scope: .scene)
+        XCTAssertFalse(state.selectedLayersAllHidden)
+        state.toggleHideSelectedLayers() // B is still visible -> hides both
+        XCTAssertTrue(state.selectedLayersAllHidden)
+        XCTAssertEqual(state.layer(withID: idA, scope: .scene)?.isVisible, false)
+        XCTAssertEqual(state.layer(withID: idB, scope: .scene)?.isVisible, false)
+
+        state.toggleHideSelectedLayers() // both hidden -> shows both (including locked A)
+        XCTAssertFalse(state.selectedLayersAllHidden)
+        XCTAssertEqual(state.layer(withID: idA, scope: .scene)?.isVisible, true)
+        XCTAssertEqual(state.layer(withID: idB, scope: .scene)?.isVisible, true)
+
+        // 3. Composite-mode gating disables Edit layer actions outside .videoFile mode
+        state.setSourceMode(.camera)
+        XCTAssertFalse(state.hasCompositeLayerSelection)
+        state.setSourceMode(.videoFile)
+        XCTAssertTrue(state.hasCompositeLayerSelection)
+
+        // 4. Finish Size handler hook
+        var didFinishSize = false
+        state.isInSizeMode = true
+        state.finishSizeModeHandler = {
+            didFinishSize = true
+            state.isInSizeMode = false
+        }
+        state.finishSizeMode()
+        XCTAssertTrue(didFinishSize)
+        XCTAssertFalse(state.isInSizeMode)
+
+        // 5. Built-in keyboard shortcut conflict table reflects Build 60 remaps
+        let cmd = SoundEffectHotkey.commandBit
+        let opt = SoundEffectHotkey.optionBit
+        let shift = SoundEffectHotkey.shiftBit
+        XCTAssertEqual(AppState.builtInHotkeyConflictDescription(keyCode: 17, modifierMask: cmd), "Text Settings Window")
+        XCTAssertEqual(AppState.builtInHotkeyConflictDescription(keyCode: 17, modifierMask: shift | cmd), "Transcribe & Draft Metadata")
+        XCTAssertEqual(AppState.builtInHotkeyConflictDescription(keyCode: 33, modifierMask: opt | cmd), "Scenes Window")
+        XCTAssertEqual(AppState.builtInHotkeyConflictDescription(keyCode: 30, modifierMask: opt | cmd), "Compositing Window")
+        XCTAssertEqual(AppState.builtInHotkeyConflictDescription(keyCode: 39, modifierMask: cmd), "Sound Levels Window")
+        XCTAssertEqual(AppState.builtInHotkeyConflictDescription(keyCode: 24, modifierMask: cmd), "Sound Effects Window")
+        XCTAssertEqual(AppState.builtInHotkeyConflictDescription(keyCode: 33, modifierMask: cmd), "Move Layer Up")
+        XCTAssertEqual(AppState.builtInHotkeyConflictDescription(keyCode: 30, modifierMask: cmd), "Move Layer Down")
+        XCTAssertEqual(AppState.builtInHotkeyConflictDescription(keyCode: 33, modifierMask: shift | cmd), "Send Layer to Front")
+        XCTAssertEqual(AppState.builtInHotkeyConflictDescription(keyCode: 30, modifierMask: shift | cmd), "Send Layer to Back")
+        XCTAssertEqual(AppState.builtInHotkeyConflictDescription(keyCode: 4, modifierMask: shift | cmd), "Hide / Show Layer")
+    }
 }
 
 

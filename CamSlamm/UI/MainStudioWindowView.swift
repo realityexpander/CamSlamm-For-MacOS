@@ -99,10 +99,10 @@ public struct MainStudioWindowView: View {
 
             // Top Right: Panel toggle buttons matching Ecamm's toolbar order
             HStack(spacing: 6) {
-                toolbarPanelButton(icon: "rectangle.stack", help: "Scenes (⌘[)", id: CamSlammWindowID.scenes)
-                toolbarPanelButton(icon: "waveform", help: "Sound Levels (⌘=)", id: CamSlammWindowID.soundLevels)
-                toolbarPanelButton(icon: "music.note.list", help: "Sound Effects (⌘')", id: CamSlammWindowID.soundEffects)
-                toolbarPanelButton(icon: "square.3.layers.3d", help: "Compositing (⌘])", id: CamSlammWindowID.overlays)
+                toolbarPanelButton(icon: "rectangle.stack", help: "Scenes (⌥⌘[)", id: CamSlammWindowID.scenes)
+                toolbarPanelButton(icon: "waveform", help: "Sound Levels (⌘')", id: CamSlammWindowID.soundLevels)
+                toolbarPanelButton(icon: "music.note.list", help: "Sound Effects (⌘=)", id: CamSlammWindowID.soundEffects)
+                toolbarPanelButton(icon: "square.3.layers.3d", help: "Compositing (⌥⌘])", id: CamSlammWindowID.overlays)
                 toolbarPanelButton(icon: "video.fill", help: "Camera Switcher (⇧⌘;)", id: CamSlammWindowID.cameraSwitcher)
                 toolbarPanelButton(icon: "camera.filters", help: "Camera Effects (⌘;)", id: CamSlammWindowID.cameraEffects)
                 toolbarPanelButton(icon: "tray.and.arrow.up", help: "Upload Queue (⇧⌘U)", id: CamSlammWindowID.uploadQueue)
@@ -1027,21 +1027,41 @@ private struct OverlayHandleBox: View {
                     onSelect()
                 }
                 .contextMenu {
-                    let isSingleSelection = isSelected ? (appState.selectedLayerIDs.count == 1) : (appState.selectedLayerIDs.count <= 1)
+                    let isMultiSelected = isSelected && appState.selectedLayerIDs.count > 1
+                    let isSingleSelection = !isMultiSelected
+                    let layerNoun = isMultiSelected ? "Layers" : "Layer"
+
+                    Button("Edit Layer") {
+                        ensureLayerSelected()
+                        FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.overlays, appState: appState)
+                    }
+                    .keyboardShortcut("]", modifiers: [.option, .command])
+
                     if isSingleSelection && FloatingPanelManager.hasObjectSettings(for: layer.sourceType) {
-                        Button("Edit Settings...") {
+                        Button("Edit Settings") {
                             ensureLayerSelected()
                             FloatingPanelManager.shared.openObjectSettings(for: layer, scope: scope, appState: appState)
                         }
-                        Divider()
                     }
+
+                    Divider()
+
+                    Button("Edit Size") {
+                        ensureLayerSelected()
+                        FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.sizeSettings, appState: appState)
+                    }
+                    .disabled(layer.isLocked)
+
                     if isCropping {
                         Button("Finish Crop") {
                             appState.exitCropMode(commit: true)
                         }
+                        .keyboardShortcut(.return, modifiers: [])
+
                         Button("Revert Crop") {
                             appState.revertCropMode()
                         }
+                        .keyboardShortcut(.escape, modifiers: [])
                         Divider()
                     } else {
                         Button("Edit Crop") {
@@ -1056,45 +1076,83 @@ private struct OverlayHandleBox: View {
                         ensureLayerSelected()
                         appState.cutSelectedOverlay()
                     }
+                    .keyboardShortcut("x", modifiers: [.command])
                     .disabled(layer.isLocked)
 
                     Button("Copy") {
                         ensureLayerSelected()
                         appState.copySelectedOverlay()
                     }
+                    .keyboardShortcut("c", modifiers: [.command])
+
+                    Button("Paste") {
+                        appState.pasteAsOverlay()
+                    }
+                    .keyboardShortcut("v", modifiers: [.command])
+                    .disabled(!appState.hasCopiedOverlay)
 
                     Button("Duplicate") {
                         ensureLayerSelected()
                         appState.duplicateSelectedLayer()
                     }
+                    .keyboardShortcut("d", modifiers: [.command])
 
                     Divider()
 
-                    Button("Send to Front") {
-                        ensureLayerSelected()
-                        appState.sendLayerToFront(id: layer.id, scope: scope)
+                    Button("Send \(layerNoun) to Front") {
+                        if isMultiSelected {
+                            appState.sendSelectedLayersToFront()
+                        } else {
+                            ensureLayerSelected()
+                            appState.sendLayerToFront(id: layer.id, scope: scope)
+                        }
                     }
+                    .keyboardShortcut("[", modifiers: [.shift, .command])
 
-                    Button("Send to Back") {
-                        ensureLayerSelected()
-                        appState.sendLayerToBack(id: layer.id, scope: scope)
+                    Button("Send \(layerNoun) to Back") {
+                        if isMultiSelected {
+                            appState.sendSelectedLayersToBack()
+                        } else {
+                            ensureLayerSelected()
+                            appState.sendLayerToBack(id: layer.id, scope: scope)
+                        }
                     }
+                    .keyboardShortcut("]", modifiers: [.shift, .command])
 
-                    Button("Move Layer Up") {
-                        ensureLayerSelected()
-                        appState.moveLayerUp(id: layer.id, scope: scope)
+                    Button("Move \(layerNoun) Up") {
+                        if isMultiSelected {
+                            appState.moveSelectedLayersUp()
+                        } else {
+                            ensureLayerSelected()
+                            appState.moveLayerUp(id: layer.id, scope: scope)
+                        }
                     }
+                    .keyboardShortcut("[", modifiers: [.command])
 
-                    Button("Move Layer Down") {
-                        ensureLayerSelected()
-                        appState.moveLayerDown(id: layer.id, scope: scope)
+                    Button("Move \(layerNoun) Down") {
+                        if isMultiSelected {
+                            appState.moveSelectedLayersDown()
+                        } else {
+                            ensureLayerSelected()
+                            appState.moveLayerDown(id: layer.id, scope: scope)
+                        }
                     }
+                    .keyboardShortcut("]", modifiers: [.command])
 
                     Divider()
 
                     Button(layer.isLocked ? "Unlock" : "Lock") {
                         appState.toggleLayerLock(id: layer.id, scope: scope)
                     }
+
+                    Button("Hide \(layerNoun)") {
+                        if isMultiSelected {
+                            appState.hideLayers(ids: appState.selectedLayerIDs, scope: appState.selectedLayerScope)
+                        } else {
+                            appState.hideLayers(ids: [layer.id], scope: scope)
+                        }
+                    }
+                    .keyboardShortcut("h", modifiers: [.shift, .command])
 
                     Divider()
 
@@ -1105,6 +1163,7 @@ private struct OverlayHandleBox: View {
                             appState.deleteLayers(ids: [layer.id], scope: scope)
                         }
                     }
+                    .keyboardShortcut(.deleteForward, modifiers: [])
                     .disabled(
                         isSelected
                             ? !appState.selectedLayersInDisplayOrder.contains(where: { !$0.isLocked })

@@ -84,6 +84,27 @@ public final class AppState {
         croppingLayerID != nil
     }
 
+    public var isInSizeMode: Bool = false
+    @ObservationIgnored public var finishSizeModeHandler: (@MainActor () -> Void)?
+
+    public func finishSizeMode() {
+        if let handler = finishSizeModeHandler {
+            handler()
+        } else {
+            isInSizeMode = false
+            FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.sizeSettings)
+        }
+    }
+
+    public var hasCompositeLayerSelection: Bool {
+        editableScene.sourceMode == .videoFile && !selectedLayerIDs.isEmpty
+    }
+
+    public var selectedLayersAllHidden: Bool {
+        let selected = selectedLayersInDisplayOrder
+        return !selected.isEmpty && selected.allSatisfy { !$0.isVisible }
+    }
+
     // MARK: - Live UI State
 
     public private(set) var previewImage: CGImage?
@@ -976,8 +997,13 @@ public final class AppState {
             BuiltInEntry(keyCode: 9,  mask: opt | cmd, description: "Paste Layer Settings"),
             BuiltInEntry(keyCode: 9,  mask: ctrl | shift | cmd, description: "Paste Layer Text Style"),
             BuiltInEntry(keyCode: 2,  mask: cmd, description: "Duplicate Selected Layer / Scene"),
-            BuiltInEntry(keyCode: 24, mask: shift | cmd, description: "Layer Bigger"),
-            BuiltInEntry(keyCode: 27, mask: cmd, description: "Layer Smaller"),
+            BuiltInEntry(keyCode: 24, mask: shift | cmd, description: "Make Layer Larger"),
+            BuiltInEntry(keyCode: 27, mask: cmd, description: "Make Layer Smaller"),
+            BuiltInEntry(keyCode: 33, mask: cmd, description: "Move Layer Up"),
+            BuiltInEntry(keyCode: 30, mask: cmd, description: "Move Layer Down"),
+            BuiltInEntry(keyCode: 33, mask: shift | cmd, description: "Send Layer to Front"),
+            BuiltInEntry(keyCode: 30, mask: shift | cmd, description: "Send Layer to Back"),
+            BuiltInEntry(keyCode: 4,  mask: shift | cmd, description: "Hide / Show Layer"),
             // Scene menu
             BuiltInEntry(keyCode: 11, mask: cmd, description: "New Empty Scene"),
             BuiltInEntry(keyCode: 37, mask: shift | cmd, description: "Lock / Unlock Current Scene"),
@@ -991,7 +1017,7 @@ public final class AppState {
             BuiltInEntry(keyCode: 31, mask: cmd, description: "Choose Video File"),
             BuiltInEntry(keyCode: 15, mask: cmd, description: "Play Most Recent Video"),
             BuiltInEntry(keyCode: 15, mask: opt | cmd, description: "Resume Last Video"),
-            // Camera & Mic menu
+            // Camera & Sound menu
             BuiltInEntry(keyCode: 41, mask: shift | cmd, description: "Show Camera Switcher Window"),
             BuiltInEntry(keyCode: 41, mask: cmd, description: "Show Camera Effects Window"),
             BuiltInEntry(keyCode: 0,  mask: opt | cmd, description: "Select All Cameras (Split Screen)"),
@@ -1000,13 +1026,14 @@ public final class AppState {
             BuiltInEntry(keyCode: 47, mask: cmd, description: "Stop Recent Sound Effect"),
             BuiltInEntry(keyCode: 47, mask: opt | cmd, description: "Pause / Continue Recent Sound Effect"),
             // Window menu
-            BuiltInEntry(keyCode: 33, mask: cmd, description: "Scenes Window"),
-            BuiltInEntry(keyCode: 30, mask: cmd, description: "Compositing Window"),
-            BuiltInEntry(keyCode: 24, mask: cmd, description: "Sound Levels Window"),
-            BuiltInEntry(keyCode: 39, mask: cmd, description: "Sound Effects Window"),
+            BuiltInEntry(keyCode: 33, mask: opt | cmd, description: "Scenes Window"),
+            BuiltInEntry(keyCode: 30, mask: opt | cmd, description: "Compositing Window"),
+            BuiltInEntry(keyCode: 39, mask: cmd, description: "Sound Levels Window"),
+            BuiltInEntry(keyCode: 24, mask: cmd, description: "Sound Effects Window"),
+            BuiltInEntry(keyCode: 17, mask: cmd, description: "Text Settings Window"),
             BuiltInEntry(keyCode: 4,  mask: ctrl | opt, description: "Hide / Show Window Controls"),
             // Upload Queue shortcuts
-            BuiltInEntry(keyCode: 17, mask: cmd, description: "Transcribe & Draft Metadata"),
+            BuiltInEntry(keyCode: 17, mask: shift | cmd, description: "Transcribe & Draft Metadata"),
             BuiltInEntry(keyCode: 5,  mask: cmd, description: "Generate AI Thumbnail"),
             BuiltInEntry(keyCode: 5,  mask: opt | cmd, description: "Auto-Generate AI Thumbnail"),
             BuiltInEntry(keyCode: 1,  mask: opt | cmd, description: "Save Draft"),
@@ -2350,6 +2377,62 @@ public final class AppState {
         let sorted = layersInDisplayOrder(scope: scope)
         guard let index = sorted.firstIndex(where: { $0.id == id }), index + 1 < sorted.count else { return }
         moveLayers(ids: [id], toDisplayIndex: index + 2, scope: scope)
+    }
+
+    public func sendSelectedLayersToFront() {
+        guard hasCompositeLayerSelection else { return }
+        moveLayers(ids: selectedLayerIDs, toDisplayIndex: 0, scope: selectedLayerScope)
+    }
+
+    public func sendSelectedLayersToBack() {
+        guard hasCompositeLayerSelection else { return }
+        let count = layersInDisplayOrder(scope: selectedLayerScope).count
+        moveLayers(ids: selectedLayerIDs, toDisplayIndex: count, scope: selectedLayerScope)
+    }
+
+    public func moveSelectedLayersUp() {
+        guard hasCompositeLayerSelection else { return }
+        let sorted = layersInDisplayOrder(scope: selectedLayerScope)
+        let indices = sorted.enumerated().compactMap { selectedLayerIDs.contains($0.element.id) ? $0.offset : nil }
+        guard let firstIdx = indices.first, firstIdx > 0 else { return }
+        moveLayers(ids: selectedLayerIDs, toDisplayIndex: firstIdx - 1, scope: selectedLayerScope)
+    }
+
+    public func moveSelectedLayersDown() {
+        guard hasCompositeLayerSelection else { return }
+        let sorted = layersInDisplayOrder(scope: selectedLayerScope)
+        let indices = sorted.enumerated().compactMap { selectedLayerIDs.contains($0.element.id) ? $0.offset : nil }
+        guard let lastIdx = indices.last, lastIdx + 1 < sorted.count else { return }
+        moveLayers(ids: selectedLayerIDs, toDisplayIndex: lastIdx + 2, scope: selectedLayerScope)
+    }
+
+    /// Hides the specified layers even if they are locked.
+    public func hideLayers(ids: Set<UUID>, scope: OverlayScope) {
+        guard !ids.isEmpty else { return }
+        let targets = layersInDisplayOrder(scope: scope).filter { ids.contains($0.id) && $0.isVisible }
+        guard !targets.isEmpty else { return }
+        recordUndoSnapshot()
+        for var layer in targets {
+            layer.isVisible = false
+            updateLayer(layer, scope: scope, persist: false, allowLockedEdit: true)
+        }
+        persistActiveProfile()
+        syncRenderPlan()
+    }
+
+    /// Hides all selected layers if any is visible, or shows them all if every selected layer is hidden (works even on locked layers).
+    public func toggleHideSelectedLayers() {
+        guard hasCompositeLayerSelection else { return }
+        let targets = selectedLayersInDisplayOrder
+        guard !targets.isEmpty else { return }
+        let makeVisible = targets.allSatisfy { !$0.isVisible }
+        recordUndoSnapshot()
+        for var layer in targets {
+            layer.isVisible = makeVisible
+            updateLayer(layer, scope: selectedLayerScope, persist: false, allowLockedEdit: true)
+        }
+        persistActiveProfile()
+        syncRenderPlan()
     }
 
     public func toggleLayerLock(id: UUID, scope: OverlayScope) {

@@ -695,12 +695,12 @@ private struct UploadQueueItemInspector: View {
                             } label: {
                                 HStack(spacing: 6) {
                                     Text("Transcribe & Draft Metadata")
-                                    Text("⌘T")
+                                    Text("⇧⌘T")
                                         .font(.caption.weight(.semibold))
                                         .opacity(0.75)
                                 }
                             }
-                            .keyboardShortcut("t", modifiers: [.command])
+                            .keyboardShortcut("t", modifiers: [.shift, .command])
                             .disabled(item.status == .transcribing || item.status == .uploading)
 
                             Button {

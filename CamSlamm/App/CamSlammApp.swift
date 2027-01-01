@@ -248,16 +248,18 @@ private struct CamSlammCommands: Commands {
 
             Divider()
 
-            Button("Finish Crop") {
+            Button(appState.isInSizeMode ? "Finish Size" : "Finish Crop") {
                 if let responder = NSApp.keyWindow?.firstResponder,
                    (responder is NSText || responder is NSTextView || responder is NSTextField) {
                     NSApp.sendAction(#selector(NSResponder.insertNewline(_:)), to: nil, from: nil)
+                } else if appState.isInSizeMode {
+                    appState.finishSizeMode()
                 } else if appState.isInCropMode {
                     appState.exitCropMode(commit: true)
                 }
             }
             .keyboardShortcut(.return, modifiers: [])
-            .disabled(!appState.isInCropMode)
+            .disabled(!appState.isInCropMode && !appState.isInSizeMode)
 
             Button(
                 appState.isInCropMode
@@ -278,15 +280,50 @@ private struct CamSlammCommands: Commands {
             .keyboardShortcut(.escape, modifiers: [])
             .disabled(!appState.isInCropMode && !appState.presentation.isPreviewMode && appState.selectedLayerID == nil)
 
-            Button("Layer Bigger") {
+            Button("Make Layer Larger") {
                 appState.resizeSelectedOverlay(scaleFactor: 1.1)
             }
             .keyboardShortcut("=", modifiers: [.shift, .command])
 
-            Button("Layer Smaller") {
+            Button("Make Layer Smaller") {
                 appState.resizeSelectedOverlay(scaleFactor: 0.9)
             }
             .keyboardShortcut("-", modifiers: [.command])
+
+            Divider()
+
+            let layerNoun = appState.selectedLayerIDs.count > 1 ? "Layers" : "Layer"
+            let canEditCompositeLayers = appState.hasCompositeLayerSelection
+
+            Button("Move \(layerNoun) Up") {
+                appState.moveSelectedLayersUp()
+            }
+            .keyboardShortcut("[", modifiers: [.command])
+            .disabled(!canEditCompositeLayers)
+
+            Button("Move \(layerNoun) Down") {
+                appState.moveSelectedLayersDown()
+            }
+            .keyboardShortcut("]", modifiers: [.command])
+            .disabled(!canEditCompositeLayers)
+
+            Button("Send \(layerNoun) to Front") {
+                appState.sendSelectedLayersToFront()
+            }
+            .keyboardShortcut("[", modifiers: [.shift, .command])
+            .disabled(!canEditCompositeLayers)
+
+            Button("Send \(layerNoun) to Back") {
+                appState.sendSelectedLayersToBack()
+            }
+            .keyboardShortcut("]", modifiers: [.shift, .command])
+            .disabled(!canEditCompositeLayers)
+
+            Button("\(appState.selectedLayersAllHidden ? "Show" : "Hide") \(layerNoun)") {
+                appState.toggleHideSelectedLayers()
+            }
+            .keyboardShortcut("h", modifiers: [.shift, .command])
+            .disabled(!canEditCompositeLayers)
         }
 
         // Scene Menu
@@ -315,19 +352,19 @@ private struct CamSlammCommands: Commands {
 
             Divider()
 
-            Button("Save Current Scene...") {
+            Button("Save Current Scene to File...") {
                 appState.exportSceneToFile()
             }
-            Button("Open Scene...") {
+            Button("Open Scene from File...") {
                 appState.importSingleSceneFromFile()
             }
 
             Divider()
 
-            Button("Save All Scenes...") {
+            Button("Save All Scenes to File...") {
                 appState.exportAllScenesToFile()
             }
-            Button("Open Scenes...") {
+            Button("Open Scenes from File...") {
                 appState.importAllScenesFromFile()
             }
         }
@@ -355,8 +392,8 @@ private struct CamSlammCommands: Commands {
                 .keyboardShortcut("r", modifiers: [.option, .command])
         }
 
-        // Camera & Mic Menu
-        CommandMenu("Camera & Mic") {
+        // Camera & Sound Menu
+        CommandMenu("Camera & Sound") {
             Button("Show Camera Switcher Window") {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.cameraSwitcher, appState: appState)
             }
@@ -372,6 +409,16 @@ private struct CamSlammCommands: Commands {
 
             Button("Add Camera Picture-in-Picture") { appState.addCameraPiPOverlay(scope: .scene) }
                 .keyboardShortcut("p", modifiers: [.shift, .command])
+
+            Divider()
+
+            Button("Show Sound Effects") {
+                FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.soundEffects, appState: appState)
+            }
+
+            Button("Show Sound Levels") {
+                FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.soundLevels, appState: appState)
+            }
 
             Divider()
 
@@ -392,26 +439,27 @@ private struct CamSlammCommands: Commands {
             Button("Scenes Window") {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.scenes, appState: appState)
             }
-                .keyboardShortcut("[", modifiers: [.command])
+                .keyboardShortcut("[", modifiers: [.option, .command])
 
             Button("Compositing Window") {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.overlays, appState: appState)
             }
-                .keyboardShortcut("]", modifiers: [.command])
+                .keyboardShortcut("]", modifiers: [.option, .command])
 
             Button("Sound Levels Window") {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.soundLevels, appState: appState)
             }
-                .keyboardShortcut("=", modifiers: [.command])
+                .keyboardShortcut("'", modifiers: [.command])
 
             Button("Sound Effects Window") {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.soundEffects, appState: appState)
             }
-                .keyboardShortcut("'", modifiers: [.command])
+                .keyboardShortcut("=", modifiers: [.command])
 
             Button("Text Settings Window") {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.textSettings, appState: appState)
             }
+                .keyboardShortcut("t", modifiers: [.command])
 
             Button("Hide / Show Window Controls") {
                 appState.isChromeHiddenByToggle.toggle()

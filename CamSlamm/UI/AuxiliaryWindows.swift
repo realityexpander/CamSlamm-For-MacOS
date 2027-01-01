@@ -6112,6 +6112,8 @@ public struct LayerSizeSettingsWindowView: View {
         .onAppear {
             loadCurrentSelection(promptIfDirty: false)
             updatePanelTitle()
+            appState.isInSizeMode = true
+            appState.finishSizeModeHandler = { applyAndClose() }
             FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.sizeSettings) {
                 resolveUnsavedChangesIfNeeded()
                 return true
@@ -6130,16 +6132,26 @@ public struct LayerSizeSettingsWindowView: View {
             }
         }
         .onDisappear {
+            appState.isInSizeMode = false
+            appState.finishSizeModeHandler = nil
             FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.sizeSettings, handler: nil)
             FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.sizeSettings, handler: nil)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             guard let win = notification.object as? NSWindow,
                   win.identifier?.rawValue == CamSlammWindowID.sizeSettings else { return }
+            appState.isInSizeMode = true
+            appState.finishSizeModeHandler = { applyAndClose() }
             if !hasUnsavedChanges {
                 loadCurrentSelection(promptIfDirty: false, forceReloadSameLayer: true)
             }
             updatePanelTitle()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
+            guard let win = notification.object as? NSWindow,
+                  win.identifier?.rawValue == CamSlammWindowID.sizeSettings else { return }
+            appState.isInSizeMode = false
+            appState.finishSizeModeHandler = nil
         }
         .onChange(of: appState.selectedLayerID) { _, _ in
             loadCurrentSelection(promptIfDirty: true)
