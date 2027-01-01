@@ -3336,7 +3336,7 @@ public final class AppState {
             if imageLoader.cachedAsset(for: layer.id)?.isAnimatedGIF == true {
                 return true
             }
-            if let path = resolvedBookmarkPath(bookmark),
+            if let path = Self.outputFolderPath(for: bookmark),
                URL(fileURLWithPath: path).pathExtension.lowercased() == "gif" {
                 return true
             }
