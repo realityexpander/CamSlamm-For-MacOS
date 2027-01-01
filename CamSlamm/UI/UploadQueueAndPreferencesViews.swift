@@ -1171,6 +1171,10 @@ private struct UploadQueueItemInspector: View {
                 initialDescription: item.aiDraftDescription ?? item.description,
                 initialSynopsis: item.aiDraftSynopsis ?? item.thumbnailPromptConcept ?? "",
                 initialTranscript: item.transcript ?? "",
+                currentMetadataPrompt: { appState.effectiveMetadataDraftPrompt },
+                onSaveGlobalMetadataPrompt: { newPrompt in
+                    appState.setGlobalMetadataDraftPrompt(newPrompt)
+                },
                 onSetVideoTitle: { newTitle in
                     title = YouTubeTitleValidator.clamp(newTitle)
                 },
@@ -5276,6 +5280,39 @@ private struct QueueNumericStepperField: NSViewRepresentable {
     }
 }
 
+// MARK: - Resizable macOS Sheet Window Helper
+
+/// Enables interactive window resizing on macOS `.sheet(...)` modals while enforcing a minimum size.
+private struct ResizableSheetWindowAccessor: NSViewRepresentable {
+    let minSize: CGSize
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        let targetMinSize = minSize
+        Task { @MainActor [weak view] in
+            Self.configure(view?.window, minSize: targetMinSize)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        let targetMinSize = minSize
+        Task { @MainActor [weak nsView] in
+            Self.configure(nsView?.window, minSize: targetMinSize)
+        }
+    }
+
+    @MainActor
+    private static func configure(_ window: NSWindow?, minSize: CGSize) {
+        guard let window else { return }
+        if !window.styleMask.contains(.resizable) {
+            window.styleMask.insert(.resizable)
+        }
+        window.contentMinSize = minSize
+        window.minSize = minSize
+    }
+}
+
 // MARK: - AI Generated Metadata Draft Editor Modal
 
 private struct AIMetadataDraftEditorSheet: View {
@@ -5286,7 +5323,10 @@ private struct AIMetadataDraftEditorSheet: View {
     @State private var draftSynopsis: String
     @State private var draftTranscript: String
     @State private var statusBanner: String? = nil
+    @State private var showMetadataPromptEditor: Bool = false
 
+    let currentMetadataPrompt: () -> String
+    let onSaveGlobalMetadataPrompt: (String) -> Void
     let onSetVideoTitle: (String) -> Void
     let onSetVideoDescription: (String) -> Void
     let onAppendSynopsisToThumbnailPrompt: (String) -> Void
@@ -5300,6 +5340,8 @@ private struct AIMetadataDraftEditorSheet: View {
         initialDescription: String,
         initialSynopsis: String,
         initialTranscript: String,
+        currentMetadataPrompt: @escaping () -> String,
+        onSaveGlobalMetadataPrompt: @escaping (String) -> Void,
         onSetVideoTitle: @escaping (String) -> Void,
         onSetVideoDescription: @escaping (String) -> Void,
         onAppendSynopsisToThumbnailPrompt: @escaping (String) -> Void,
@@ -5309,6 +5351,8 @@ private struct AIMetadataDraftEditorSheet: View {
         _draftDescription = State(initialValue: initialDescription)
         _draftSynopsis = State(initialValue: initialSynopsis)
         _draftTranscript = State(initialValue: initialTranscript)
+        self.currentMetadataPrompt = currentMetadataPrompt
+        self.onSaveGlobalMetadataPrompt = onSaveGlobalMetadataPrompt
         self.onSetVideoTitle = onSetVideoTitle
         self.onSetVideoDescription = onSetVideoDescription
         self.onAppendSynopsisToThumbnailPrompt = onAppendSynopsisToThumbnailPrompt
@@ -5317,9 +5361,20 @@ private struct AIMetadataDraftEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(spacing: 8) {
                 Label("AI Generated Metadata Drafts", systemImage: "sparkles")
                     .font(.headline)
+
+                Button {
+                    showMetadataPromptEditor = true
+                } label: {
+                    Image(systemName: "gearshape")
+                        .symbolRenderingMode(.monochrome)
+                        .font(.body)
+                }
+                .buttonStyle(.borderless)
+                .help("Edit the global AI metadata generation prompt")
+
                 Spacer()
                 if let banner = statusBanner {
                     Text(banner)
@@ -5496,7 +5551,17 @@ private struct AIMetadataDraftEditorSheet: View {
             }
         }
         .padding(16)
-        .frame(minWidth: 640, minHeight: 620)
+        .frame(minWidth: 580, idealWidth: 680, minHeight: 520, idealHeight: 680)
+        .background(ResizableSheetWindowAccessor(minSize: CGSize(width: 580, height: 520)))
+        .sheet(isPresented: $showMetadataPromptEditor) {
+            AIMetadataPromptEditorSheet(
+                initialPrompt: currentMetadataPrompt(),
+                onApplyGlobally: { updatedPrompt in
+                    onSaveGlobalMetadataPrompt(updatedPrompt)
+                    statusBanner = "Saved global metadata generation prompt."
+                }
+            )
+        }
     }
 
     private func saveTextToFile(_ text: String, defaultFilename: String) {
@@ -5541,6 +5606,104 @@ private struct AIMetadataDraftEditorSheet: View {
                 statusBanner = "Load failed: \(error.localizedDescription)"
             }
         }
+    }
+}
+
+// MARK: - Global AI Metadata Generation Prompt Editor Modal
+
+private struct AIMetadataPromptEditorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let initialPrompt: String
+    let onApplyGlobally: (String) -> Void
+
+    @State private var draftPrompt: String
+    @State private var statusMessage: String? = nil
+
+    init(
+        initialPrompt: String,
+        onApplyGlobally: @escaping (String) -> Void
+    ) {
+        self.initialPrompt = initialPrompt
+        self.onApplyGlobally = onApplyGlobally
+        _draftPrompt = State(initialValue: initialPrompt)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("AI Metadata Generation Prompt (Global)", systemImage: "gearshape")
+                    .font(.headline)
+                Spacer()
+                if let status = statusMessage {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.yellow)
+                    .font(.callout)
+                Text("Editing this prompt may lead to unexpected results. If you have problems after editing, reset to the App Default prompt.")
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                Spacer()
+            }
+            .padding(10)
+            .background(Color.yellow.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.yellow.opacity(0.6), lineWidth: 1)
+            )
+
+            Text("Applies globally to all profiles. Placeholders: {{TRANSCRIPT}} and {{CHANNEL_CONTEXT}}.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            TextEditor(text: $draftPrompt)
+                .font(.system(.body, design: .monospaced))
+                .frame(maxWidth: .infinity, minHeight: 200, maxHeight: .infinity)
+                .padding(4)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.secondary.opacity(0.35), lineWidth: 1)
+                )
+
+            Divider()
+
+            HStack(spacing: 8) {
+                Button("Reset to App Default") {
+                    draftPrompt = BYOKMetadataDrafter.defaultMetadataPromptTemplate
+                    statusMessage = "Loaded App Default prompt."
+                }
+
+                Button("Revert") {
+                    draftPrompt = initialPrompt
+                    statusMessage = "Reverted to original prompt."
+                }
+                .disabled(draftPrompt == initialPrompt)
+
+                Spacer()
+
+                Button("Cancel") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("Apply Globally") {
+                    onApplyGlobally(draftPrompt)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 620, idealWidth: 680, minHeight: 420, idealHeight: 500)
+        .background(ResizableSheetWindowAccessor(minSize: CGSize(width: 620, height: 420)))
     }
 }
 
@@ -5596,13 +5759,15 @@ private struct AutoThumbnailPromptEditorSheet: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            ResizablePlainTextEditor(
-                text: $draftPrompt,
-                placeholder: "Enter Auto-Generate AI Thumbnail prompt script...",
-                initialHeight: 220,
-                minHeight: 140,
-                maxHeight: 480
-            )
+            TextEditor(text: $draftPrompt)
+                .font(.system(.body, design: .monospaced))
+                .frame(maxWidth: .infinity, minHeight: 160, maxHeight: .infinity)
+                .padding(4)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.secondary.opacity(0.35), lineWidth: 1)
+                )
 
             Divider()
 
@@ -5660,7 +5825,8 @@ private struct AutoThumbnailPromptEditorSheet: View {
             }
         }
         .padding(16)
-        .frame(minWidth: 660, minHeight: 400)
+        .frame(minWidth: 620, idealWidth: 680, minHeight: 380, idealHeight: 460)
+        .background(ResizableSheetWindowAccessor(minSize: CGSize(width: 620, height: 380)))
     }
 
     private func confirmAlert(message: String) -> Bool {

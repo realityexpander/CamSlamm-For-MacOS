@@ -59,6 +59,59 @@ public final class AppleSpeechTranscriptionService: TranscriptionService {
         return try await transcribeWithLegacyRecognizer(audioURL: extracted.url, locale: locale)
     }
 
+    /// Formats a video offset in seconds as `[MM:SS]` (or `[HH:MM:SS]` when `>= 1 hour`).
+    public static func formatTimestamp(_ seconds: TimeInterval) -> String {
+        let clamped = max(0, Int(seconds.isFinite ? seconds.rounded(.down) : 0))
+        let hours = clamped / 3600
+        let minutes = (clamped % 3600) / 60
+        let secs = clamped % 60
+        if hours > 0 {
+            return String(format: "[%02d:%02d:%02d]", hours, minutes, secs)
+        }
+        return String(format: "[%02d:%02d]", minutes, secs)
+    }
+
+    /// Groups `(timestamp, text)` speech segments into readable timestamped lines (`[MM:SS] ...`)
+    /// so both the Transcription viewer and the AI Metadata Draft prompt receive real video timestamps.
+    public static func formatTimestampedSegments(
+        _ segments: [(timestamp: TimeInterval, text: String)],
+        maxLineIntervalSeconds: TimeInterval = 15.0
+    ) -> String {
+        var lines: [String] = []
+        var currentStart: TimeInterval?
+        var currentTokens: [String] = []
+
+        func flush() {
+            guard let start = currentStart, !currentTokens.isEmpty else { return }
+            let joined = currentTokens.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !joined.isEmpty {
+                lines.append("\(formatTimestamp(start)) \(joined)")
+            }
+            currentStart = nil
+            currentTokens.removeAll(keepingCapacity: true)
+        }
+
+        for seg in segments {
+            let token = seg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !token.isEmpty else { continue }
+            if let start = currentStart {
+                let elapsed = seg.timestamp - start
+                let prevEndsSentence = currentTokens.last.map {
+                    $0.hasSuffix(".") || $0.hasSuffix("!") || $0.hasSuffix("?")
+                } ?? false
+                if elapsed >= maxLineIntervalSeconds || (prevEndsSentence && elapsed >= 8.0) {
+                    flush()
+                    currentStart = seg.timestamp
+                }
+            } else {
+                currentStart = seg.timestamp
+            }
+            currentTokens.append(token)
+        }
+        flush()
+        return lines.joined(separator: "\n")
+    }
+
     // MARK: - macOS 26.0+ SpeechAnalyzer Path
 
     @available(macOS 26.0, *)
@@ -76,16 +129,18 @@ public final class AppleSpeechTranscriptionService: TranscriptionService {
         let analyzer = SpeechAnalyzer(modules: [transcriber])
 
         let transcriptTask = Task<String, Error> {
-            var segments: [String] = []
+            var timedSegments: [(timestamp: TimeInterval, text: String)] = []
             for try await result in transcriber.results {
                 if result.isFinal {
                     let piece = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
                     if !piece.isEmpty {
-                        segments.append(piece)
+                        let startSecs = result.range.start.seconds
+                        let ts = startSecs.isFinite && startSecs >= 0 ? startSecs : 0
+                        timedSegments.append((timestamp: ts, text: piece))
                     }
                 }
             }
-            return segments.joined(separator: " ")
+            return Self.formatTimestampedSegments(timedSegments)
         }
 
         do {
@@ -141,7 +196,12 @@ public final class AppleSpeechTranscriptionService: TranscriptionService {
                     return true
                 }
                 if shouldResume {
-                    continuation.resume(returning: result.bestTranscription.formattedString)
+                    let segments = result.bestTranscription.segments.map {
+                        (timestamp: $0.timestamp, text: $0.substring)
+                    }
+                    let formatted = Self.formatTimestampedSegments(segments)
+                    let fallback = result.bestTranscription.formattedString
+                    continuation.resume(returning: formatted.isEmpty ? fallback : formatted)
                 }
             }
         }

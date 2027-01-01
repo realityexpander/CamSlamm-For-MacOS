@@ -3289,6 +3289,67 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertEqual(afterDeleteA.videoTagsPresets.map(\.id), [tagsA.id, tagsA2.id])
         XCTAssertEqual(afterDeleteA.videoDescriptionPresets.map(\.id), [descA.id, descA2.id])
     }
+
+    @MainActor
+    func testBuild62TimestampsGeminiModelAndGlobalMetadataPrompt() throws {
+        // 1. Transcription timestamp formatting ([MM:SS] and [HH:MM:SS])
+        XCTAssertEqual(AppleSpeechTranscriptionService.formatTimestamp(0), "[00:00]")
+        XCTAssertEqual(AppleSpeechTranscriptionService.formatTimestamp(85.4), "[01:25]")
+        XCTAssertEqual(AppleSpeechTranscriptionService.formatTimestamp(3723), "[01:02:03]")
+
+        let formatted = AppleSpeechTranscriptionService.formatTimestampedSegments([
+            (timestamp: 0.0, text: "Hello"),
+            (timestamp: 1.2, text: "everyone."),
+            (timestamp: 18.0, text: "Next"),
+            (timestamp: 19.5, text: "topic.")
+        ])
+        XCTAssertEqual(formatted, "[00:00] Hello everyone.\n[00:18] Next topic.")
+
+        // 2. Gemini default model updated off deprecated gemini-2.5-flash + fallback models present
+        XCTAssertEqual(BYOKMetadataDrafter.defaultGeminiModel, "gemini-3.5-flash-lite")
+        XCTAssertFalse(BYOKMetadataDrafter.fallbackGeminiModels.isEmpty)
+
+        // 3. Default prompt includes chapter timestamp instructions & custom prompt templating works with or without placeholder
+        let defaultPrompt = BYOKMetadataDrafter.buildPrompt(
+            transcript: "[00:00] Intro\n[01:10] Demo",
+            channelConfig: nil
+        )
+        XCTAssertTrue(defaultPrompt.contains("[00:00] Intro"))
+        XCTAssertTrue(defaultPrompt.contains("Chapters:"))
+
+        let customWithPlaceholder = BYOKMetadataDrafter.buildPrompt(
+            transcript: "[00:00] Hello",
+            channelConfig: nil,
+            customPromptTemplate: "Custom Header:\n{{TRANSCRIPT}}"
+        )
+        XCTAssertEqual(customWithPlaceholder, "Custom Header:\n[00:00] Hello")
+
+        let customWithoutPlaceholder = BYOKMetadataDrafter.buildPrompt(
+            transcript: "[00:00] Hello",
+            channelConfig: nil,
+            customPromptTemplate: "Always return strict JSON."
+        )
+        XCTAssertTrue(customWithoutPlaceholder.contains("Always return strict JSON."))
+        XCTAssertTrue(customWithoutPlaceholder.contains("[00:00] Hello"))
+
+        // 4. Global metadata prompt persists across profiles and resets cleanly to App Default
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild62Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        defer { state.setGlobalMetadataDraftPrompt(nil) }
+
+        state.setGlobalMetadataDraftPrompt("Global custom metadata prompt {{TRANSCRIPT}}")
+        XCTAssertEqual(state.globalMetadataDraftPrompt, "Global custom metadata prompt {{TRANSCRIPT}}")
+        XCTAssertEqual(state.effectiveMetadataDraftPrompt, "Global custom metadata prompt {{TRANSCRIPT}}")
+
+        // Resetting to App Default clears the override
+        state.setGlobalMetadataDraftPrompt(BYOKMetadataDrafter.defaultMetadataPromptTemplate)
+        XCTAssertNil(state.globalMetadataDraftPrompt)
+        XCTAssertEqual(state.effectiveMetadataDraftPrompt, BYOKMetadataDrafter.defaultMetadataPromptTemplate)
+    }
 }
 
 

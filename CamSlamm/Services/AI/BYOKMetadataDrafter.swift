@@ -105,6 +105,21 @@ public enum AIServiceError: Error, LocalizedError, Sendable, Equatable {
 // MARK: - BYOK Metadata Drafter (Gemini / OpenAI)
 
 public final class BYOKMetadataDrafter: Sendable {
+    public static let defaultGeminiModel = "gemini-3.5-flash-lite"
+    public static let fallbackGeminiModels = ["gemini-2.5-flash-lite", "gemini-2.0-flash"]
+
+    public static let defaultMetadataPromptTemplate: String = """
+    You are an expert YouTube producer. Using the timestamped video transcript below, return ONLY a single valid JSON object (no markdown fences, no commentary) with these exact keys:
+    - "title": concise, engaging YouTube title (max 80 characters, no angle brackets < or >)
+    - "description": clear 2-3 paragraph YouTube video description summarizing the key points, followed by a "Chapters:" section using YouTube timestamp format (e.g., "00:00 Intro", "01:25 Topic") derived directly from the [MM:SS] timestamps in the transcript (no angle brackets < or >)
+    - "tags": JSON array of 5 to 12 concise SEO tag strings
+    - "thumbnailConcept": vivid 1-2 sentence visual concept plus a punchy 2-4 word text hook for a 16:9 YouTube thumbnail
+    {{CHANNEL_CONTEXT}}
+
+    Transcript (with timestamps):
+    {{TRANSCRIPT}}
+    """
+
     public let geminiModel: String
     public let openAIModel: String
     private let apiKeyStorage: any APIKeyStorage
@@ -113,7 +128,7 @@ public final class BYOKMetadataDrafter: Sendable {
     public init(
         apiKeyStorage: any APIKeyStorage = KeychainAPIKeyStorage(),
         urlSession: URLSession = .shared,
-        geminiModel: String = "gemini-2.5-flash",
+        geminiModel: String = BYOKMetadataDrafter.defaultGeminiModel,
         openAIModel: String = "gpt-4o-mini"
     ) {
         self.apiKeyStorage = apiKeyStorage
@@ -130,7 +145,8 @@ public final class BYOKMetadataDrafter: Sendable {
     public func draftMetadata(
         fromTranscript transcript: String,
         provider: AIImageProvider,
-        channelConfig: YouTubeChannelConfig? = nil
+        channelConfig: YouTubeChannelConfig? = nil,
+        customPromptTemplate: String? = nil
     ) async throws -> DraftedVideoMetadata {
         let cleanedTranscript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanedTranscript.isEmpty else {
@@ -143,7 +159,11 @@ public final class BYOKMetadataDrafter: Sendable {
         }
 
         let excerpt = Self.condenseTranscript(cleanedTranscript, maxCharacters: 12_000)
-        let prompt = Self.buildPrompt(transcript: excerpt, channelConfig: channelConfig)
+        let prompt = Self.buildPrompt(
+            transcript: excerpt,
+            channelConfig: channelConfig,
+            customPromptTemplate: customPromptTemplate
+        )
 
         let rawJSONText: String
         switch provider {
@@ -199,25 +219,52 @@ public final class BYOKMetadataDrafter: Sendable {
         }
     }
 
-    // MARK: - Private Provider Calls
-
-    private static func buildPrompt(transcript: String, channelConfig: YouTubeChannelConfig?) -> String {
+    public static func buildPrompt(
+        transcript: String,
+        channelConfig: YouTubeChannelConfig?,
+        customPromptTemplate: String? = nil
+    ) -> String {
         let channelContext = channelConfig.map { "YouTube Channel: \($0.channelTitle)." } ?? ""
-        return """
-        You are an expert YouTube producer. Based on the video transcript below, return ONLY a strict JSON object with these exact keys:
-        - "title": concise, engaging YouTube title (max 80 characters)
-        - "description": clear 2-3 paragraph YouTube video description summarizing key points
-        - "tags": array of 5 to 12 concise SEO tags (strings)
-        - "thumbnailConcept": short visual concept & 2-4 word hook for a 16:9 YouTube thumbnail
-        \(channelContext)
+        let trimmedCustom = customPromptTemplate?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let template = trimmedCustom.isEmpty ? defaultMetadataPromptTemplate : trimmedCustom
 
-        Transcript:
-        \(transcript)
-        """
+        var rendered = template.replacingOccurrences(of: "{{CHANNEL_CONTEXT}}", with: channelContext)
+        if rendered.contains("{{TRANSCRIPT}}") {
+            rendered = rendered.replacingOccurrences(of: "{{TRANSCRIPT}}", with: transcript)
+        } else {
+            if !channelContext.isEmpty && !rendered.contains(channelContext) {
+                rendered += "\n\n\(channelContext)"
+            }
+            rendered += "\n\nTranscript (with timestamps):\n\(transcript)"
+        }
+        return rendered
     }
 
+    // MARK: - Private Provider Calls
+
     private func callGeminiTextAPI(prompt: String, apiKey: String) async throws -> String {
-        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/\(geminiModel):generateContent"
+        var candidateModels: [String] = [geminiModel]
+        for fallback in Self.fallbackGeminiModels where !candidateModels.contains(fallback) {
+            candidateModels.append(fallback)
+        }
+
+        var lastError: Error = AIServiceError.invalidResponse
+        for model in candidateModels {
+            do {
+                return try await callGeminiSingleModel(model: model, prompt: prompt, apiKey: apiKey)
+            } catch let serviceError as AIServiceError {
+                lastError = serviceError
+                if case .httpError(let status, _) = serviceError, status == 404 {
+                    continue
+                }
+                throw serviceError
+            }
+        }
+        throw lastError
+    }
+
+    private func callGeminiSingleModel(model: String, prompt: String, apiKey: String) async throws -> String {
+        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent"
         guard let url = URL(string: urlString) else { throw AIServiceError.invalidResponse }
 
         var request = URLRequest(url: url)

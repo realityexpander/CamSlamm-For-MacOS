@@ -225,7 +225,7 @@ final class Module4AITests: XCTestCase {
 
         Module4MockURLProtocol.setHandler { request in
             let url = request.url!
-            if url.path.contains("gemini-2.5-flash:generateContent") {
+            if url.path.contains("\(BYOKMetadataDrafter.defaultGeminiModel):generateContent") {
                 let innerJSON = #"{"title":"Zero-Server YouTube Studio","description":"Built with Swift 6.","tags":["camslamm","macos"],"thumbnailConcept":"ZERO SERVERS"}"#
                 let escaped = innerJSON.replacingOccurrences(of: "\"", with: "\\\"")
                 let body = #"{"candidates":[{"content":{"parts":[{"text":"\#(escaped)"}]}}]}"#

@@ -2920,7 +2920,8 @@ public final class AppState {
             profile: profile,
             providerOverride: activeProvider,
             transcriptionService: transcriptionService,
-            metadataDrafter: drafter
+            metadataDrafter: drafter,
+            customMetadataPromptTemplate: globalMetadataDraftPrompt
         )
 
         // Re-fetch latest profile flag in case user toggled the checkbox while transcription was running
@@ -2938,6 +2939,28 @@ public final class AppState {
             )
         }
         return updated
+    }
+
+    private static let globalMetadataDraftPromptKey = "com.camslamm.globalMetadataDraftPrompt.v1"
+
+    /// Globally persisted custom prompt template used by `BYOKMetadataDrafter` across all profiles (`nil` = app default).
+    public var globalMetadataDraftPrompt: String? {
+        let raw = defaults.string(forKey: Self.globalMetadataDraftPromptKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (raw?.isEmpty == false) ? raw : nil
+    }
+
+    public var effectiveMetadataDraftPrompt: String {
+        globalMetadataDraftPrompt ?? BYOKMetadataDrafter.defaultMetadataPromptTemplate
+    }
+
+    public func setGlobalMetadataDraftPrompt(_ prompt: String?) {
+        let trimmed = prompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty || trimmed == BYOKMetadataDrafter.defaultMetadataPromptTemplate.trimmingCharacters(in: .whitespacesAndNewlines) {
+            defaults.removeObject(forKey: Self.globalMetadataDraftPromptKey)
+        } else {
+            defaults.set(trimmed, forKey: Self.globalMetadataDraftPromptKey)
+        }
     }
 
     private static let globalAutoThumbnailPromptsKey = "com.camslamm.globalAutoThumbnailPrompts.v1"

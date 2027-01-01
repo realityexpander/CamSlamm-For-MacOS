@@ -379,6 +379,7 @@ public final class UploadQueueManager {
         providerOverride: AIImageProvider? = nil,
         transcriptionService: any TranscriptionService = AppleSpeechTranscriptionService(),
         metadataDrafter: BYOKMetadataDrafter? = nil,
+        customMetadataPromptTemplate: String? = nil,
         locale: Locale = .current
     ) async throws -> UploadQueueItem {
         guard let idx = items.firstIndex(where: { $0.id == itemID }) else {
@@ -414,7 +415,8 @@ public final class UploadQueueManager {
                 let drafted = try await metadataDrafter.draftMetadata(
                     fromTranscript: transcript,
                     provider: provider,
-                    channelConfig: profile.youtubeChannel
+                    channelConfig: profile.youtubeChannel,
+                    customPromptTemplate: customMetadataPromptTemplate
                 )
                 item.title = drafted.title
                 item.description = drafted.description
