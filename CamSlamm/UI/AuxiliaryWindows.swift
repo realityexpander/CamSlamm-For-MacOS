@@ -3,6 +3,7 @@ import AVFoundation
 import CoreImage
 import os
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - 1. Scenes Window
 
@@ -9111,6 +9112,26 @@ private struct LayerTransitionCarPreviewView: View {
 }
 
 public struct LayerTransitionsSettingsWindowView: View {
+    private struct CurveEditorRequest: Identifiable {
+        let id = UUID()
+        let phase: LayerTransitionPhase
+        let initialCurve: CubicBezierCurve
+        let effectKind: LayerTransitionEffectKind
+        let slideEdge: SlideEdge
+        let duration: TimeInterval
+    }
+
+    private enum CurvePresetDialogKind {
+        case save(phase: LayerTransitionPhase, curve: CubicBezierCurve, suggestedName: String)
+        case rename(phase: LayerTransitionPhase, preset: TransitionCurvePreset)
+        case delete(phase: LayerTransitionPhase, initialPresetID: UUID?)
+    }
+
+    private struct CurvePresetDialogRequest: Identifiable {
+        let id = UUID()
+        let kind: CurvePresetDialogKind
+    }
+
     @Bindable var appState: AppState
 
     @State private var snapshotLayer: VideoLayer?
@@ -9127,11 +9148,17 @@ public struct LayerTransitionsSettingsWindowView: View {
     @State private var outDuration: TimeInterval = LayerTransition.defaultDuration
     @State private var inEasing: TransitionEasing = .easeOut
     @State private var outEasing: TransitionEasing = .easeIn
+    @State private var inSelectedPresetID: UUID?
+    @State private var outSelectedPresetID: UUID?
 
     @State private var inPreviewStartTime: TimeInterval = Date().timeIntervalSinceReferenceDate
     @State private var outPreviewStartTime: TimeInterval = Date().timeIntervalSinceReferenceDate
     @State private var isPlayingInPreview: Bool = false
     @State private var isPlayingOutPreview: Bool = false
+
+    @State private var curveEditorRequest: CurveEditorRequest?
+    @State private var presetDialogRequest: CurvePresetDialogRequest?
+    @State private var lastImportedCurveName: String?
 
     @State private var isLoadingLayer: Bool = false
     @State private var isPromptingUnapplied: Bool = false
@@ -9155,6 +9182,12 @@ public struct LayerTransitionsSettingsWindowView: View {
 
     private var isDirty: Bool {
         draftIn != baselineIn || draftOut != baselineOut
+    }
+
+    private func activePreset(for phase: LayerTransitionPhase) -> TransitionCurvePreset? {
+        let selectedID = (phase == .in) ? inSelectedPresetID : outSelectedPresetID
+        guard let id = selectedID else { return nil }
+        return appState.transitionCurvePresets.first(where: { $0.id == id })
     }
 
     public var body: some View {
@@ -9187,6 +9220,7 @@ public struct LayerTransitionsSettingsWindowView: View {
                             slideEdge: inSlideEdge,
                             duration: inDuration,
                             easing: inEasing,
+                            activePreset: activePreset(for: .in),
                             previewStartTime: inPreviewStartTime,
                             isPlayingPreview: $isPlayingInPreview,
                             onEffectChanged: { newKind in
@@ -9228,18 +9262,8 @@ public struct LayerTransitionsSettingsWindowView: View {
                                     }
                                 }
                             },
-                            onEasingChanged: { newEasing in
-                                inEasing = newEasing
-                                if draftIn.effectKind != .none {
-                                    draftIn = LayerTransition.make(
-                                        kind: draftIn.effectKind,
-                                        edge: inSlideEdge,
-                                        duration: inDuration,
-                                        easing: newEasing
-                                    )
-                                    markDirtyAndEmitLive()
-                                    triggerPreview(phase: .in)
-                                }
+                            onEasingChanged: { newEasing, presetID in
+                                applyEasing(newEasing, presetID: presetID, phase: .in)
                             },
                             onReplay: {
                                 triggerPreview(phase: .in)
@@ -9253,6 +9277,7 @@ public struct LayerTransitionsSettingsWindowView: View {
                             slideEdge: outSlideEdge,
                             duration: outDuration,
                             easing: outEasing,
+                            activePreset: activePreset(for: .out),
                             previewStartTime: outPreviewStartTime,
                             isPlayingPreview: $isPlayingOutPreview,
                             onEffectChanged: { newKind in
@@ -9294,18 +9319,8 @@ public struct LayerTransitionsSettingsWindowView: View {
                                     }
                                 }
                             },
-                            onEasingChanged: { newEasing in
-                                outEasing = newEasing
-                                if draftOut.effectKind != .none {
-                                    draftOut = LayerTransition.make(
-                                        kind: draftOut.effectKind,
-                                        edge: outSlideEdge,
-                                        duration: outDuration,
-                                        easing: newEasing
-                                    )
-                                    markDirtyAndEmitLive()
-                                    triggerPreview(phase: .out)
-                                }
+                            onEasingChanged: { newEasing, presetID in
+                                applyEasing(newEasing, presetID: presetID, phase: .out)
                             },
                             onReplay: {
                                 triggerPreview(phase: .out)
@@ -9354,7 +9369,76 @@ public struct LayerTransitionsSettingsWindowView: View {
             }
         }
         .padding(16)
-        .frame(minWidth: 460, minHeight: 540)
+        .frame(minWidth: 480, minHeight: 560)
+        .sheet(item: $curveEditorRequest) { request in
+            CubicBezierCurveEditorSheet(
+                phase: request.phase,
+                initialCurve: request.initialCurve,
+                effectKind: request.effectKind,
+                slideEdge: request.slideEdge,
+                duration: request.duration,
+                onApply: { editedCurve in
+                    // Editing a custom curve sets the Custom Curve item to "Custom - Cubic-Bezier (A, B, C, D)".
+                    applyEasing(.custom(editedCurve), presetID: nil, phase: request.phase)
+                    curveEditorRequest = nil
+                },
+                onCancel: {
+                    curveEditorRequest = nil
+                }
+            )
+        }
+        .sheet(item: $presetDialogRequest) { request in
+            switch request.kind {
+            case .save(let phase, let curve, let suggestedName):
+                CurvePresetNameSheet(
+                    title: "Save Curve as Preset",
+                    message: "Enter a unique name for cubic-bezier(\(curve.formattedParameters)). Presets are saved globally across all profiles.",
+                    initialName: suggestedName,
+                    confirmLabel: "Save Preset",
+                    onSubmit: { rawName in
+                        let saved = try appState.saveTransitionCurvePreset(name: rawName, curve: curve)
+                        lastImportedCurveName = nil
+                        applyEasing(.custom(saved.curve), presetID: saved.id, phase: phase)
+                        presetDialogRequest = nil
+                    },
+                    onCancel: {
+                        presetDialogRequest = nil
+                    }
+                )
+            case .rename(_, let preset):
+                CurvePresetNameSheet(
+                    title: "Rename Curve Preset",
+                    message: "Enter a new unique name for \"\(preset.name)\".",
+                    initialName: preset.name,
+                    confirmLabel: "Rename",
+                    onSubmit: { rawName in
+                        _ = try appState.renameTransitionCurvePreset(id: preset.id, newName: rawName)
+                        presetDialogRequest = nil
+                    },
+                    onCancel: {
+                        presetDialogRequest = nil
+                    }
+                )
+            case .delete(_, let initialPresetID):
+                CurvePresetDeleteSheet(
+                    presets: appState.transitionCurvePresets,
+                    initialPresetID: initialPresetID,
+                    onDelete: { idToDelete in
+                        appState.deleteTransitionCurvePreset(id: idToDelete)
+                        if inSelectedPresetID == idToDelete {
+                            inSelectedPresetID = nil
+                        }
+                        if outSelectedPresetID == idToDelete {
+                            outSelectedPresetID = nil
+                        }
+                        presetDialogRequest = nil
+                    },
+                    onCancel: {
+                        presetDialogRequest = nil
+                    }
+                )
+            }
+        }
         .onAppear {
             if let initial = activeSelectedLayer {
                 loadLayer(initial.layer, scope: initial.scope)
@@ -9383,6 +9467,121 @@ public struct LayerTransitionsSettingsWindowView: View {
         }
     }
 
+    private func applyEasing(_ newEasing: TransitionEasing, presetID: UUID?, phase: LayerTransitionPhase) {
+        switch phase {
+        case .in:
+            inEasing = newEasing
+            inSelectedPresetID = presetID
+            if draftIn.effectKind != .none {
+                draftIn = LayerTransition.make(
+                    kind: draftIn.effectKind,
+                    edge: inSlideEdge,
+                    duration: inDuration,
+                    easing: newEasing
+                )
+                markDirtyAndEmitLive()
+                triggerPreview(phase: .in)
+            }
+        case .out:
+            outEasing = newEasing
+            outSelectedPresetID = presetID
+            if draftOut.effectKind != .none {
+                draftOut = LayerTransition.make(
+                    kind: draftOut.effectKind,
+                    edge: outSlideEdge,
+                    duration: outDuration,
+                    easing: newEasing
+                )
+                markDirtyAndEmitLive()
+                triggerPreview(phase: .out)
+            }
+        }
+    }
+
+    private func openCurveEditor(for phase: LayerTransitionPhase) {
+        let easing = (phase == .in) ? inEasing : outEasing
+        let transition = (phase == .in) ? draftIn : draftOut
+        let edge = (phase == .in) ? inSlideEdge : outSlideEdge
+        let duration = (phase == .in) ? inDuration : outDuration
+        curveEditorRequest = CurveEditorRequest(
+            phase: phase,
+            initialCurve: easing.controlPoints,
+            effectKind: transition.effectKind == .none ? .slide : transition.effectKind,
+            slideEdge: edge,
+            duration: max(0.20, duration)
+        )
+    }
+
+    private func loadCurveFromFile(for phase: LayerTransitionPhase) {
+        let panel = NSOpenPanel()
+        panel.title = "Load Transition Curve from File"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        var contentTypes: [UTType] = [.json, .plainText]
+        if let customType = UTType(filenameExtension: TransitionCurvePresetFile.fileExtension) {
+            contentTypes.insert(customType, at: 0)
+        }
+        panel.allowedContentTypes = contentTypes
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let loaded = try appState.importTransitionCurveFile(from: url)
+            lastImportedCurveName = loaded.name
+            let matched = appState.transitionCurvePresets.first {
+                $0.name.lowercased() == loaded.name.lowercased() && $0.curve.approximatelyEquals(loaded.curve)
+            }
+            applyEasing(.custom(loaded.curve), presetID: matched?.id, phase: phase)
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Unable to Load Curve File"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
+    }
+
+    private func saveCurveToFile(for phase: LayerTransitionPhase) {
+        let easing = (phase == .in) ? inEasing : outEasing
+        let preset = activePreset(for: phase)
+        let defaultName = preset?.name ?? (easing.isCustom ? "Custom Curve" : easing.displayName)
+        let sanitized = defaultName
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let filenameBase = sanitized.isEmpty ? "CustomCurve" : sanitized
+
+        let panel = NSSavePanel()
+        panel.title = "Save Transition Curve to File"
+        panel.nameFieldStringValue = "\(filenameBase).\(TransitionCurvePresetFile.fileExtension)"
+        if let customType = UTType(filenameExtension: TransitionCurvePresetFile.fileExtension) {
+            panel.allowedContentTypes = [customType]
+        } else {
+            panel.allowedContentTypes = [.json]
+        }
+        panel.canCreateDirectories = true
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try appState.exportTransitionCurveFile(name: defaultName, curve: easing.controlPoints, to: url)
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Unable to Save Curve File"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
+    }
+
+    private func curveMenuDisplayTitle(easing: TransitionEasing, activePreset: TransitionCurvePreset?) -> String {
+        if let preset = activePreset {
+            return preset.name
+        }
+        return easing.displayName
+    }
+
     @ViewBuilder
     private func transitionSection(
         title: String,
@@ -9391,25 +9590,28 @@ public struct LayerTransitionsSettingsWindowView: View {
         slideEdge: SlideEdge,
         duration: TimeInterval,
         easing: TransitionEasing,
+        activePreset: TransitionCurvePreset?,
         previewStartTime: TimeInterval,
         isPlayingPreview: Binding<Bool>,
         onEffectChanged: @escaping (LayerTransitionEffectKind) -> Void,
         onSlideEdgeChanged: @escaping (SlideEdge) -> Void,
         onDurationChanged: @escaping (TimeInterval, Bool) -> Void,
-        onEasingChanged: @escaping (TransitionEasing) -> Void,
+        onEasingChanged: @escaping (TransitionEasing, UUID?) -> Void,
         onReplay: @escaping () -> Void
     ) -> some View {
         let effectKind = transition.effectKind
         let isEffectNone = (effectKind == .none)
+        let menuTitle = curveMenuDisplayTitle(easing: easing, activePreset: activePreset)
 
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                Text(sectionSummaryBadge(transition: transition, phase: phase))
+                Text(sectionSummaryBadge(transition: transition, phase: phase, activePreset: activePreset))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
 
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
@@ -9487,20 +9689,136 @@ public struct LayerTransitionsSettingsWindowView: View {
                         .frame(width: 112, alignment: .trailing)
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Picker("", selection: Binding(
-                            get: { easing },
-                            set: { onEasingChanged($0) }
-                        )) {
-                            ForEach(TransitionEasing.allCases, id: \.self) { curve in
-                                Text(curve.displayName).tag(curve)
+                        HStack(spacing: 6) {
+                            Menu {
+                                // Built-in curves
+                                ForEach(TransitionEasing.allCases, id: \.self) { builtIn in
+                                    Button {
+                                        onEasingChanged(builtIn, nil)
+                                    } label: {
+                                        HStack {
+                                            Text(builtIn.displayName)
+                                            if activePreset == nil && easing == builtIn {
+                                                Image(systemName: "checkmark")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Custom curve entry when active and not bound to a named preset
+                                if easing.isCustom && activePreset == nil {
+                                    Divider()
+                                    Button {
+                                        onEasingChanged(easing, nil)
+                                    } label: {
+                                        HStack {
+                                            Text(easing.displayName)
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+
+                                // Saved Global Named Presets
+                                if !appState.transitionCurvePresets.isEmpty {
+                                    Divider()
+                                    ForEach(appState.transitionCurvePresets) { preset in
+                                        Button {
+                                            onEasingChanged(.custom(preset.curve), preset.id)
+                                        } label: {
+                                            HStack {
+                                                Text(preset.name)
+                                                if activePreset?.id == preset.id {
+                                                    Image(systemName: "checkmark")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Divider()
+
+                                Button("Save Curve as Preset...") {
+                                    let suggested = lastImportedCurveName ?? activePreset?.name ?? ""
+                                    presetDialogRequest = CurvePresetDialogRequest(
+                                        kind: .save(phase: phase, curve: easing.controlPoints, suggestedName: suggested)
+                                    )
+                                }
+
+                                Button("Rename Curve...") {
+                                    if let preset = activePreset {
+                                        presetDialogRequest = CurvePresetDialogRequest(
+                                            kind: .rename(phase: phase, preset: preset)
+                                        )
+                                    }
+                                }
+                                .disabled(activePreset == nil)
+
+                                Button("Delete Curve Preset...") {
+                                    presetDialogRequest = CurvePresetDialogRequest(
+                                        kind: .delete(
+                                            phase: phase,
+                                            initialPresetID: activePreset?.id ?? appState.transitionCurvePresets.first?.id
+                                        )
+                                    )
+                                }
+                                .disabled(appState.transitionCurvePresets.isEmpty)
+
+                                Divider()
+
+                                Button("Load Curve from file...") {
+                                    loadCurveFromFile(for: phase)
+                                }
+
+                                Button("Save Curve to file...") {
+                                    saveCurveToFile(for: phase)
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(menuTitle)
+                                        .font(.subheadline)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 4)
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .frame(minWidth: 230, maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .fill(Color(nsColor: .controlBackgroundColor))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .strokeBorder(Color.secondary.opacity(0.35), lineWidth: 1)
+                                )
                             }
+                            .menuStyle(.borderlessButton)
+                            .disabled(isEffectNone)
+                            .opacity(isEffectNone ? 0.5 : 1.0)
+
+                            Button {
+                                openCurveEditor(for: phase)
+                            } label: {
+                                Image(systemName: "gearshape")
+                                    .symbolRenderingMode(.monochrome)
+                                    .font(.subheadline)
+                                    .foregroundStyle(isEffectNone ? Color.secondary.opacity(0.4) : Color.primary)
+                                    .frame(width: 24, height: 24)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .fill(Color.secondary.opacity(0.12))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isEffectNone)
+                            .help("Edit Custom Cubic-Bezier Curve…")
                         }
-                        .labelsHidden()
-                        .frame(width: 190)
-                        .disabled(isEffectNone)
 
                         if !isEffectNone {
-                            Text(easing.summaryDescription)
+                            Text(activePreset.map { "Preset \"\($0.name)\" • cubic-bezier(\($0.curve.formattedParameters))" } ?? easing.summaryDescription)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
@@ -9528,17 +9846,22 @@ public struct LayerTransitionsSettingsWindowView: View {
         )
     }
 
-    private func sectionSummaryBadge(transition: LayerTransition, phase: LayerTransitionPhase) -> String {
+    private func sectionSummaryBadge(
+        transition: LayerTransition,
+        phase: LayerTransitionPhase,
+        activePreset: TransitionCurvePreset?
+    ) -> String {
         guard transition.isActive else { return "None (Instant)" }
         let dur = LayerTransition.formatDuration(transition.effectiveDuration)
+        let curveLabel = activePreset?.name ?? transition.easing.displayName
         switch transition.effectKind {
         case .none:
             return "None (Instant)"
         case .fade:
-            return "Fade • \(dur)s • \(transition.easing.displayName)"
+            return "Fade • \(dur)s • \(curveLabel)"
         case .slide:
             let dir = phase == .in ? "In From \(transition.slideEdge.displayName)" : "Out To \(transition.slideEdge.displayName)"
-            return "Slide \(dir) • \(dur)s • \(transition.easing.displayName)"
+            return "Slide \(dir) • \(dur)s • \(curveLabel)"
         }
     }
 
@@ -9550,6 +9873,10 @@ public struct LayerTransitionsSettingsWindowView: View {
             return true
         }
         FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.layerTransitions) { event in
+            // Let modal sheets handle their own Escape / Return shortcuts.
+            if curveEditorRequest != nil || presetDialogRequest != nil {
+                return false
+            }
             let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if event.keyCode == 53 && flags.isEmpty {
                 discardAndClose()
@@ -9628,12 +9955,14 @@ public struct LayerTransitionsSettingsWindowView: View {
         }
         inDuration = enter.isActive ? LayerTransition.clampDuration(enter.effectiveDuration) : LayerTransition.defaultDuration
         inEasing = enter.effectKind == .none ? .easeOut : enter.easing
+        inSelectedPresetID = appState.matchingTransitionCurvePreset(for: inEasing)?.id
 
         if exit.effectKind == .slide {
             outSlideEdge = exit.slideEdge
         }
         outDuration = exit.isActive ? LayerTransition.clampDuration(exit.effectiveDuration) : LayerTransition.defaultDuration
         outEasing = exit.effectKind == .none ? .easeIn : exit.easing
+        outSelectedPresetID = appState.matchingTransitionCurvePreset(for: outEasing)?.id
     }
 
     private func updatePanelTitle() {
@@ -9708,4 +10037,579 @@ public struct LayerTransitionsSettingsWindowView: View {
         appState.updateLayer(updated, scope: snapshotScope, persist: false)
     }
 }
+
+// MARK: - Interactive Cubic-Bezier Curve Editor & Curve Preset Sheets
+
+private struct BezierCoordinateTextField: NSViewRepresentable {
+    let value: Double
+    let isX: Bool
+    let onChange: (Double, Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.delegate = context.coordinator
+        field.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        field.alignment = .right
+        field.bezelStyle = .roundedBezel
+        field.isBordered = true
+        field.lineBreakMode = .byClipping
+        field.usesSingleLineMode = true
+        field.stringValue = String(format: "%.2f", value)
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        let formatted = String(format: "%.2f", value)
+        if nsView.currentEditor() == nil {
+            if nsView.stringValue != formatted {
+                nsView.stringValue = formatted
+            }
+        } else if context.coordinator.didJustStepWithArrow,
+                  let editor = nsView.currentEditor() {
+            nsView.stringValue = formatted
+            editor.string = formatted
+            context.coordinator.didJustStepWithArrow = false
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: BezierCoordinateTextField
+        var didJustStepWithArrow: Bool = false
+
+        init(parent: BezierCoordinateTextField) {
+            self.parent = parent
+        }
+
+        private func commitParsedValue(from raw: String, field: NSTextField) {
+            if let parsed = CubicBezierCurve.parseCoordinate(raw, isX: parent.isX) {
+                let formatted = String(format: "%.2f", parsed)
+                field.stringValue = formatted
+                parent.onChange(parsed, true)
+            } else {
+                field.stringValue = String(format: "%.2f", parent.value)
+            }
+        }
+
+        private func step(up: Bool, shiftHeld: Bool, field: NSTextField) {
+            let base = CubicBezierCurve.parseCoordinate(field.stringValue, isX: parent.isX) ?? parent.value
+            let next = CubicBezierCurve.stepCoordinate(base, up: up, shiftHeld: shiftHeld, isX: parent.isX)
+            let formatted = String(format: "%.2f", next)
+            didJustStepWithArrow = true
+            field.stringValue = formatted
+            field.currentEditor()?.string = formatted
+            parent.onChange(next, true)
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField,
+                  let parsed = CubicBezierCurve.parseCoordinate(field.stringValue, isX: parent.isX) else { return }
+            if abs(parsed - parent.value) > 0.0001 {
+                parent.onChange(parsed, false)
+            }
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            commitParsedValue(from: field.stringValue, field: field)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard let field = control as? NSTextField else { return false }
+            let shiftHeld = NSEvent.modifierFlags.contains(.shift)
+            switch commandSelector {
+            case #selector(NSResponder.moveUp(_:)),
+                 #selector(NSResponder.moveUpAndModifySelection(_:)):
+                step(up: true, shiftHeld: shiftHeld, field: field)
+                return true
+            case #selector(NSResponder.moveDown(_:)),
+                 #selector(NSResponder.moveDownAndModifySelection(_:)):
+                step(up: false, shiftHeld: shiftHeld, field: field)
+                return true
+            case #selector(NSResponder.insertNewline(_:)):
+                commitParsedValue(from: field.stringValue, field: field)
+                return false
+            default:
+                return false
+            }
+        }
+    }
+}
+
+/// Interactive 2D cubic-bezier graph with fixed endpoints `(0, 0)` / `(1, 1)` and 2 draggable handles
+/// `P1 (A, B)` & `P2 (C, D)` supporting overshoot headroom (`y ∈ [-1.0, 2.0]`).
+private struct CubicBezierGraphCanvas: View {
+    @Binding var curve: CubicBezierCurve
+    let onDragEnded: () -> Void
+
+    @State private var activeHandle: Int? = nil
+
+    private let minY: Double = CubicBezierCurve.minY // -1.0
+    private let maxY: Double = CubicBezierCurve.maxY // +2.0
+    private let paddingX: CGFloat = 28
+    private let paddingY: CGFloat = 18
+
+    private func screenPoint(x: Double, y: Double, in size: CGSize) -> CGPoint {
+        let plotW = max(1, size.width - paddingX * 2)
+        let plotH = max(1, size.height - paddingY * 2)
+        let px = paddingX + CGFloat(x) * plotW
+        let normalizedY = (y - minY) / (maxY - minY)
+        let py = paddingY + CGFloat(1.0 - normalizedY) * plotH
+        return CGPoint(x: px, y: py)
+    }
+
+    private func curveCoordinates(for location: CGPoint, in size: CGSize) -> (x: Double, y: Double) {
+        let plotW = max(1, size.width - paddingX * 2)
+        let plotH = max(1, size.height - paddingY * 2)
+        let rawX = Double((location.x - paddingX) / plotW)
+        let rawNormY = 1.0 - Double((location.y - paddingY) / plotH)
+        let rawY = minY + rawNormY * (maxY - minY)
+        return (
+            CubicBezierCurve.clampX(CubicBezierCurve.roundHundredths(rawX)),
+            CubicBezierCurve.clampY(CubicBezierCurve.roundHundredths(rawY))
+        )
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let size = geo.size
+            let p0 = screenPoint(x: 0, y: 0, in: size)
+            let p1 = screenPoint(x: curve.x1, y: curve.y1, in: size)
+            let p2 = screenPoint(x: curve.x2, y: curve.y2, in: size)
+            let p3 = screenPoint(x: 1, y: 1, in: size)
+            let unitTopLeft = screenPoint(x: 0, y: 1, in: size)
+            let unitBottomRight = screenPoint(x: 1, y: 0, in: size)
+            let unitRect = CGRect(
+                x: unitTopLeft.x,
+                y: unitTopLeft.y,
+                width: max(0, unitBottomRight.x - unitTopLeft.x),
+                height: max(0, unitBottomRight.y - unitTopLeft.y)
+            )
+
+            ZStack(alignment: .topLeading) {
+                Color(red: 0.08, green: 0.09, blue: 0.12)
+
+                // Shaded [0, 1] x [0, 1] normal range box (above = Overshoot, below = Anticipation)
+                Rectangle()
+                    .fill(Color.white.opacity(0.05))
+                    .frame(width: unitRect.width, height: unitRect.height)
+                    .position(x: unitRect.midX, y: unitRect.midY)
+
+                // Grid lines & diagonal linear reference
+                Path { path in
+                    // Horizontal lines at y = 1.0 and y = 0.0
+                    path.move(to: CGPoint(x: paddingX, y: unitTopLeft.y))
+                    path.addLine(to: CGPoint(x: size.width - paddingX, y: unitTopLeft.y))
+                    path.move(to: CGPoint(x: paddingX, y: unitBottomRight.y))
+                    path.addLine(to: CGPoint(x: size.width - paddingX, y: unitBottomRight.y))
+                    // Vertical lines at x = 0.0, 0.5, 1.0
+                    for gx in [0.0, 0.5, 1.0] {
+                        let topPt = screenPoint(x: gx, y: maxY, in: size)
+                        let botPt = screenPoint(x: gx, y: minY, in: size)
+                        path.move(to: topPt)
+                        path.addLine(to: botPt)
+                    }
+                }
+                .stroke(Color.white.opacity(0.16), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+
+                // Linear diagonal reference
+                Path { path in
+                    path.move(to: p0)
+                    path.addLine(to: p3)
+                }
+                .stroke(Color.white.opacity(0.14), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
+                // Zone captions
+                Text("Overshoot (> 1.0)")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.38))
+                    .position(x: paddingX + 52, y: (paddingY + unitTopLeft.y) * 0.5)
+
+                Text("Anticipation (< 0.0)")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.38))
+                    .position(x: paddingX + 58, y: (unitBottomRight.y + size.height - paddingY) * 0.5)
+
+                // Handle tangent lines
+                Path { path in
+                    path.move(to: p0)
+                    path.addLine(to: p1)
+                }
+                .stroke(Color.cyan.opacity(0.75), lineWidth: 1.5)
+
+                Path { path in
+                    path.move(to: p3)
+                    path.addLine(to: p2)
+                }
+                .stroke(Color.orange.opacity(0.75), lineWidth: 1.5)
+
+                // Sampled cubic-bezier curve
+                Path { path in
+                    let steps = 64
+                    for i in 0...steps {
+                        let u = Double(i) / Double(steps)
+                        let pt = curve.samplePoint(at: u)
+                        let sp = screenPoint(x: Double(pt.x), y: Double(pt.y), in: size)
+                        if i == 0 {
+                            path.move(to: sp)
+                        } else {
+                            path.addLine(to: sp)
+                        }
+                    }
+                }
+                .stroke(Color(red: 0.25, green: 0.65, blue: 1.0), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+
+                // Fixed endpoints (0, 0) & (1, 1)
+                Circle()
+                    .fill(Color.white)
+                    .overlay(Circle().stroke(Color.black.opacity(0.6), lineWidth: 1.5))
+                    .frame(width: 9, height: 9)
+                    .position(p0)
+
+                Circle()
+                    .fill(Color.white)
+                    .overlay(Circle().stroke(Color.black.opacity(0.6), lineWidth: 1.5))
+                    .frame(width: 9, height: 9)
+                    .position(p3)
+
+                // Draggable Handle P1 (A, B)
+                Circle()
+                    .fill(Color.cyan)
+                    .overlay(Circle().stroke(Color.white, lineWidth: activeHandle == 1 ? 2.5 : 1.5))
+                    .frame(width: 14, height: 14)
+                    .shadow(radius: 2)
+                    .position(p1)
+
+                // Draggable Handle P2 (C, D)
+                Circle()
+                    .fill(Color.orange)
+                    .overlay(Circle().stroke(Color.white, lineWidth: activeHandle == 2 ? 2.5 : 1.5))
+                    .frame(width: 14, height: 14)
+                    .shadow(radius: 2)
+                    .position(p2)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        if activeHandle == nil {
+                            let d1 = hypot(value.startLocation.x - p1.x, value.startLocation.y - p1.y)
+                            let d2 = hypot(value.startLocation.x - p2.x, value.startLocation.y - p2.y)
+                            activeHandle = (d1 <= d2) ? 1 : 2
+                        }
+                        let coords = curveCoordinates(for: value.location, in: size)
+                        if activeHandle == 1 {
+                            curve = CubicBezierCurve(x1: coords.x, y1: coords.y, x2: curve.x2, y2: curve.y2)
+                        } else if activeHandle == 2 {
+                            curve = CubicBezierCurve(x1: curve.x1, y1: curve.y1, x2: coords.x, y2: coords.y)
+                        }
+                    }
+                    .onEnded { _ in
+                        activeHandle = nil
+                        onDragEnded()
+                    }
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.secondary.opacity(0.35), lineWidth: 1)
+            )
+        }
+        .frame(height: 220)
+    }
+}
+
+private struct CubicBezierCurveEditorSheet: View {
+    let phase: LayerTransitionPhase
+    let initialCurve: CubicBezierCurve
+    let effectKind: LayerTransitionEffectKind
+    let slideEdge: SlideEdge
+    let duration: TimeInterval
+    let onApply: (CubicBezierCurve) -> Void
+    let onCancel: () -> Void
+
+    @State private var draftCurve: CubicBezierCurve
+    @State private var previewStartTime: TimeInterval = Date().timeIntervalSinceReferenceDate
+    @State private var isPlayingPreview: Bool = true
+
+    init(
+        phase: LayerTransitionPhase,
+        initialCurve: CubicBezierCurve,
+        effectKind: LayerTransitionEffectKind,
+        slideEdge: SlideEdge,
+        duration: TimeInterval,
+        onApply: @escaping (CubicBezierCurve) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.phase = phase
+        self.initialCurve = initialCurve
+        self.effectKind = effectKind
+        self.slideEdge = slideEdge
+        self.duration = duration
+        self.onApply = onApply
+        self.onCancel = onCancel
+        self._draftCurve = State(initialValue: initialCurve)
+    }
+
+    private var previewTransition: LayerTransition {
+        LayerTransition.make(
+            kind: effectKind == .none ? .slide : effectKind,
+            edge: slideEdge,
+            duration: max(0.25, duration),
+            easing: .custom(draftCurve)
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Custom Cubic-Bezier Curve")
+                        .font(.headline)
+                    Text("\(phase == .in ? "In Transition" : "Out Transition") • Custom - Cubic-Bezier (\(draftCurve.formattedParameters))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            // Quick starting curve seeds
+            HStack(spacing: 6) {
+                Text("Start from:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ForEach(TransitionEasing.allCases, id: \.self) { preset in
+                    Button(preset.displayName) {
+                        draftCurve = preset.controlPoints
+                        triggerPreview()
+                    }
+                    .controlSize(.mini)
+                }
+            }
+
+            CubicBezierGraphCanvas(curve: $draftCurve) {
+                triggerPreview()
+            }
+
+            // 4 Cubic-Bezier numeric control inputs (A, B, C, D)
+            HStack(spacing: 12) {
+                coordinateField(label: "A (x1)", color: Color.cyan, value: draftCurve.x1, isX: true) { newVal, replay in
+                    draftCurve = CubicBezierCurve(x1: newVal, y1: draftCurve.y1, x2: draftCurve.x2, y2: draftCurve.y2)
+                    if replay { triggerPreview() }
+                }
+                coordinateField(label: "B (y1)", color: Color.cyan, value: draftCurve.y1, isX: false) { newVal, replay in
+                    draftCurve = CubicBezierCurve(x1: draftCurve.x1, y1: newVal, x2: draftCurve.x2, y2: draftCurve.y2)
+                    if replay { triggerPreview() }
+                }
+                coordinateField(label: "C (x2)", color: Color.orange, value: draftCurve.x2, isX: true) { newVal, replay in
+                    draftCurve = CubicBezierCurve(x1: draftCurve.x1, y1: draftCurve.y1, x2: newVal, y2: draftCurve.y2)
+                    if replay { triggerPreview() }
+                }
+                coordinateField(label: "D (y2)", color: Color.orange, value: draftCurve.y2, isX: false) { newVal, replay in
+                    draftCurve = CubicBezierCurve(x1: draftCurve.x1, y1: draftCurve.y1, x2: draftCurve.x2, y2: newVal)
+                    if replay { triggerPreview() }
+                }
+            }
+
+            Text("Drag P1 (cyan) & P2 (orange) handles or edit A–D (A/C: 0.00…1.00, B/D: -1.00…2.00 for overshoot). ↑/↓ ±0.01, ⇧↑/⇧↓ ±0.10.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+
+            LayerTransitionCarPreviewView(
+                transition: previewTransition,
+                phase: phase,
+                startTime: previewStartTime,
+                isPlaying: $isPlayingPreview,
+                onReplay: { triggerPreview() }
+            )
+
+            Divider()
+
+            HStack(spacing: 8) {
+                Button("Reset") {
+                    draftCurve = initialCurve
+                    triggerPreview()
+                }
+                .disabled(draftCurve == initialCurve)
+
+                Spacer()
+
+                Button("Cancel") {
+                    onCancel()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("Apply") {
+                    onApply(draftCurve)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 500)
+        .onAppear {
+            triggerPreview()
+        }
+    }
+
+    @ViewBuilder
+    private func coordinateField(
+        label: String,
+        color: Color,
+        value: Double,
+        isX: Bool,
+        onChange: @escaping (Double, Bool) -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(color)
+                    .frame(width: 7, height: 7)
+                Text(label)
+                    .font(.caption.weight(.medium))
+            }
+            BezierCoordinateTextField(value: value, isX: isX, onChange: onChange)
+                .frame(height: 22)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func triggerPreview() {
+        previewStartTime = Date().timeIntervalSinceReferenceDate
+        isPlayingPreview = true
+    }
+}
+
+private struct CurvePresetNameSheet: View {
+    let title: String
+    let message: String
+    let confirmLabel: String
+    let onSubmit: (String) throws -> Void
+    let onCancel: () -> Void
+
+    @State private var nameText: String
+    @State private var errorMessage: String?
+
+    init(
+        title: String,
+        message: String,
+        initialName: String,
+        confirmLabel: String,
+        onSubmit: @escaping (String) throws -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.title = title
+        self.message = message
+        self.confirmLabel = confirmLabel
+        self.onSubmit = onSubmit
+        self.onCancel = onCancel
+        self._nameText = State(initialValue: initialName)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title)
+                .font(.headline)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            TextField("Curve Preset Name", text: $nameText)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    attemptSubmit()
+                }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(Color.red)
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    onCancel()
+                }
+                .keyboardShortcut(.cancelAction)
+                Button(confirmLabel) {
+                    attemptSubmit()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 360)
+    }
+
+    private func attemptSubmit() {
+        do {
+            try onSubmit(nameText)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct CurvePresetDeleteSheet: View {
+    let presets: [TransitionCurvePreset]
+    let onDelete: (UUID) -> Void
+    let onCancel: () -> Void
+
+    @State private var selectedID: UUID?
+
+    init(
+        presets: [TransitionCurvePreset],
+        initialPresetID: UUID?,
+        onDelete: @escaping (UUID) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.presets = presets
+        self.onDelete = onDelete
+        self.onCancel = onCancel
+        self._selectedID = State(initialValue: initialPresetID ?? presets.first?.id)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Delete Curve Preset")
+                .font(.headline)
+            Text("Choose a global transition curve preset to delete. Existing layers using these coordinates will keep their custom curve values.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Picker("Preset", selection: $selectedID) {
+                ForEach(presets) { preset in
+                    Text("\(preset.name) (\(preset.curve.formattedParameters))").tag(Optional(preset.id))
+                }
+            }
+            .labelsHidden()
+
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    onCancel()
+                }
+                .keyboardShortcut(.cancelAction)
+                Button("Delete", role: .destructive) {
+                    if let id = selectedID {
+                        onDelete(id)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(selectedID == nil)
+            }
+        }
+        .padding(16)
+        .frame(width: 380)
+    }
+}
+
 

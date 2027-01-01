@@ -5,6 +5,23 @@ import os
 // MARK: - Transition Easing Math
 
 public extension CubicBezierCurve {
+    /// Samples the parametric cubic-bezier point `(x(u), y(u))` for `u` in `0.0 ... 1.0`
+    /// (used by the interactive Cubic-Bezier Curve Editor graph).
+    func samplePoint(at u: Double) -> CGPoint {
+        let clampedU = max(0.0, min(1.0, u))
+        let cx = 3.0 * x1
+        let bx = 3.0 * (x2 - x1) - cx
+        let ax = 1.0 - cx - bx
+
+        let cy = 3.0 * y1
+        let by = 3.0 * (y2 - y1) - cy
+        let ay = 1.0 - cy - by
+
+        let x = ((ax * clampedU + bx) * clampedU + cx) * clampedU
+        let y = ((ay * clampedU + by) * clampedU + cy) * clampedU
+        return CGPoint(x: x, y: y)
+    }
+
     /// Evaluates the CSS `cubic-bezier(x1, y1, x2, y2)` curve at normalized time `t` in `0.0 ... 1.0`
     /// using Newton-Raphson iteration with a guaranteed-convergence bisection fallback.
     /// Output `y` is intentionally NOT clamped to `0.0 ... 1.0` so Overshoot (Back) and custom

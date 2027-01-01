@@ -2635,5 +2635,111 @@ final class Module5WorkspaceTests: XCTestCase {
         // 6. Sticky Layer Transitions panel registered in FloatingPanelManager
         XCTAssertTrue(FloatingPanelManager.shared.isFloatingPanel(CamSlammWindowID.layerTransitions))
     }
+
+    @MainActor
+    func testBuild56CustomCubicBezierGlobalPresetsAndFileIO() throws {
+        // 1. Custom curve displayName formatting, clamping, overshoot & anticipation evaluation
+        let customCurve = CubicBezierCurve(x1: 0.25, y1: -0.40, x2: 0.65, y2: 1.65)
+        let customEasing = TransitionEasing.custom(customCurve)
+        XCTAssertEqual(customEasing.displayName, "Custom - Cubic-Bezier (0.25, -0.40, 0.65, 1.65)")
+        XCTAssertEqual(customEasing.evaluate(0.0), 0.0, accuracy: 1e-6)
+        XCTAssertEqual(customEasing.evaluate(1.0), 1.0, accuracy: 1e-6)
+        XCTAssertLessThan(customEasing.evaluate(0.15), 0.0, "Negative y1 should produce anticipation (< 0.0)")
+        XCTAssertGreaterThan(customEasing.evaluate(0.75), 1.0, "y2 > 1.0 should produce overshoot (> 1.0)")
+
+        // Clamping bounds: x in [0, 1], y in [-1, 2]
+        let clamped = CubicBezierCurve(x1: -0.5, y1: -2.5, x2: 1.8, y2: 3.5)
+        XCTAssertEqual(clamped, CubicBezierCurve(x1: 0.0, y1: -1.0, x2: 1.0, y2: 2.0))
+
+        // CSS parsing and coordinate stepping
+        XCTAssertEqual(
+            CubicBezierCurve.parseCSSString("cubic-bezier(0.34, 1.56, 0.64, 1.00)"),
+            CubicBezierCurve(x1: 0.34, y1: 1.56, x2: 0.64, y2: 1.0)
+        )
+        XCTAssertEqual(CubicBezierCurve.stepCoordinate(0.50, up: true, shiftHeld: false, isX: true), 0.51)
+        XCTAssertEqual(CubicBezierCurve.stepCoordinate(0.50, up: true, shiftHeld: true, isX: false), 0.60)
+
+        // 2. Backward-compatible Codable round-trip (built-in strings + custom object on VideoLayer)
+        let legacyBuiltIn = try JSONDecoder().decode(TransitionEasing.self, from: Data("\"overshoot\"".utf8))
+        XCTAssertEqual(legacyBuiltIn, .overshoot)
+        let reencodedBuiltIn = String(data: try JSONEncoder().encode(TransitionEasing.easeOut), encoding: .utf8)
+        XCTAssertEqual(reencodedBuiltIn, "\"easeOut\"")
+
+        let customSlide = LayerTransition.slide(edge: .right, duration: 0.85, easing: customEasing)
+        let layer = VideoLayer(
+            name: "Custom Curve Layer",
+            sourceType: .shape(fillColorHex: "#1E88E5"),
+            enterTransition: customSlide,
+            exitTransition: .none
+        )
+        let decodedLayer = try JSONDecoder().decode(VideoLayer.self, from: JSONEncoder().encode(layer))
+        XCTAssertEqual(decodedLayer.enterTransition, customSlide)
+        XCTAssertEqual(decodedLayer.enterTransition.easing, customEasing)
+
+        // 3. Global TransitionCurvePreset persistence, unique naming, rename, delete across AppState instances
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild56Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let suiteName = "com.camslamm.tests.build56.\(UUID().uuidString)"
+        let testDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+
+        let state1 = AppState(store: JSONStore(baseDirectory: tempDir), defaults: testDefaults, startHardware: false)
+        XCTAssertTrue(state1.transitionCurvePresets.isEmpty)
+
+        // Empty and built-in name collisions are rejected
+        XCTAssertThrowsError(try state1.saveTransitionCurvePreset(name: "   ", curve: customCurve)) { err in
+            XCTAssertEqual(err as? TransitionCurvePresetError, .emptyName)
+        }
+        XCTAssertThrowsError(try state1.saveTransitionCurvePreset(name: "linear", curve: customCurve)) { err in
+            XCTAssertEqual(err as? TransitionCurvePresetError, .duplicateName("linear"))
+        }
+
+        // Save, duplicate check, match, rename
+        let saved = try state1.saveTransitionCurvePreset(name: "Snappy Bounce", curve: customCurve)
+        XCTAssertEqual(state1.transitionCurvePresets.count, 1)
+        XCTAssertEqual(state1.matchingTransitionCurvePreset(for: customEasing)?.id, saved.id)
+
+        XCTAssertThrowsError(try state1.saveTransitionCurvePreset(name: "snappy bounce", curve: customCurve)) { err in
+            XCTAssertEqual(err as? TransitionCurvePresetError, .duplicateName("snappy bounce"))
+        }
+
+        let renamed = try state1.renameTransitionCurvePreset(id: saved.id, newName: "Elastic Pop")
+        XCTAssertEqual(renamed.name, "Elastic Pop")
+
+        // Verify global persistence in a fresh AppState instance
+        let state2 = AppState(store: JSONStore(baseDirectory: tempDir), defaults: testDefaults, startHardware: false)
+        XCTAssertEqual(state2.transitionCurvePresets.count, 1)
+        XCTAssertEqual(state2.transitionCurvePresets.first?.name, "Elastic Pop")
+        XCTAssertEqual(state2.transitionCurvePresets.first?.curve, customCurve)
+
+        // 4. .camslammcurve file export & import + CSS text fallback + invalid file rejection
+        let curveFileURL = tempDir.appendingPathComponent("ElasticPop.\(TransitionCurvePresetFile.fileExtension)")
+        try state2.exportTransitionCurveFile(name: "Elastic Pop", curve: customCurve, to: curveFileURL)
+        let imported = try state2.importTransitionCurveFile(from: curveFileURL)
+        XCTAssertEqual(imported.name, "Elastic Pop")
+        XCTAssertEqual(imported.curve, customCurve)
+
+        let cssFileURL = tempDir.appendingPathComponent("Springy.txt")
+        try Data("cubic-bezier(0.34, 1.56, 0.64, 1.00)".utf8).write(to: cssFileURL)
+        let importedCSS = try state2.importTransitionCurveFile(from: cssFileURL)
+        XCTAssertEqual(importedCSS.name, "Springy")
+        XCTAssertEqual(importedCSS.curve, TransitionEasing.overshoot.controlPoints)
+
+        let badFileURL = tempDir.appendingPathComponent("Broken.camslammcurve")
+        try Data("not valid curve data".utf8).write(to: badFileURL)
+        XCTAssertThrowsError(try state2.importTransitionCurveFile(from: badFileURL)) { err in
+            XCTAssertEqual(err as? TransitionCurvePresetError, .invalidCurveFile)
+        }
+
+        // Delete persists globally
+        state2.deleteTransitionCurvePreset(id: saved.id)
+        XCTAssertTrue(state2.transitionCurvePresets.isEmpty)
+        let state3 = AppState(store: JSONStore(baseDirectory: tempDir), defaults: testDefaults, startHardware: false)
+        XCTAssertTrue(state3.transitionCurvePresets.isEmpty)
+    }
 }
+
 

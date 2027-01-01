@@ -1234,6 +1234,19 @@ public struct CubicBezierCurve: Codable, Hashable, Sendable {
         self.y2 = Self.clampY(y2)
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case x1, y1, x2, y2
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rx1 = try c.decodeIfPresent(Double.self, forKey: .x1) ?? 0.25
+        let ry1 = try c.decodeIfPresent(Double.self, forKey: .y1) ?? 0.10
+        let rx2 = try c.decodeIfPresent(Double.self, forKey: .x2) ?? 0.25
+        let ry2 = try c.decodeIfPresent(Double.self, forKey: .y2) ?? 1.00
+        self.init(x1: rx1, y1: ry1, x2: rx2, y2: ry2)
+    }
+
     public static func clampX(_ value: Double) -> Double {
         guard value.isFinite else { return 0.0 }
         return max(minX, min(maxX, value))
@@ -1244,18 +1257,79 @@ public struct CubicBezierCurve: Codable, Hashable, Sendable {
         return max(minY, min(maxY, value))
     }
 
+    public static func roundHundredths(_ value: Double) -> Double {
+        (value * 100.0).rounded() / 100.0
+    }
+
+    public static func parseCoordinate(_ raw: String, isX: Bool) -> Double? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let value = Double(trimmed), value.isFinite else { return nil }
+        return isX ? clampX(roundHundredths(value)) : clampY(roundHundredths(value))
+    }
+
+    public static func stepCoordinate(_ current: Double, up: Bool, shiftHeld: Bool, isX: Bool) -> Double {
+        let delta = shiftHeld ? 0.10 : 0.01
+        let candidate = roundHundredths(current + (up ? delta : -delta))
+        return isX ? clampX(candidate) : clampY(candidate)
+    }
+
+    /// Parses a CSS string such as `"cubic-bezier(0.34, 1.56, 0.64, 1.00)"` or `"0.34, 1.56, 0.64, 1.00"`.
+    public static func parseCSSString(_ raw: String) -> CubicBezierCurve? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let open = cleaned.firstIndex(of: "("), let close = cleaned.lastIndex(of: ")"), open < close {
+            cleaned = String(cleaned[cleaned.index(after: open)..<close])
+        }
+        let parts = cleaned.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard parts.count == 4,
+              let x1 = Double(parts[0]), x1.isFinite,
+              let y1 = Double(parts[1]), y1.isFinite,
+              let x2 = Double(parts[2]), x2.isFinite,
+              let y2 = Double(parts[3]), y2.isFinite else {
+            return nil
+        }
+        return CubicBezierCurve(
+            x1: roundHundredths(x1),
+            y1: roundHundredths(y1),
+            x2: roundHundredths(x2),
+            y2: roundHundredths(y2)
+        )
+    }
+
+    public func approximatelyEquals(_ other: CubicBezierCurve, tolerance: Double = 0.005) -> Bool {
+        abs(x1 - other.x1) <= tolerance &&
+        abs(y1 - other.y1) <= tolerance &&
+        abs(x2 - other.x2) <= tolerance &&
+        abs(y2 - other.y2) <= tolerance
+    }
+
     public var formattedParameters: String {
         String(format: "%.2f, %.2f, %.2f, %.2f", x1, y1, x2, y2)
     }
 }
 
-public enum TransitionEasing: String, Codable, CaseIterable, Sendable {
+public enum TransitionEasing: Codable, Hashable, CaseIterable, Sendable {
     case linear
     case ease
     case easeOut
     case easeIn
     case easeInOut
     case overshoot
+    case custom(CubicBezierCurve)
+
+    /// Built-in curves shown at the top of the Transition Curve menu (kept as `allCases` for backward compatibility).
+    public static var allCases: [TransitionEasing] {
+        [.linear, .ease, .easeOut, .easeIn, .easeInOut, .overshoot]
+    }
+
+    public var isCustom: Bool {
+        if case .custom = self { return true }
+        return false
+    }
+
+    public var customCurve: CubicBezierCurve? {
+        if case .custom(let curve) = self { return curve }
+        return nil
+    }
 
     public var displayName: String {
         switch self {
@@ -1265,6 +1339,7 @@ public enum TransitionEasing: String, Codable, CaseIterable, Sendable {
         case .easeIn: return "Ease-In"
         case .easeInOut: return "Ease-In-Out"
         case .overshoot: return "Overshoot (Back)"
+        case .custom(let curve): return "Custom - Cubic-Bezier (\(curve.formattedParameters))"
         }
     }
 
@@ -1282,6 +1357,8 @@ public enum TransitionEasing: String, Codable, CaseIterable, Sendable {
             return CubicBezierCurve(x1: 0.42, y1: 0.0, x2: 0.58, y2: 1.0)
         case .overshoot:
             return CubicBezierCurve(x1: 0.34, y1: 1.56, x2: 0.64, y2: 1.0)
+        case .custom(let curve):
+            return curve
         }
     }
 
@@ -1299,6 +1376,150 @@ public enum TransitionEasing: String, Codable, CaseIterable, Sendable {
             return "Symmetrical acceleration and deceleration."
         case .overshoot:
             return "Accelerates past the target before settling back into place."
+        case .custom(let curve):
+            return "Custom cubic-bezier(\(curve.formattedParameters))."
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case custom
+    }
+
+    public init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let raw = try? single.decode(String.self) {
+            switch raw {
+            case "linear": self = .linear
+            case "ease": self = .ease
+            case "easeOut": self = .easeOut
+            case "easeIn": self = .easeIn
+            case "easeInOut": self = .easeInOut
+            case "overshoot": self = .overshoot
+            default:
+                if let parsed = CubicBezierCurve.parseCSSString(raw) {
+                    self = .custom(parsed)
+                } else {
+                    self = .easeOut
+                }
+            }
+            return
+        }
+
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let curve = try container.decodeIfPresent(CubicBezierCurve.self, forKey: .custom) {
+            self = .custom(curve)
+            return
+        }
+
+        if let directCurve = try? CubicBezierCurve(from: decoder) {
+            self = .custom(directCurve)
+            return
+        }
+
+        self = .easeOut
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        switch self {
+        case .linear:
+            var single = encoder.singleValueContainer()
+            try single.encode("linear")
+        case .ease:
+            var single = encoder.singleValueContainer()
+            try single.encode("ease")
+        case .easeOut:
+            var single = encoder.singleValueContainer()
+            try single.encode("easeOut")
+        case .easeIn:
+            var single = encoder.singleValueContainer()
+            try single.encode("easeIn")
+        case .easeInOut:
+            var single = encoder.singleValueContainer()
+            try single.encode("easeInOut")
+        case .overshoot:
+            var single = encoder.singleValueContainer()
+            try single.encode("overshoot")
+        case .custom(let curve):
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(curve, forKey: .custom)
+        }
+    }
+}
+
+/// Global user-saved cubic-bezier transition curve preset (shared across all profiles).
+public struct TransitionCurvePreset: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var curve: CubicBezierCurve
+    public var createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        curve: CubicBezierCurve,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.curve = curve
+        self.createdAt = createdAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, curve, createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Custom Curve"
+        curve = try c.decodeIfPresent(CubicBezierCurve.self, forKey: .curve) ?? TransitionEasing.easeOut.controlPoints
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+    }
+}
+
+/// Portable `.camslammcurve` JSON file format for saving and loading custom cubic-bezier curves.
+public struct TransitionCurvePresetFile: Codable, Equatable, Sendable {
+    public static let fileExtension = "camslammcurve"
+
+    public var version: Int
+    public var name: String
+    public var curve: CubicBezierCurve
+
+    public init(version: Int = 1, name: String, curve: CubicBezierCurve) {
+        self.version = version
+        self.name = name
+        self.curve = curve
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, name, curve
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Imported Curve"
+        curve = try c.decode(CubicBezierCurve.self, forKey: .curve)
+    }
+}
+
+public enum TransitionCurvePresetError: Error, LocalizedError, Equatable, Sendable {
+    case emptyName
+    case duplicateName(String)
+    case presetNotFound
+    case invalidCurveFile
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyName:
+            return "Please enter a unique name for the transition curve preset."
+        case .duplicateName(let name):
+            return "A curve named \"\(name)\" already exists. Please enter a unique name."
+        case .presetNotFound:
+            return "The selected curve preset could not be found."
+        case .invalidCurveFile:
+            return "The selected file is not a valid CamSlamm transition curve file."
         }
     }
 }

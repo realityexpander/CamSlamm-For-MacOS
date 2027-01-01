@@ -118,6 +118,8 @@ public final class AppState {
     public var isMasterMixMuted: Bool = false
     public private(set) var configuredAIProviders: [AIImageProvider] = []
     public private(set) var thumbnailPromptPresets: [ThumbnailPromptPreset] = []
+    /// Globally persisted custom cubic-bezier transition curve presets (shared across all profiles).
+    public private(set) var transitionCurvePresets: [TransitionCurvePreset] = []
 
     @ObservationIgnored public var openWindowHandler: (@MainActor (String) -> Void)?
 
@@ -220,6 +222,7 @@ public final class AppState {
         self.profiles = [defaultProfile]
         self.activeProfileID = defaultProfile.id
         self.presentation = ScenePresentationController(initialScene: defaultScene)
+        self.transitionCurvePresets = Self.loadGlobalTransitionCurvePresets(from: defaults)
 
         wireCallbacks()
         if startHardware {
@@ -2861,6 +2864,106 @@ public final class AppState {
             profile.autoThumbnailPrompts[provider.rawValue] = trimmed
         }
         updateProfile(profile)
+    }
+
+    // MARK: - Global Transition Curve Presets & .camslammcurve File Exchange
+
+    private static let globalTransitionCurvePresetsKey = "com.camslamm.globalTransitionCurvePresets.v1"
+
+    private static func loadGlobalTransitionCurvePresets(from defaults: UserDefaults) -> [TransitionCurvePreset] {
+        guard let data = defaults.data(forKey: globalTransitionCurvePresetsKey),
+              let decoded = try? JSONDecoder().decode([TransitionCurvePreset].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    private func persistGlobalTransitionCurvePresets() {
+        if let data = try? JSONEncoder().encode(transitionCurvePresets) {
+            defaults.set(data, forKey: Self.globalTransitionCurvePresetsKey)
+        }
+    }
+
+    private func isTransitionCurveNameTaken(_ candidate: String, excludingID: UUID? = nil) -> Bool {
+        let lowered = candidate.lowercased()
+        if TransitionEasing.allCases.contains(where: { $0.displayName.lowercased() == lowered }) {
+            return true
+        }
+        return transitionCurvePresets.contains { preset in
+            preset.id != excludingID && preset.name.lowercased() == lowered
+        }
+    }
+
+    @discardableResult
+    public func saveTransitionCurvePreset(name: String, curve: CubicBezierCurve) throws -> TransitionCurvePreset {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw TransitionCurvePresetError.emptyName
+        }
+        guard !isTransitionCurveNameTaken(trimmed) else {
+            throw TransitionCurvePresetError.duplicateName(trimmed)
+        }
+        let preset = TransitionCurvePreset(name: trimmed, curve: curve)
+        transitionCurvePresets.append(preset)
+        persistGlobalTransitionCurvePresets()
+        return preset
+    }
+
+    @discardableResult
+    public func renameTransitionCurvePreset(id: UUID, newName: String) throws -> TransitionCurvePreset {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw TransitionCurvePresetError.emptyName
+        }
+        guard let idx = transitionCurvePresets.firstIndex(where: { $0.id == id }) else {
+            throw TransitionCurvePresetError.presetNotFound
+        }
+        guard !isTransitionCurveNameTaken(trimmed, excludingID: id) else {
+            throw TransitionCurvePresetError.duplicateName(trimmed)
+        }
+        transitionCurvePresets[idx].name = trimmed
+        persistGlobalTransitionCurvePresets()
+        return transitionCurvePresets[idx]
+    }
+
+    public func deleteTransitionCurvePreset(id: UUID) {
+        transitionCurvePresets.removeAll { $0.id == id }
+        persistGlobalTransitionCurvePresets()
+    }
+
+    public func matchingTransitionCurvePreset(for easing: TransitionEasing) -> TransitionCurvePreset? {
+        guard case .custom(let curve) = easing else { return nil }
+        return transitionCurvePresets.first(where: { $0.curve.approximatelyEquals(curve) })
+    }
+
+    public func exportTransitionCurveFile(name: String, curve: CubicBezierCurve, to url: URL) throws {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = TransitionCurvePresetFile(
+            name: trimmed.isEmpty ? "Custom Curve" : trimmed,
+            curve: curve
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(payload)
+        try data.write(to: url, options: .atomic)
+    }
+
+    public func importTransitionCurveFile(from url: URL) throws -> TransitionCurvePresetFile {
+        let data = try Data(contentsOf: url)
+        let decoder = JSONDecoder()
+        if let file = try? decoder.decode(TransitionCurvePresetFile.self, from: data) {
+            return file
+        }
+        let stem = url.deletingPathExtension().lastPathComponent
+        let fallbackName = stem.isEmpty ? "Imported Curve" : stem
+        if let directCurve = try? decoder.decode(CubicBezierCurve.self, from: data) {
+            return TransitionCurvePresetFile(name: fallbackName, curve: directCurve)
+        }
+        if let rawText = String(data: data, encoding: .utf8),
+           let parsedCurve = CubicBezierCurve.parseCSSString(rawText) {
+            return TransitionCurvePresetFile(name: fallbackName, curve: parsedCurve)
+        }
+        throw TransitionCurvePresetError.invalidCurveFile
     }
 
     /// Resolves the effective Auto-Generate AI Thumbnail prompt script for `provider`:
