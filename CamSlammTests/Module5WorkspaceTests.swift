@@ -3408,7 +3408,11 @@ final class Module5WorkspaceTests: XCTestCase {
 
     @MainActor
     func testBuild65CanvasMultiSelectResizeCropNudgeAndSizeLocation() {
-        let state = AppState(autoBootstrap: false)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("camslamm_build65_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
         state.setSourceMode(.videoFile)
 
         // Add 3 layers in Composite mode (2 unlocked, 1 locked)
