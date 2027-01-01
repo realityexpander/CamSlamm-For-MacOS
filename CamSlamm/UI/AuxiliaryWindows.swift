@@ -2604,6 +2604,19 @@ public struct OverlaysWindowView: View {
             .buttonStyle(.plain)
             .help(layerTransitionTooltip(for: layer))
 
+            // 6c. Layer Actions icon (monochrome dock.arrow.down.rectangle, accent-tinted when an action is configured)
+            Button {
+                openLayerActions(for: layer, scope: scope)
+            } label: {
+                Image(systemName: "dock.arrow.down.rectangle")
+                    .symbolRenderingMode(.monochrome)
+                    .font(.caption)
+                    .foregroundStyle(layer.hasConfiguredAction ? Color.accentColor : Color.secondary.opacity(0.6))
+                    .frame(width: 20, height: 18, alignment: .center)
+            }
+            .buttonStyle(.plain)
+            .help(layerActionTooltip(for: layer))
+
             // 7. Visible / Invisible Eye icon (strictly B&W monochrome, fixed width 20)
             Button {
                 appState.toggleLayerVisibility(id: layer.id, scope: scope)
@@ -2662,6 +2675,9 @@ public struct OverlaysWindowView: View {
             Button("Layer Transitions...") {
                 openLayerTransitions(for: layer, scope: scope)
             }
+            Button("Layer Actions...") {
+                openLayerActions(for: layer, scope: scope)
+            }
             Button(layer.isLocked ? "Unlock Layer" : "Lock Layer") {
                 appState.toggleLayerLock(id: layer.id, scope: scope)
             }
@@ -2706,6 +2722,27 @@ public struct OverlaysWindowView: View {
             appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
         }
         FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.layerTransitions, appState: appState)
+    }
+
+    private func openLayerActions(for layer: VideoLayer, scope: OverlayScope) {
+        if appState.selectedLayerID != layer.id || appState.selectedLayerScope != scope {
+            appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
+        }
+        FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.layerActions, appState: appState)
+    }
+
+    private func layerActionTooltip(for layer: VideoLayer) -> String {
+        guard layer.hasConfiguredAction else {
+            return "Layer Actions…"
+        }
+        var triggers: [String] = []
+        if layer.actionConfig.triggerOnOptionClick {
+            triggers.append("Option-Click")
+        }
+        if layer.actionConfig.eventTrigger != .none {
+            triggers.append(layer.actionConfig.eventTrigger.displayName)
+        }
+        return "Layer Actions (\(triggers.joined(separator: " / ")))"
     }
 
     private func layerTransitionTooltip(for layer: VideoLayer) -> String {
@@ -10611,5 +10648,509 @@ private struct CurvePresetDeleteSheet: View {
         .frame(width: 380)
     }
 }
+
+// MARK: - Sticky Floating Layer Actions Settings Panel
+
+public struct LayerActionsSettingsWindowView: View {
+    @Bindable var appState: AppState
+
+    @State private var snapshotLayer: VideoLayer?
+    @State private var snapshotScope: OverlayScope = .scene
+    @State private var baselineConfig: LayerActionConfig = LayerActionConfig()
+    @State private var draftConfig: LayerActionConfig = LayerActionConfig()
+    @State private var isLoadingLayer: Bool = false
+    @State private var isPromptingUnapplied: Bool = false
+
+    public init(appState: AppState) {
+        self.appState = appState
+    }
+
+    private var lockedLayer: VideoLayer? {
+        guard let snap = snapshotLayer else { return nil }
+        return appState.layer(withID: snap.id, scope: snapshotScope)
+    }
+
+    private var activeSelectedLayer: (layer: VideoLayer, scope: OverlayScope)? {
+        guard let id = appState.selectedLayerID,
+              let layer = appState.layer(withID: id, scope: appState.selectedLayerScope) else {
+            return nil
+        }
+        return (layer, appState.selectedLayerScope)
+    }
+
+    private var isDirty: Bool {
+        draftConfig != baselineConfig
+    }
+
+    private var availableLayersInScene: [VideoLayer] {
+        var result: [VideoLayer] = []
+        var seen: Set<UUID> = []
+        for layer in appState.editableScene.layers {
+            if seen.insert(layer.id).inserted {
+                result.append(layer)
+            }
+        }
+        for layer in appState.activeProfile.globalLayers {
+            if seen.insert(layer.id).inserted {
+                result.append(layer)
+            }
+        }
+        return result
+    }
+
+    private var otherScenesInProfile: [Scene] {
+        appState.activeProfile.scenes.filter { $0.id != appState.editableScene.id }
+    }
+
+    private func isMissingTransition(for current: VideoLayer) -> Bool {
+        switch draftConfig.eventTrigger {
+        case .atEndOfInTransition:
+            return !current.enterTransition.isActive
+        case .atEndOfOutTransition:
+            return !current.exitTransition.isActive
+        default:
+            return false
+        }
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let current = lockedLayer {
+                // Header
+                HStack(spacing: 10) {
+                    Image(systemName: "dock.arrow.down.rectangle")
+                        .font(.title3)
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Layer Actions")
+                            .font(.headline)
+                        Text(current.name)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                }
+
+                Divider()
+
+                // Triggers Section
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle("When Object is Option-Clicked", isOn: Binding(
+                        get: { draftConfig.triggerOnOptionClick },
+                        set: { newValue in
+                            draftConfig.triggerOnOptionClick = newValue
+                            markDirtyAndEmitLive()
+                        }
+                    ))
+                    .toggleStyle(.checkbox)
+
+                    Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
+                        GridRow {
+                            Text("Perform action when:")
+                                .font(.subheadline)
+                                .frame(width: 136, alignment: .trailing)
+
+                            let triggers = LayerActionEventTrigger.availableTriggers(
+                                supportsPlaybackEnd: appState.supportsPlaybackEndTrigger(for: current)
+                            )
+                            Picker("", selection: Binding(
+                                get: {
+                                    triggers.contains(draftConfig.eventTrigger) ? draftConfig.eventTrigger : .none
+                                },
+                                set: { newTrigger in
+                                    draftConfig.eventTrigger = newTrigger
+                                    markDirtyAndEmitLive()
+                                }
+                            )) {
+                                ForEach(triggers, id: \.self) { trigger in
+                                    Text(trigger.displayName).tag(trigger)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+
+                    if isMissingTransition(for: current) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(Color.orange)
+                            Text("Transition missing.")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.primary)
+                            Spacer()
+                            Button("Set Transition…") {
+                                FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.layerTransitions, appState: appState)
+                            }
+                            .controlSize(.small)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(Color.orange.opacity(0.16))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .strokeBorder(Color.orange.opacity(0.45), lineWidth: 1)
+                        )
+                    }
+                }
+
+                Divider()
+
+                // Action Section
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
+                    GridRow {
+                        Text("Action to perform:")
+                            .font(.subheadline)
+                            .frame(width: 136, alignment: .trailing)
+
+                        Picker("", selection: Binding(
+                            get: { draftConfig.action.category },
+                            set: { newCategory in
+                                draftConfig.action = defaultAction(for: newCategory, currentLayer: current)
+                                markDirtyAndEmitLive()
+                            }
+                        )) {
+                            ForEach(LayerActionKindCategory.allCases, id: \.self) { category in
+                                Text(category.displayName).tag(category)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: .infinity)
+                    }
+
+                    switch draftConfig.action {
+                    case .optionClickLayer(let targetID):
+                        GridRow {
+                            Text("Target Layer:")
+                                .font(.subheadline)
+                                .frame(width: 136, alignment: .trailing)
+
+                            let layers = availableLayersInScene
+                            if layers.isEmpty {
+                                Text("No layers in scene")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Picker("", selection: Binding(
+                                    get: { targetID },
+                                    set: { newID in
+                                        draftConfig.action = .optionClickLayer(targetLayerID: newID)
+                                        markDirtyAndEmitLive()
+                                    }
+                                )) {
+                                    ForEach(layers) { candidate in
+                                        Text(candidate.name).tag(candidate.id)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(maxWidth: .infinity)
+                            }
+                        }
+
+                    case .hideLayer(let targetID):
+                        GridRow {
+                            Text("Target Layer:")
+                                .font(.subheadline)
+                                .frame(width: 136, alignment: .trailing)
+
+                            let normalized: UUID? = (targetID == current.id) ? nil : targetID
+                            let otherLayers = availableLayersInScene.filter { $0.id != current.id }
+                            Picker("", selection: Binding<UUID?>(
+                                get: { normalized },
+                                set: { newID in
+                                    draftConfig.action = .hideLayer(targetLayerID: newID)
+                                    markDirtyAndEmitLive()
+                                }
+                            )) {
+                                Text("This Layer - \(current.name)").tag(Optional<UUID>.none)
+                                ForEach(otherLayers) { candidate in
+                                    Text(candidate.name).tag(Optional(candidate.id))
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: .infinity)
+                        }
+
+                    case .showLayer(let targetID):
+                        GridRow {
+                            Text("Target Layer:")
+                                .font(.subheadline)
+                                .frame(width: 136, alignment: .trailing)
+
+                            let normalized: UUID? = (targetID == current.id) ? nil : targetID
+                            let otherLayers = availableLayersInScene.filter { $0.id != current.id }
+                            Picker("", selection: Binding<UUID?>(
+                                get: { normalized },
+                                set: { newID in
+                                    draftConfig.action = .showLayer(targetLayerID: newID)
+                                    markDirtyAndEmitLive()
+                                }
+                            )) {
+                                Text("This Layer - \(current.name)").tag(Optional<UUID>.none)
+                                ForEach(otherLayers) { candidate in
+                                    Text(candidate.name).tag(Optional(candidate.id))
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: .infinity)
+                        }
+
+                    case .goToScene(let targetSceneID):
+                        GridRow {
+                            Text("Target Scene:")
+                                .font(.subheadline)
+                                .frame(width: 136, alignment: .trailing)
+
+                            let scenes = otherScenesInProfile
+                            if scenes.isEmpty {
+                                Text("No other scenes in this profile")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Picker("", selection: Binding(
+                                    get: {
+                                        scenes.contains(where: { $0.id == targetSceneID })
+                                            ? targetSceneID
+                                            : (scenes.first?.id ?? targetSceneID)
+                                    },
+                                    set: { newSceneID in
+                                        draftConfig.action = .goToScene(targetSceneID: newSceneID)
+                                        markDirtyAndEmitLive()
+                                    }
+                                )) {
+                                    ForEach(scenes) { scene in
+                                        Text(scene.name).tag(scene.id)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(maxWidth: .infinity)
+                            }
+                        }
+
+                    case .none, .goToNextScene, .goToPreviousScene, .togglePauseRecording, .endRecording:
+                        EmptyView()
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Text("Option-click an object on the canvas to run its action without selecting it. Press ⌘. to stop all transitions, actions, and sound effects.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Divider()
+
+                HStack(spacing: 8) {
+                    Button("Revert ⌘R") {
+                        revertChanges()
+                    }
+                    .disabled(!isDirty)
+
+                    Spacer()
+
+                    Button("Discard - esc") {
+                        discardAndClose()
+                    }
+
+                    Button("Apply ⇧⏎") {
+                        applyAndClose()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: "dock.arrow.down.rectangle")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("No layer selected.")
+                        .font(.headline)
+                    Text("Select a layer in the Compositing panel to configure its Layer Actions.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 440, minHeight: 360)
+        .onAppear {
+            if let initial = activeSelectedLayer {
+                loadLayer(initial.layer, scope: initial.scope)
+            } else {
+                updatePanelTitle()
+            }
+            installPanelHandlers()
+        }
+        .onDisappear {
+            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.layerActions, handler: nil)
+            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.layerActions, handler: nil)
+        }
+        .onChange(of: appState.selectedLayerID) { _, _ in
+            handleSelectionChange()
+        }
+        .onChange(of: appState.selectedLayerScope) { _, _ in
+            handleSelectionChange()
+        }
+        .onChange(of: lockedLayer?.name) { _, _ in
+            updatePanelTitle()
+        }
+        .onChange(of: appState.undoRevision) { _, _ in
+            if let current = lockedLayer {
+                loadLayer(current, scope: snapshotScope)
+            }
+        }
+    }
+
+    private func defaultAction(for category: LayerActionKindCategory, currentLayer: VideoLayer) -> LayerActionKind {
+        switch category {
+        case .none:
+            return .none
+        case .optionClickLayer:
+            let firstOther = availableLayersInScene.first(where: { $0.id != currentLayer.id }) ?? currentLayer
+            return .optionClickLayer(targetLayerID: firstOther.id)
+        case .hideLayer:
+            return .hideLayer(targetLayerID: nil)
+        case .showLayer:
+            return .showLayer(targetLayerID: nil)
+        case .goToScene:
+            let firstOtherSceneID = otherScenesInProfile.first?.id ?? UUID()
+            return .goToScene(targetSceneID: firstOtherSceneID)
+        case .goToNextScene:
+            return .goToNextScene
+        case .goToPreviousScene:
+            return .goToPreviousScene
+        case .togglePauseRecording:
+            return .togglePauseRecording
+        case .endRecording:
+            return .endRecording
+        }
+    }
+
+    private func installPanelHandlers() {
+        FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.layerActions) {
+            if isDirty {
+                resolveUnappliedEditsForCurrentLayer()
+            }
+            return true
+        }
+        FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.layerActions) { event in
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 53 && flags.isEmpty {
+                discardAndClose()
+                return true
+            }
+            if (event.keyCode == 36 || event.keyCode == 76) && flags == .shift {
+                applyAndClose()
+                return true
+            }
+            if flags == .command && event.charactersIgnoringModifiers?.lowercased() == "r" {
+                revertChanges()
+                return true
+            }
+            return false
+        }
+    }
+
+    private func handleSelectionChange() {
+        // Sticky behavior: clearing selection keeps the current layer locked & editable.
+        guard let next = activeSelectedLayer else { return }
+        if snapshotLayer?.id == next.layer.id && snapshotScope == next.scope {
+            return
+        }
+        if isDirty {
+            resolveUnappliedEditsForCurrentLayer()
+        }
+        loadLayer(next.layer, scope: next.scope)
+    }
+
+    private func resolveUnappliedEditsForCurrentLayer() {
+        guard !isPromptingUnapplied, let snap = snapshotLayer else { return }
+        isPromptingUnapplied = true
+        defer { isPromptingUnapplied = false }
+
+        let layerName = lockedLayer?.name ?? snap.name
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Unapplied Layer Action Edits"
+        alert.informativeText = "There are unapplied action edits for layer \(layerName). Do you want to Discard or Apply them?"
+        alert.addButton(withTitle: "Apply")
+        alert.addButton(withTitle: "Discard")
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            applyChanges()
+        } else {
+            revertChanges()
+        }
+    }
+
+    private func loadLayer(_ layer: VideoLayer, scope: OverlayScope) {
+        isLoadingLayer = true
+        snapshotLayer = layer
+        snapshotScope = scope
+        baselineConfig = layer.actionConfig
+        draftConfig = layer.actionConfig
+        isLoadingLayer = false
+        updatePanelTitle()
+    }
+
+    private func updatePanelTitle() {
+        if let name = lockedLayer?.name ?? snapshotLayer?.name {
+            FloatingPanelManager.shared.setPanelTitle("Layer Actions for Layer \(name)", for: CamSlammWindowID.layerActions)
+        } else {
+            FloatingPanelManager.shared.setPanelTitle("Layer Actions", for: CamSlammWindowID.layerActions)
+        }
+    }
+
+    private func applyChanges() {
+        guard let snap = snapshotLayer else { return }
+        let latest = appState.layer(withID: snap.id, scope: snapshotScope) ?? snap
+        var restored = latest
+        restored.actionConfig = baselineConfig
+        appState.updateLayer(restored, scope: snapshotScope, persist: false)
+        appState.recordUndoSnapshot()
+
+        var committed = latest
+        committed.actionConfig = draftConfig
+        appState.updateLayer(committed, scope: snapshotScope, persist: true)
+        snapshotLayer = committed
+        baselineConfig = draftConfig
+    }
+
+    private func applyAndClose() {
+        applyChanges()
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.layerActions)
+    }
+
+    private func discardAndClose() {
+        revertChanges()
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.layerActions)
+    }
+
+    private func revertChanges() {
+        guard let snap = snapshotLayer else { return }
+        isLoadingLayer = true
+        draftConfig = baselineConfig
+        isLoadingLayer = false
+
+        let latest = appState.layer(withID: snap.id, scope: snapshotScope) ?? snap
+        var restored = latest
+        restored.actionConfig = baselineConfig
+        appState.updateLayer(restored, scope: snapshotScope, persist: true)
+    }
+
+    private func markDirtyAndEmitLive() {
+        guard !isLoadingLayer, let snap = snapshotLayer else { return }
+        let latest = appState.layer(withID: snap.id, scope: snapshotScope) ?? snap
+        var updated = latest
+        updated.actionConfig = draftConfig
+        appState.updateLayer(updated, scope: snapshotScope, persist: false)
+    }
+}
+
 
 

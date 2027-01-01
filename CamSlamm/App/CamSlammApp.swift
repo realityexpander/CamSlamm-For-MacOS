@@ -378,7 +378,7 @@ private struct CamSlammCommands: Commands {
             Button("Mute / Unmute Primary Microphone") { appState.toggleMutePrimaryMic() }
                 .keyboardShortcut("m", modifiers: [.shift, .command])
 
-            Button("Stop Recent Sound Effect") { appState.stopMostRecentSoundEffect() }
+            Button("Stop Sound Effect, Actions & Transitions") { appState.stopAllActionsAndTransitions() }
                 .keyboardShortcut(".", modifiers: [.command])
 
             Button("Pause / Continue Recent Sound Effect") { appState.togglePauseMostRecentSoundEffect() }

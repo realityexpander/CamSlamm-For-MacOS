@@ -123,6 +123,10 @@ public final class ScenePresentationController {
         }
     }
 
+    public func cancelActiveCrossDissolve() {
+        activeCrossDissolve = nil
+    }
+
     // MARK: - Private
 
     private func applyTransition(

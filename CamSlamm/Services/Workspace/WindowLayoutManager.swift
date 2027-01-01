@@ -17,6 +17,7 @@ public enum CamSlammWindowID {
     public static let movieSettings = "movie-settings-panel"
     public static let dropShadowSettings = "drop-shadow-settings-panel"
     public static let layerTransitions = "layer-transitions-panel"
+    public static let layerActions = "layer-actions-panel"
     public static let sceneTransitions = "scene-transitions-panel"
     public static let uploadQueue = "upload-queue-panel"
     public static let preferences = "preferences-panel"

@@ -278,6 +278,9 @@ public final class CompositorEngine: Sendable {
             case .image:
                 if imageAssets[layer.id] == nil, let asset = imageLoader.cachedAsset(for: layer.id) {
                     imageAssets[layer.id] = asset
+                    if asset.isAnimatedGIF && layer.isVisible {
+                        _ = imageLoader.effectiveGIFElapsedTime(for: layer.id, now: currentTime)
+                    }
                 }
             case .video:
                 if videoLayerFrames[layer.id] == nil, let frame = videoLoader.currentFrame(for: layer.id) {

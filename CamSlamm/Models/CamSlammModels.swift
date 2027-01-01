@@ -1001,6 +1001,8 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
     public var chromaKey: ChromaKeyConfig
     /// Per-layer Drop Shadow settings (all non-text composite layers; text layers use TextOverlayStyle drop shadow).
     public var dropShadow: LayerDropShadowConfig
+    /// Per-layer interactive & lifecycle action rule (UUID-linked to target layers/scenes).
+    public var actionConfig: LayerActionConfig
 
     public init(
         id: UUID = UUID(),
@@ -1021,7 +1023,8 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         hotkey: SoundEffectHotkey? = nil,
         shapeKind: LayerShapeKind = .rectangle,
         chromaKey: ChromaKeyConfig = ChromaKeyConfig(),
-        dropShadow: LayerDropShadowConfig = LayerDropShadowConfig()
+        dropShadow: LayerDropShadowConfig = LayerDropShadowConfig(),
+        actionConfig: LayerActionConfig = LayerActionConfig()
     ) {
         self.id = id
         self.name = name
@@ -1042,12 +1045,13 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         self.shapeKind = shapeKind
         self.chromaKey = chromaKey
         self.dropShadow = dropShadow
+        self.actionConfig = actionConfig
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, sourceType, frame, cropInsets, zIndex, isVisible, isLocked
         case opacity, cornerRadius, rotationDegrees, borderWidth, borderColorHex
-        case enterTransition, exitTransition, hotkey, shapeKind, chromaKey, dropShadow
+        case enterTransition, exitTransition, hotkey, shapeKind, chromaKey, dropShadow, actionConfig
     }
 
     public init(from decoder: Decoder) throws {
@@ -1071,10 +1075,26 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         shapeKind = try c.decodeIfPresent(LayerShapeKind.self, forKey: .shapeKind) ?? .rectangle
         chromaKey = try c.decodeIfPresent(ChromaKeyConfig.self, forKey: .chromaKey) ?? ChromaKeyConfig()
         dropShadow = try c.decodeIfPresent(LayerDropShadowConfig.self, forKey: .dropShadow) ?? LayerDropShadowConfig()
+        actionConfig = try c.decodeIfPresent(LayerActionConfig.self, forKey: .actionConfig) ?? LayerActionConfig()
     }
 
     public var hasActiveTransition: Bool {
         enterTransition.isActive || exitTransition.isActive
+    }
+
+    public var hasConfiguredAction: Bool {
+        actionConfig.isConfigured
+    }
+
+    public var hasMissingTransitionForAction: Bool {
+        switch actionConfig.eventTrigger {
+        case .atEndOfInTransition:
+            return !enterTransition.isActive
+        case .atEndOfOutTransition:
+            return !exitTransition.isActive
+        default:
+            return false
+        }
     }
 }
 
@@ -1644,6 +1664,133 @@ public enum LayerTransition: Codable, Hashable, Sendable {
         case .slide:
             return .slide(edge: edge, duration: clamped, easing: easing)
         }
+    }
+}
+
+// MARK: - Layer Actions (UUID-Safe Interactive & Lifecycle Triggers)
+
+public enum LayerActionEventTrigger: String, Codable, CaseIterable, Sendable {
+    case none
+    case afterSceneOpened
+    case afterSceneExited
+    case atEndOfInTransition
+    case atEndOfOutTransition
+    case atEndOfPlayback
+
+    public var displayName: String {
+        switch self {
+        case .none:
+            return "None"
+        case .afterSceneOpened:
+            return "After Scene is First Opened"
+        case .afterSceneExited:
+            return "After Scene is Exited"
+        case .atEndOfInTransition:
+            return "At End of In Transition"
+        case .atEndOfOutTransition:
+            return "At End of Out Transition"
+        case .atEndOfPlayback:
+            return "At End of Playback"
+        }
+    }
+
+    public static func availableTriggers(supportsPlaybackEnd: Bool) -> [LayerActionEventTrigger] {
+        if supportsPlaybackEnd {
+            return [.none, .afterSceneOpened, .afterSceneExited, .atEndOfInTransition, .atEndOfOutTransition, .atEndOfPlayback]
+        }
+        return [.none, .afterSceneOpened, .afterSceneExited, .atEndOfInTransition, .atEndOfOutTransition]
+    }
+}
+
+public enum LayerActionKindCategory: String, CaseIterable, Sendable {
+    case none
+    case optionClickLayer
+    case hideLayer
+    case showLayer
+    case goToScene
+    case goToNextScene
+    case goToPreviousScene
+    case togglePauseRecording
+    case endRecording
+
+    public var displayName: String {
+        switch self {
+        case .none:
+            return "None"
+        case .optionClickLayer:
+            return "Option-Click on layer:"
+        case .hideLayer:
+            return "Hide layer:"
+        case .showLayer:
+            return "Show layer:"
+        case .goToScene:
+            return "Go to Scene:"
+        case .goToNextScene:
+            return "Go to Next Scene in Profile"
+        case .goToPreviousScene:
+            return "Go to Previous Scene in Profile"
+        case .togglePauseRecording:
+            return "Pause / Resume Recording"
+        case .endRecording:
+            return "End Recording"
+        }
+    }
+}
+
+public enum LayerActionKind: Codable, Hashable, Sendable {
+    case none
+    case optionClickLayer(targetLayerID: UUID)
+    case hideLayer(targetLayerID: UUID?)
+    case showLayer(targetLayerID: UUID?)
+    case goToScene(targetSceneID: UUID)
+    case goToNextScene
+    case goToPreviousScene
+    case togglePauseRecording
+    case endRecording
+
+    public var category: LayerActionKindCategory {
+        switch self {
+        case .none: return .none
+        case .optionClickLayer: return .optionClickLayer
+        case .hideLayer: return .hideLayer
+        case .showLayer: return .showLayer
+        case .goToScene: return .goToScene
+        case .goToNextScene: return .goToNextScene
+        case .goToPreviousScene: return .goToPreviousScene
+        case .togglePauseRecording: return .togglePauseRecording
+        case .endRecording: return .endRecording
+        }
+    }
+}
+
+public struct LayerActionConfig: Codable, Hashable, Sendable {
+    public var triggerOnOptionClick: Bool
+    public var eventTrigger: LayerActionEventTrigger
+    public var action: LayerActionKind
+
+    public init(
+        triggerOnOptionClick: Bool = false,
+        eventTrigger: LayerActionEventTrigger = .none,
+        action: LayerActionKind = .none
+    ) {
+        self.triggerOnOptionClick = triggerOnOptionClick
+        self.eventTrigger = eventTrigger
+        self.action = action
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case triggerOnOptionClick, eventTrigger, action
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        triggerOnOptionClick = try c.decodeIfPresent(Bool.self, forKey: .triggerOnOptionClick) ?? false
+        eventTrigger = try c.decodeIfPresent(LayerActionEventTrigger.self, forKey: .eventTrigger) ?? .none
+        action = try c.decodeIfPresent(LayerActionKind.self, forKey: .action) ?? .none
+    }
+
+    public var isConfigured: Bool {
+        action != .none && (triggerOnOptionClick || eventTrigger != .none)
     }
 }
 

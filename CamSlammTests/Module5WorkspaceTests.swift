@@ -2740,6 +2740,165 @@ final class Module5WorkspaceTests: XCTestCase {
         let state3 = AppState(store: JSONStore(baseDirectory: tempDir), defaults: testDefaults, startHardware: false)
         XCTAssertTrue(state3.transitionCurvePresets.isEmpty)
     }
+
+    @MainActor
+    func testBuild57LayerActionsEngineLoopProtectionStopAllAndStickyPanel() throws {
+        // 1. LayerActionConfig Codable round-trip & missing-transition detection
+        let targetLayerID = UUID()
+        let targetSceneID = UUID()
+        let cfg = LayerActionConfig(
+            triggerOnOptionClick: true,
+            eventTrigger: .atEndOfInTransition,
+            action: .optionClickLayer(targetLayerID: targetLayerID)
+        )
+        let decodedCfg = try JSONDecoder().decode(LayerActionConfig.self, from: JSONEncoder().encode(cfg))
+        XCTAssertEqual(decodedCfg, cfg)
+        XCTAssertTrue(decodedCfg.isConfigured)
+
+        var missingTransLayer = VideoLayer(
+            name: "Trigger Layer",
+            sourceType: .shape(fillColorHex: "#FFFFFF"),
+            enterTransition: .none,
+            exitTransition: .none,
+            actionConfig: cfg
+        )
+        XCTAssertTrue(missingTransLayer.hasMissingTransitionForAction)
+        missingTransLayer.enterTransition = .fade(duration: 0.3, easing: .easeOut)
+        XCTAssertFalse(missingTransLayer.hasMissingTransitionForAction)
+
+        let goToSceneCfg = LayerActionConfig(
+            triggerOnOptionClick: false,
+            eventTrigger: .afterSceneOpened,
+            action: .goToScene(targetSceneID: targetSceneID)
+        )
+        let encodedLayer = try JSONEncoder().encode(
+            VideoLayer(name: "Scene Jump", sourceType: .shape(fillColorHex: "#000000"), actionConfig: goToSceneCfg)
+        )
+        let decodedLayer = try JSONDecoder().decode(VideoLayer.self, from: encodedLayer)
+        XCTAssertEqual(decodedLayer.actionConfig, goToSceneCfg)
+
+        // 2. AppState setup with 3 scenes for boundary, rename resilience, hide/show, loop protection & Stop All tests
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild57Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        let scene1ID = state.editableScene.id
+        state.createEmptyScene()
+        let scene2ID = state.editableScene.id
+        state.createEmptyScene()
+        let scene3ID = state.editableScene.id
+
+        // Start on Scene 1 (top of list)
+        state.selectScene(try XCTUnwrap(state.activeProfile.scenes.first(where: { $0.id == scene1ID })))
+        state.setSourceMode(.videoFile)
+
+        // Add Layer A & Layer B to Scene 1
+        state.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
+        let layerAID = try XCTUnwrap(state.editableScene.layers.last?.id)
+        state.addShapeOverlay(scope: .scene, shapeKind: .circle)
+        let layerBID = try XCTUnwrap(state.editableScene.layers.last?.id)
+
+        // Configure Layer A -> Go to Scene 2 (by UUID), then rename Scene 2 & Layer B -> UUID links preserved!
+        var layerA = try XCTUnwrap(state.layer(withID: layerAID, scope: .scene))
+        layerA.actionConfig = LayerActionConfig(
+            triggerOnOptionClick: true,
+            eventTrigger: .none,
+            action: .goToScene(targetSceneID: scene2ID)
+        )
+        state.updateLayer(layerA, scope: .scene, persist: true)
+
+        XCTAssertEqual(state.renameScene(id: scene2ID, newName: "Renamed Scene Two"), .renamed("Renamed Scene Two"))
+        XCTAssertEqual(state.renameLayer(id: layerBID, scope: .scene, newName: "Renamed Circle"), .renamed("Renamed Circle"))
+
+        state.executeLayerAction(for: layerAID, scope: .scene)
+        XCTAssertEqual(state.editableScene.id, scene2ID)
+        XCTAssertEqual(state.editableScene.name, "Renamed Scene Two")
+
+        // 3. Go to Previous / Next Scene boundary no-ops (top & bottom of scene list)
+        state.selectScene(try XCTUnwrap(state.activeProfile.scenes.first(where: { $0.id == scene1ID })))
+        layerA = try XCTUnwrap(state.layer(withID: layerAID, scope: .scene))
+        layerA.actionConfig = LayerActionConfig(triggerOnOptionClick: true, action: .goToPreviousScene)
+        state.updateLayer(layerA, scope: .scene, persist: true)
+        state.executeLayerAction(for: layerAID, scope: .scene)
+        XCTAssertEqual(state.editableScene.id, scene1ID, "Go to Previous Scene at top of list must be a no-op")
+
+        layerA.actionConfig = LayerActionConfig(triggerOnOptionClick: true, action: .goToNextScene)
+        state.updateLayer(layerA, scope: .scene, persist: true)
+        state.executeLayerAction(for: layerAID, scope: .scene)
+        XCTAssertEqual(state.editableScene.id, scene2ID)
+
+        // Move to Scene 3 (bottom of list) and verify Go to Next Scene is a no-op
+        state.selectScene(try XCTUnwrap(state.activeProfile.scenes.first(where: { $0.id == scene3ID })))
+        state.setSourceMode(.videoFile)
+        state.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
+        let bottomLayerID = try XCTUnwrap(state.editableScene.layers.last?.id)
+        var bottomLayer = try XCTUnwrap(state.layer(withID: bottomLayerID, scope: .scene))
+        bottomLayer.actionConfig = LayerActionConfig(triggerOnOptionClick: true, action: .goToNextScene)
+        state.updateLayer(bottomLayer, scope: .scene, persist: true)
+        state.executeLayerAction(for: bottomLayerID, scope: .scene)
+        XCTAssertEqual(state.editableScene.id, scene3ID, "Go to Next Scene at bottom of list must be a no-op")
+
+        // 4. Hide / Show layer semantics & Cyclic optionClickLayer loop protection on Scene 1
+        state.selectScene(try XCTUnwrap(state.activeProfile.scenes.first(where: { $0.id == scene1ID })))
+        layerA = try XCTUnwrap(state.layer(withID: layerAID, scope: .scene))
+        var layerB = try XCTUnwrap(state.layer(withID: layerBID, scope: .scene))
+        XCTAssertTrue(layerB.isVisible)
+
+        layerA.actionConfig = LayerActionConfig(triggerOnOptionClick: true, action: .hideLayer(targetLayerID: layerBID))
+        state.updateLayer(layerA, scope: .scene, persist: true)
+        state.executeLayerAction(for: layerAID, scope: .scene)
+        XCTAssertEqual(state.layer(withID: layerBID, scope: .scene)?.isVisible, false)
+
+        layerA.actionConfig = LayerActionConfig(triggerOnOptionClick: true, action: .showLayer(targetLayerID: layerBID))
+        state.updateLayer(layerA, scope: .scene, persist: true)
+        state.executeLayerAction(for: layerAID, scope: .scene)
+        XCTAssertEqual(state.layer(withID: layerBID, scope: .scene)?.isVisible, true)
+
+        // Cyclic Option-Click chain: A -> B -> A must terminate cleanly without infinite recursion
+        layerA = try XCTUnwrap(state.layer(withID: layerAID, scope: .scene))
+        layerB = try XCTUnwrap(state.layer(withID: layerBID, scope: .scene))
+        layerA.actionConfig = LayerActionConfig(triggerOnOptionClick: true, action: .optionClickLayer(targetLayerID: layerBID))
+        layerB.actionConfig = LayerActionConfig(triggerOnOptionClick: true, action: .optionClickLayer(targetLayerID: layerAID))
+        state.updateLayer(layerA, scope: .scene, persist: true)
+        state.updateLayer(layerB, scope: .scene, persist: true)
+
+        let countBeforeCycle = state.executedLayerActionLog.count
+        state.executeLayerAction(for: layerAID, scope: .scene)
+        XCTAssertEqual(state.executedLayerActionLog.count - countBeforeCycle, 2, "Cyclic A -> B -> A chain should stop cleanly after visiting each once")
+
+        // 5. stopAllActionsAndTransitions() cancels active cross-dissolve & pending delayed scene actions
+        var scene1 = try XCTUnwrap(state.activeProfile.scenes.first(where: { $0.id == scene1ID }))
+        scene1.outTransition = SceneTransitionConfig(kind: .fade, exactDurationSeconds: 5.0)
+        state.setSceneTransitions(id: scene1ID, inTransition: .none, outTransition: scene1.outTransition)
+
+        var scene2 = try XCTUnwrap(state.activeProfile.scenes.first(where: { $0.id == scene2ID }))
+        scene2.layers = [
+            VideoLayer(
+                name: "Delayed Scene Opener",
+                sourceType: .shape(fillColorHex: "#FFFFFF"),
+                actionConfig: LayerActionConfig(eventTrigger: .afterSceneOpened, action: .goToNextScene)
+            )
+        ]
+        var prof = state.activeProfile
+        if let idx = prof.scenes.firstIndex(where: { $0.id == scene2ID }) {
+            prof.scenes[idx] = scene2
+        }
+        state.activeProfile = prof
+
+        state.selectScene(scene2)
+        XCTAssertNotNil(state.presentation.activeCrossDissolve)
+        XCTAssertTrue(state.hasPendingLayerActions)
+
+        state.stopAllActionsAndTransitions()
+        XCTAssertNil(state.presentation.activeCrossDissolve)
+        XCTAssertFalse(state.hasPendingLayerActions)
+
+        // 6. Sticky Layer Actions panel registered in FloatingPanelManager
+        XCTAssertTrue(FloatingPanelManager.shared.isFloatingPanel(CamSlammWindowID.layerActions))
+    }
 }
+
 
 

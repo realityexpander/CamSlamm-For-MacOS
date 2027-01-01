@@ -954,6 +954,10 @@ private struct OverlayHandleBox: View {
                 .gesture(
                     DragGesture(minimumDistance: 2, coordinateSpace: .named("liveCanvas"))
                         .onChanged { value in
+                            // Option-clicking an object on the canvas must NOT select or drag it.
+                            if dragStartFrame == nil && NSEvent.modifierFlags.contains(.option) {
+                                return
+                            }
                             guard !layer.isLocked else {
                                 onSelect()
                                 return
@@ -986,12 +990,18 @@ private struct OverlayHandleBox: View {
                             onUpdateFrame(CGRect(x: newX, y: newY, width: start.width, height: start.height), snappedX, snappedY)
                         }
                         .onEnded { _ in
-                            guard !layer.isLocked else { return }
+                            guard dragStartFrame != nil, !layer.isLocked else { return }
                             dragStartFrame = nil
                             onDragEnded()
                         }
                 )
                 .onTapGesture(count: 2) {
+                    if NSEvent.modifierFlags.contains(.option) {
+                        if layer.actionConfig.triggerOnOptionClick {
+                            appState.executeLayerAction(for: layer.id, scope: scope)
+                        }
+                        return
+                    }
                     if appState.selectedLayerIDs.count > 1 && appState.isLayerSelected(layer.id, scope: scope) {
                         FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.overlays, appState: appState)
                     } else if FloatingPanelManager.hasObjectSettings(for: layer.sourceType) {
@@ -1005,6 +1015,13 @@ private struct OverlayHandleBox: View {
                     }
                 }
                 .onTapGesture {
+                    if NSEvent.modifierFlags.contains(.option) {
+                        // Option-clicking does NOT select the object; triggers configured Option-Click action if enabled.
+                        if layer.actionConfig.triggerOnOptionClick {
+                            appState.executeLayerAction(for: layer.id, scope: scope)
+                        }
+                        return
+                    }
                     onSelect()
                 }
                 .contextMenu {

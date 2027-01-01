@@ -180,12 +180,18 @@ public final class ImageLayerLoader: Sendable {
         var status: MediaPlaybackStatus = .playing
         var startTime: TimeInterval = Date().timeIntervalSinceReferenceDate
         var pausedElapsed: TimeInterval = 0
+        var lastCompletedCycle: Int = 0
     }
 
     private let cache = OSAllocatedUnfairLock<[UUID: CacheEntry]>(initialState: [:])
     private let gifStates = OSAllocatedUnfairLock<[UUID: GIFPlaybackEntry]>(initialState: [:])
+    private let onGIFPlaybackEndedLock = OSAllocatedUnfairLock<(@Sendable (UUID) -> Void)?>(initialState: nil)
 
     public init() {}
+
+    public func setOnGIFPlaybackEnded(_ handler: (@Sendable (UUID) -> Void)?) {
+        onGIFPlaybackEndedLock.withLock { $0 = handler }
+    }
 
     public func gifPlaybackStatus(for layerID: UUID) -> MediaPlaybackStatus {
         gifStates.withLock { $0[layerID]?.status ?? .playing }
@@ -193,13 +199,14 @@ public final class ImageLayerLoader: Sendable {
 
     public func playOrResumeGIF(layerID: UUID, now: TimeInterval = Date().timeIntervalSinceReferenceDate) {
         gifStates.withLock { map in
-            var entry = map[layerID] ?? GIFPlaybackEntry(status: .stopped, startTime: now, pausedElapsed: 0)
+            var entry = map[layerID] ?? GIFPlaybackEntry(status: .stopped, startTime: now, pausedElapsed: 0, lastCompletedCycle: 0)
             switch entry.status {
             case .paused:
                 entry.startTime = now - entry.pausedElapsed
             case .stopped:
                 entry.startTime = now
                 entry.pausedElapsed = 0
+                entry.lastCompletedCycle = 0
             case .playing:
                 return
             }
@@ -210,7 +217,7 @@ public final class ImageLayerLoader: Sendable {
 
     public func pauseGIF(layerID: UUID, now: TimeInterval = Date().timeIntervalSinceReferenceDate) {
         gifStates.withLock { map in
-            var entry = map[layerID] ?? GIFPlaybackEntry(status: .playing, startTime: now, pausedElapsed: 0)
+            var entry = map[layerID] ?? GIFPlaybackEntry(status: .playing, startTime: now, pausedElapsed: 0, lastCompletedCycle: 0)
             if entry.status == .playing {
                 entry.pausedElapsed = max(0, now - entry.startTime)
                 entry.status = .paused
@@ -221,29 +228,55 @@ public final class ImageLayerLoader: Sendable {
 
     public func stopGIF(layerID: UUID, now: TimeInterval = Date().timeIntervalSinceReferenceDate) {
         gifStates.withLock { map in
-            map[layerID] = GIFPlaybackEntry(status: .stopped, startTime: now, pausedElapsed: 0)
+            map[layerID] = GIFPlaybackEntry(status: .stopped, startTime: now, pausedElapsed: 0, lastCompletedCycle: 0)
         }
     }
 
     /// Starts or restarts a GIF animation from frame 0 (used by GIF layer hotkeys).
     public func startOrRestartGIF(layerID: UUID, now: TimeInterval = Date().timeIntervalSinceReferenceDate) {
         gifStates.withLock { map in
-            map[layerID] = GIFPlaybackEntry(status: .playing, startTime: now, pausedElapsed: 0)
+            map[layerID] = GIFPlaybackEntry(status: .playing, startTime: now, pausedElapsed: 0, lastCompletedCycle: 0)
         }
     }
 
     public func effectiveGIFElapsedTime(for layerID: UUID, now: TimeInterval = Date().timeIntervalSinceReferenceDate) -> TimeInterval {
-        gifStates.withLock { map in
-            guard let entry = map[layerID] else { return now }
+        let gifDuration: TimeInterval? = cache.withLock { map in
+            if case .animatedGIF(let gif) = map[layerID]?.asset, gif.totalDuration > 0 {
+                return gif.totalDuration
+            }
+            return nil
+        }
+
+        let (elapsed, didCompleteCycle): (TimeInterval, Bool) = gifStates.withLock { map in
+            guard var entry = map[layerID] else {
+                if gifDuration != nil {
+                    map[layerID] = GIFPlaybackEntry(status: .playing, startTime: now, pausedElapsed: 0, lastCompletedCycle: 0)
+                }
+                return (0, false)
+            }
             switch entry.status {
             case .playing:
-                return max(0, now - entry.startTime)
+                let currentElapsed = max(0, now - entry.startTime)
+                if let total = gifDuration, total > 0 {
+                    let completedCycles = Int(floor(currentElapsed / total))
+                    if completedCycles > entry.lastCompletedCycle {
+                        entry.lastCompletedCycle = completedCycles
+                        map[layerID] = entry
+                        return (currentElapsed, true)
+                    }
+                }
+                return (currentElapsed, false)
             case .paused:
-                return entry.pausedElapsed
+                return (entry.pausedElapsed, false)
             case .stopped:
-                return 0
+                return (0, false)
             }
         }
+
+        if didCompleteCycle, let handler = onGIFPlaybackEndedLock.withLock({ $0 }) {
+            handler(layerID)
+        }
+        return elapsed
     }
 
     /// Loads or returns cached `MediaImageAsset` for a security-scoped image bookmark.
@@ -329,6 +362,7 @@ public final class VideoLayerLoader: Sendable {
         var isFinished: Bool = false
         var endObserver: NSObjectProtocol?
         let mixer: AudioMixerEngine?
+        let onPlaybackEnded: (@Sendable (UUID) -> Void)?
 
         init(
             layerID: UUID,
@@ -336,7 +370,8 @@ public final class VideoLayerLoader: Sendable {
             url: URL,
             didStartAccessing: Bool,
             options: VideoPlaybackOptions,
-            mixer: AudioMixerEngine?
+            mixer: AudioMixerEngine?,
+            onPlaybackEnded: (@Sendable (UUID) -> Void)? = nil
         ) {
             self.layerID = layerID
             self.bookmarkHash = bookmarkHash
@@ -344,6 +379,7 @@ public final class VideoLayerLoader: Sendable {
             self.didStartAccessing = didStartAccessing
             self.options = options
             self.mixer = mixer
+            self.onPlaybackEnded = onPlaybackEnded
 
             let pixelBufferAttrs: [String: Int] = [
                 kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
@@ -395,6 +431,7 @@ public final class VideoLayerLoader: Sendable {
                 isFinished = true
                 player.pause()
             }
+            onPlaybackEnded?(layerID)
         }
 
         func updateOptions(_ newOptions: VideoPlaybackOptions) {
@@ -511,10 +548,15 @@ public final class VideoLayerLoader: Sendable {
 
     private let entries = OSAllocatedUnfairLock<[UUID: PlayerEntry]>(initialState: [:])
     private let latestFrames = LatestFrameStore<UUID, SendablePixelBuffer>()
+    private let onPlaybackEndedLock = OSAllocatedUnfairLock<(@Sendable (UUID) -> Void)?>(initialState: nil)
     private let mixer: AudioMixerEngine?
 
     public init(mixer: AudioMixerEngine? = nil) {
         self.mixer = mixer
+    }
+
+    public func setOnPlaybackEnded(_ handler: (@Sendable (UUID) -> Void)?) {
+        onPlaybackEndedLock.withLock { $0 = handler }
     }
 
     /// Loads or updates a video playback layer from its security-scoped bookmark.
@@ -546,7 +588,12 @@ public final class VideoLayerLoader: Sendable {
             url: url,
             didStartAccessing: started,
             options: options,
-            mixer: mixer
+            mixer: mixer,
+            onPlaybackEnded: { [weak self] endedLayerID in
+                if let handler = self?.onPlaybackEndedLock.withLock({ $0 }) {
+                    handler(endedLayerID)
+                }
+            }
         )
         entries.withLock { map in
             map[layerID] = entry

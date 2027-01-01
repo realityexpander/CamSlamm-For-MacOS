@@ -170,7 +170,15 @@ public final class AppState {
     @ObservationIgnored private var previewPreUndoStack: [[Profile]]?
     @ObservationIgnored private var previewPreRedoStack: [[Profile]]?
     @ObservationIgnored private var copiedLayers: [VideoLayer] = []
+    @ObservationIgnored private var actionGeneration: UInt64 = 0
+    @ObservationIgnored private var pendingActionTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private nonisolated let previewBusy = OSAllocatedUnfairLock<Bool>(initialState: false)
+    public private(set) var executedLayerActionLog: [UUID] = []
+    public static let maxLayerActionChainDepth: Int = 8
+
+    public var hasPendingLayerActions: Bool {
+        !pendingActionTasks.isEmpty
+    }
 
     // MARK: - Init
 
@@ -767,11 +775,16 @@ public final class AppState {
     // MARK: - Scenes (⌘B, ⌘D, ⇧⌘L, ⌘←, ⌘→, ⌘⌫)
 
     public func selectScene(_ scene: Scene) {
+        let wasPreview = presentation.isPreviewMode
+        let outgoingLiveScene = presentation.liveScene
         presentation.selectScene(scene)
         clearLayerSelection()
         preloadActiveAssets()
         syncRenderPlan()
         Task { await syncHardwareForActiveScene() }
+        if !wasPreview && outgoingLiveScene.id != scene.id {
+            scheduleSceneLifecycleActions(outgoingScene: outgoingLiveScene, incomingScene: scene)
+        }
     }
 
     public func nextAvailableSceneDefaultHotkey(for profile: Profile? = nil) -> SoundEffectHotkey? {
@@ -1422,6 +1435,7 @@ public final class AppState {
             redoStack.removeAll()
         }
 
+        let outgoingLiveScene = presentation.liveScene
         let published = presentation.publishPreview()
         var profile = activeProfile
         if let idx = profile.scenes.firstIndex(where: { $0.id == published.id }) {
@@ -1430,6 +1444,9 @@ public final class AppState {
         activeProfile = profile
         syncRenderPlan()
         Task { await syncHardwareForActiveScene() }
+        if outgoingLiveScene.id != published.id {
+            scheduleSceneLifecycleActions(outgoingScene: outgoingLiveScene, incomingScene: published)
+        }
     }
 
     // MARK: - Source Modes & Cameras
@@ -3279,6 +3296,18 @@ public final class AppState {
             }
         }
 
+        videoLoader.setOnPlaybackEnded { [weak self] layerID in
+            Task { @MainActor [weak self] in
+                self?.handleLayerPlaybackEnded(layerID: layerID)
+            }
+        }
+
+        imageLoader.setOnGIFPlaybackEnded { [weak self] layerID in
+            Task { @MainActor [weak self] in
+                self?.handleLayerPlaybackEnded(layerID: layerID)
+            }
+        }
+
         audioMixer.setCallbacks(
             onMixedAudioBlock: { [weak self] block in
                 self?.recordingEngine.appendAudioBlock(block)
@@ -3297,8 +3326,303 @@ public final class AppState {
         }
     }
 
+    // MARK: - Layer Actions Runtime Engine, Loop Protection & ⌘. Stop All
+
+    public func supportsPlaybackEndTrigger(for layer: VideoLayer) -> Bool {
+        switch layer.sourceType {
+        case .video:
+            return true
+        case .image(let bookmark):
+            if imageLoader.cachedAsset(for: layer.id)?.isAnimatedGIF == true {
+                return true
+            }
+            if let path = resolvedBookmarkPath(bookmark),
+               URL(fileURLWithPath: path).pathExtension.lowercased() == "gif" {
+                return true
+            }
+            return false
+        case .camera, .screenShare, .text, .shape:
+            return false
+        }
+    }
+
+    private func resolveLayerAndScope(id: UUID, preferredScope: OverlayScope? = nil) -> (layer: VideoLayer, scope: OverlayScope)? {
+        if let preferredScope, let found = layer(withID: id, scope: preferredScope) {
+            return (found, preferredScope)
+        }
+        if let foundScene = layer(withID: id, scope: .scene) {
+            return (foundScene, .scene)
+        }
+        if let foundGlobal = layer(withID: id, scope: .global) {
+            return (foundGlobal, .global)
+        }
+        return nil
+    }
+
     public func handleLayerTransitionCompleted(_ event: LayerTransitionCompletionEvent) {
         lastCompletedLayerTransitionEvent = event
+        guard let resolved = resolveLayerAndScope(id: event.layerID) else { return }
+        let layer = resolved.layer
+        guard !layer.hasMissingTransitionForAction else { return }
+
+        switch (event.phase, layer.actionConfig.eventTrigger) {
+        case (.in, .atEndOfInTransition), (.out, .atEndOfOutTransition):
+            executeLayerAction(for: layer.id, scope: resolved.scope)
+        default:
+            break
+        }
+    }
+
+    public func handleLayerPlaybackEnded(layerID: UUID) {
+        guard let resolved = resolveLayerAndScope(id: layerID) else { return }
+        let layer = resolved.layer
+        guard layer.actionConfig.eventTrigger == .atEndOfPlayback,
+              supportsPlaybackEndTrigger(for: layer) else {
+            return
+        }
+        executeLayerAction(for: layer.id, scope: resolved.scope)
+    }
+
+    /// Dispatches a layer's configured action with cycle & max-depth (8 hops) loop protection.
+    public func executeLayerAction(
+        for layerID: UUID,
+        scope: OverlayScope,
+        depth: Int = 0,
+        visited: Set<UUID> = []
+    ) {
+        guard depth < Self.maxLayerActionChainDepth, !visited.contains(layerID) else {
+            return
+        }
+        guard let resolved = resolveLayerAndScope(id: layerID, preferredScope: scope) else {
+            return
+        }
+        let sourceLayer = resolved.layer
+        let action = sourceLayer.actionConfig.action
+        guard action != .none else { return }
+
+        executedLayerActionLog.append(sourceLayer.id)
+        if executedLayerActionLog.count > 32 {
+            executedLayerActionLog.removeFirst(executedLayerActionLog.count - 32)
+        }
+
+        let nextVisited = visited.union([sourceLayer.id])
+
+        switch action {
+        case .none:
+            break
+
+        case .optionClickLayer(let targetLayerID):
+            guard let target = resolveLayerAndScope(id: targetLayerID, preferredScope: resolved.scope) else {
+                return
+            }
+            executeLayerAction(
+                for: target.layer.id,
+                scope: target.scope,
+                depth: depth + 1,
+                visited: nextVisited
+            )
+
+        case .hideLayer(let targetLayerID):
+            let resolvedID = targetLayerID ?? sourceLayer.id
+            guard let target = resolveLayerAndScope(id: resolvedID, preferredScope: resolved.scope) else {
+                return
+            }
+            // If already hidden, do nothing.
+            guard target.layer.isVisible else { return }
+            var updated = target.layer
+            updated.isVisible = false
+            updateLayer(updated, scope: target.scope, persist: true)
+            videoLoader.setVisible(false, for: updated.id)
+
+        case .showLayer(let targetLayerID):
+            let resolvedID = targetLayerID ?? sourceLayer.id
+            guard let target = resolveLayerAndScope(id: resolvedID, preferredScope: resolved.scope) else {
+                return
+            }
+            if !target.layer.isVisible {
+                var updated = target.layer
+                updated.isVisible = true
+                updateLayer(updated, scope: target.scope, persist: true)
+                videoLoader.setVisible(true, for: updated.id)
+            } else if target.layer.enterTransition.isActive {
+                let now = Date().timeIntervalSinceReferenceDate
+                compositorEngine.liveCompositor.animationTracker.replayEnter(
+                    for: target.layer.id,
+                    at: now,
+                    enterTransition: target.layer.enterTransition
+                )
+                compositorEngine.previewCompositor.animationTracker.replayEnter(
+                    for: target.layer.id,
+                    at: now,
+                    enterTransition: target.layer.enterTransition
+                )
+                syncRenderPlan()
+            }
+
+        case .goToScene(let targetSceneID):
+            guard targetSceneID != editableScene.id,
+                  let targetScene = activeProfile.scenes.first(where: { $0.id == targetSceneID }) else {
+                return
+            }
+            selectScene(targetScene)
+
+        case .goToNextScene:
+            let scenes = activeProfile.scenes
+            guard let idx = scenes.firstIndex(where: { $0.id == editableScene.id }),
+                  idx + 1 < scenes.count else {
+                // At the bottom of the list: do nothing.
+                return
+            }
+            selectScene(scenes[idx + 1])
+
+        case .goToPreviousScene:
+            let scenes = activeProfile.scenes
+            guard let idx = scenes.firstIndex(where: { $0.id == editableScene.id }),
+                  idx > 0 else {
+                // At the top of the list: do nothing.
+                return
+            }
+            selectScene(scenes[idx - 1])
+
+        case .togglePauseRecording:
+            togglePauseRecording()
+
+        case .endRecording:
+            let generation = actionGeneration
+            let taskID = UUID()
+            let task = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled, self.actionGeneration == generation else { return }
+                self.pendingActionTasks.removeValue(forKey: taskID)
+                await self.stopRecording()
+            }
+            pendingActionTasks[taskID] = task
+        }
+    }
+
+    private func scheduleSceneLifecycleActions(outgoingScene: Scene, incomingScene: Scene) {
+        let outgoingSceneTriggers = outgoingScene.layers.filter {
+            $0.actionConfig.eventTrigger == .afterSceneExited && $0.actionConfig.action != .none
+        }
+        let outgoingGlobalTriggers = activeProfile.globalLayers.filter {
+            $0.actionConfig.eventTrigger == .afterSceneExited && $0.actionConfig.action != .none
+        }
+        let incomingSceneTriggers = incomingScene.layers.filter {
+            $0.actionConfig.eventTrigger == .afterSceneOpened && $0.actionConfig.action != .none
+        }
+        let incomingGlobalTriggers = activeProfile.globalLayers.filter {
+            $0.actionConfig.eventTrigger == .afterSceneOpened && $0.actionConfig.action != .none
+        }
+
+        guard !outgoingSceneTriggers.isEmpty || !outgoingGlobalTriggers.isEmpty ||
+              !incomingSceneTriggers.isEmpty || !incomingGlobalTriggers.isEmpty else {
+            return
+        }
+
+        let delaySeconds = presentation.activeCrossDissolve?.duration ?? 0.0
+        let generation = actionGeneration
+        let taskID = UUID()
+
+        let task = Task { @MainActor [weak self] in
+            if delaySeconds > 0.001 {
+                try? await Task.sleep(for: .seconds(delaySeconds))
+            }
+            guard let self, !Task.isCancelled, self.actionGeneration == generation else { return }
+            self.pendingActionTasks.removeValue(forKey: taskID)
+
+            // Execute After Scene Exited triggers from outgoing scene & global layers
+            for layer in outgoingSceneTriggers {
+                if self.actionGeneration != generation { return }
+                self.executeActionDirect(for: layer, scope: .scene)
+            }
+            for layer in outgoingGlobalTriggers {
+                if self.actionGeneration != generation { return }
+                self.executeLayerAction(for: layer.id, scope: .global)
+            }
+
+            // Execute After Scene Opened triggers on incoming scene & global layers
+            for layer in incomingSceneTriggers {
+                if self.actionGeneration != generation { return }
+                self.executeLayerAction(for: layer.id, scope: .scene)
+            }
+            for layer in incomingGlobalTriggers {
+                if self.actionGeneration != generation { return }
+                self.executeLayerAction(for: layer.id, scope: .global)
+            }
+        }
+        pendingActionTasks[taskID] = task
+    }
+
+    /// Executes an action for a layer snapshot from an already-exited scene.
+    private func executeActionDirect(for sourceLayer: VideoLayer, scope: OverlayScope) {
+        let action = sourceLayer.actionConfig.action
+        guard action != .none else { return }
+        switch action {
+        case .optionClickLayer(let targetLayerID):
+            if let target = resolveLayerAndScope(id: targetLayerID, preferredScope: scope) {
+                executeLayerAction(for: target.layer.id, scope: target.scope, depth: 1, visited: [sourceLayer.id])
+            }
+        case .hideLayer(let targetLayerID):
+            let id = targetLayerID ?? sourceLayer.id
+            if let target = resolveLayerAndScope(id: id, preferredScope: scope), target.layer.isVisible {
+                var updated = target.layer
+                updated.isVisible = false
+                updateLayer(updated, scope: target.scope, persist: true)
+                videoLoader.setVisible(false, for: updated.id)
+            }
+        case .showLayer(let targetLayerID):
+            let id = targetLayerID ?? sourceLayer.id
+            if let target = resolveLayerAndScope(id: id, preferredScope: scope) {
+                if !target.layer.isVisible {
+                    var updated = target.layer
+                    updated.isVisible = true
+                    updateLayer(updated, scope: target.scope, persist: true)
+                    videoLoader.setVisible(true, for: updated.id)
+                }
+            }
+        case .goToScene(let targetSceneID):
+            if targetSceneID != editableScene.id,
+               let targetScene = activeProfile.scenes.first(where: { $0.id == targetSceneID }) {
+                selectScene(targetScene)
+            }
+        case .goToNextScene:
+            let scenes = activeProfile.scenes
+            if let idx = scenes.firstIndex(where: { $0.id == editableScene.id }), idx + 1 < scenes.count {
+                selectScene(scenes[idx + 1])
+            }
+        case .goToPreviousScene:
+            let scenes = activeProfile.scenes
+            if let idx = scenes.firstIndex(where: { $0.id == editableScene.id }), idx > 0 {
+                selectScene(scenes[idx - 1])
+            }
+        case .togglePauseRecording:
+            togglePauseRecording()
+        case .endRecording:
+            let generation = actionGeneration
+            let taskID = UUID()
+            let task = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled, self.actionGeneration == generation else { return }
+                self.pendingActionTasks.removeValue(forKey: taskID)
+                await self.stopRecording()
+            }
+            pendingActionTasks[taskID] = task
+        case .none:
+            break
+        }
+    }
+
+    /// Global `⌘.` handler: stops the most recent sound effect AND cancels all in-flight
+    /// layer/scene transitions and pending/chained layer actions.
+    public func stopAllActionsAndTransitions() {
+        actionGeneration &+= 1
+        for (_, task) in pendingActionTasks {
+            task.cancel()
+        }
+        pendingActionTasks.removeAll()
+        presentation.cancelActiveCrossDissolve()
+        compositorEngine.liveCompositor.animationTracker.cancelAll()
+        compositorEngine.previewCompositor.animationTracker.cancelAll()
+        syncRenderPlan()
+        stopMostRecentSoundEffect()
     }
 
     public func handleCanvasHotkey(_ action: CanvasHotkeyAction) {
@@ -3316,7 +3640,7 @@ public final class AppState {
         case .nudgeOverlay(let dx, let dy):
             nudgeSelectedOverlay(dx: dx, dy: dy)
         case .stopRecentSoundEffect:
-            stopMostRecentSoundEffect()
+            stopAllActionsAndTransitions()
         case .togglePauseRecentSoundEffect:
             togglePauseMostRecentSoundEffect()
         }
