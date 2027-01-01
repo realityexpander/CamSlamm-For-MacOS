@@ -3166,6 +3166,7 @@ final class Module5WorkspaceTests: XCTestCase {
         state.setSourceMode(.camera)
         XCTAssertFalse(state.hasCompositeLayerSelection)
         state.setSourceMode(.videoFile)
+        state.setLayerSelection(ids: [idA], primaryID: idA, anchorID: idA, scope: .scene)
         XCTAssertTrue(state.hasCompositeLayerSelection)
 
         // 4. Finish Size handler hook
