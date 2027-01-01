@@ -1,6 +1,6 @@
 # CamSlamm — Product & Technical Specification (v4)
 
-> **Status:** Implemented and shipping through **Build 63 (`v0.1.1`)** on `main` (CI + App Store Connect release pipeline active).
+> **Status:** Implemented and shipping through **Build 64 (`v0.1.1`)** on `main` (CI + App Store Connect release pipeline active).
 > **Supersedes:** [`docs/SPEC_v3.md`](SPEC_v3.md) (v3), [`docs/SPEC_v2.md`](SPEC_v2.md) (v2), and v1 PDF.
 > **User Guide:** [`docs/USER_DOCS.html`](USER_DOCS.html) (published at `https://realityexpander.github.io/CamSlamm-For-MacOS/USER_DOCS.html`, linked from **Help → CamSlamm Help**).
 > **Updated:** January 1, 2027
@@ -368,6 +368,7 @@ All persisted models implement backward-compatible `Codable` (`decodeIfPresent` 
 - [x] **Build 61:** Upload Queue per-Profile presets across all 4 sections (**`Video Title`**, **`AI Thumbnail Prompt`** migrated from global storage, **`Tags`**, and **`Video Content Description`**) — added **`Rename this preset...`**, **`Save to text file...`**, **`Load from text file...`**, case-insensitive section uniqueness validation, and collision-free auto-naming (`"Video Title X"`, `"AI Thumbnail Prompt X"`, `"Tags X"`, `"Video Content Description X"`).
 - [x] **Build 62:** Resizable **`AI Generated Metadata Drafts`** and **`Auto-Generate AI Thumbnail Prompt`** modals (`ResizableSheetWindowAccessor`); timestamped (`[MM:SS]` / `[HH:MM:SS]`) on-device transcription in [`AppleSpeechTranscriptionService`](../CamSlamm/Services/AI/TranscriptionService.swift); gear button next to **`AI Generated Metadata Drafts`** opening the resizable global **`AIMetadataPromptEditorSheet`** (with warning banner, `Reset to App Default`, `Revert`, `Cancel`, `Apply Globally`); replaced deprecated `gemini-2.5-flash` with **`gemini-3.5-flash-lite`** + automatic HTTP 404 free-tier model fallback (`gemini-2.5-flash-lite`, `gemini-2.0-flash`) and upgraded chapter-timestamp metadata prompt.
 - [x] **Build 63:** Standardized keyboard shortcut display sequence (**`⌘` → `⌥` → `⇧` → `⌃` → Key**) across `SoundEffectHotkey.displayString`, toolbar tooltips, buttons, badges, and [`docs/USER_DOCS.html`](USER_DOCS.html); updated Main Window **Record/Stop** button to default `.bordered` style (so the red record dot stays crisp) with inline **`⌘⌥⇧N`** shortcut and **Pause/Resume** button with inline **`⌘P`** shortcut.
+- [x] **Build 64:** Text Edit Panel (`TextSettingsWindowView`) — added right-aligned **`Background Preview:`** label, **`Checkerboard`** checkbox (Photoshop-style white & light-grey tiled `Canvas` backdrop), and **`Background`** color picker on Row 2 of the formatting bar; persisted via `@AppStorage` (`TextEditorBackdropPreferences`) as editor-only preview controls (auto-unchecking Checkerboard when a solid Background color is picked).
 
 ### Explicitly Out of Scope (Current Release)
 - Live RTMP streaming, Interview Mode remote guests, transparent HTML web widgets, 3D perspective transforms, and live YouTube Chat/Comments.

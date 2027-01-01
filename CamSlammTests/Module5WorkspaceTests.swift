@@ -3383,6 +3383,28 @@ final class Module5WorkspaceTests: XCTestCase {
             "⌥⌃H"
         )
     }
+
+    func testBuild64TextEditorBackdropPreferences() {
+        // Default hex resolves to opaque dark slate
+        let defaultColor = TextEditorBackdropPreferences.resolvedBackdropNSColor(
+            from: TextEditorBackdropPreferences.defaultBackdropColorHex
+        )
+        XCTAssertEqual(defaultColor.alphaComponent, 1.0, accuracy: 0.001)
+        XCTAssertEqual(TextEditorBackdropPreferences.sanitizedHex(from: defaultColor), "#1C1F29FF")
+
+        // Custom 6-digit hex parses and normalizes to opaque 8-digit hex
+        let greenColor = TextEditorBackdropPreferences.resolvedBackdropNSColor(from: "#00FF88")
+        XCTAssertEqual(TextEditorBackdropPreferences.sanitizedHex(from: greenColor), "#00FF88FF")
+
+        // Semi-transparent 8-digit hex is forced opaque for editor backdrop
+        let semiTransparent = TextEditorBackdropPreferences.resolvedBackdropNSColor(from: "#33669940")
+        XCTAssertEqual(semiTransparent.alphaComponent, 1.0, accuracy: 0.001)
+        XCTAssertEqual(TextEditorBackdropPreferences.sanitizedHex(from: semiTransparent), "#336699FF")
+
+        // Invalid hex falls back safely to default dark slate
+        let fallback = TextEditorBackdropPreferences.resolvedBackdropNSColor(from: "not-a-color")
+        XCTAssertEqual(TextEditorBackdropPreferences.sanitizedHex(from: fallback), "#1C1F29FF")
+    }
 }
 
 

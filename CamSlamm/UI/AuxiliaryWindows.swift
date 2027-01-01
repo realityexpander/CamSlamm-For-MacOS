@@ -4973,9 +4973,67 @@ private struct WYSIWYGFontPopUpButton: NSViewRepresentable {
     }
 }
 
+public enum TextEditorBackdropPreferences {
+    public static let useCheckerboardKey = "com.camslamm.textEditorUseCheckerboard"
+    public static let backdropColorHexKey = "com.camslamm.textEditorBackdropColorHex"
+    public static let defaultBackdropColorHex = "#1C1F29FF"
+
+    public static func resolvedBackdropNSColor(from hex: String) -> NSColor {
+        if let parsed = TextLayerRenderer.parseHexColor(hex) {
+            let srgb = parsed.usingColorSpace(.sRGB) ?? parsed
+            return NSColor(
+                srgbRed: srgb.redComponent,
+                green: srgb.greenComponent,
+                blue: srgb.blueComponent,
+                alpha: 1.0
+            )
+        }
+        return NSColor(srgbRed: 0.11, green: 0.12, blue: 0.16, alpha: 1.0)
+    }
+
+    public static func sanitizedHex(from color: NSColor) -> String {
+        let srgb = color.usingColorSpace(.sRGB) ?? color
+        return TextLayerRenderer.hexString(
+            red: srgb.redComponent,
+            green: srgb.greenComponent,
+            blue: srgb.blueComponent,
+            alpha: 1.0
+        )
+    }
+}
+
+private struct CheckerboardBackdropView: View {
+    var tileSize: CGFloat = 10
+
+    var body: some View {
+        Canvas { context, size in
+            let lightColor = Color.white
+            let darkColor = Color(white: 0.80)
+            let cols = Int(ceil(size.width / tileSize))
+            let rows = Int(ceil(size.height / tileSize))
+            for row in 0..<rows {
+                for col in 0..<cols {
+                    let rect = CGRect(
+                        x: CGFloat(col) * tileSize,
+                        y: CGFloat(row) * tileSize,
+                        width: tileSize,
+                        height: tileSize
+                    )
+                    let isLight = (row + col).isMultiple(of: 2)
+                    context.fill(Path(rect), with: .color(isLight ? lightColor : darkColor))
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 public struct TextSettingsWindowView: View {
     @Bindable var appState: AppState
     @Environment(\.self) private var environment
+
+    @AppStorage(TextEditorBackdropPreferences.useCheckerboardKey) private var editorUseCheckerboard: Bool = false
+    @AppStorage(TextEditorBackdropPreferences.backdropColorHexKey) private var editorBackdropColorHex: String = TextEditorBackdropPreferences.defaultBackdropColorHex
 
     @State private var controller = RichTextEditorController()
     @State private var snapshotLayer: VideoLayer? = nil
@@ -5229,6 +5287,42 @@ public struct TextSettingsWindowView: View {
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .frame(width: 108)
+
+                Spacer(minLength: 8)
+
+                Text("Background Preview:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Toggle("Checkerboard", isOn: $editorUseCheckerboard)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .help("Show a Photoshop-style white and grey checkerboard behind the text content box")
+
+                ColorPicker(
+                    "Background",
+                    selection: Binding(
+                        get: {
+                            Color(nsColor: TextEditorBackdropPreferences.resolvedBackdropNSColor(from: editorBackdropColorHex))
+                        },
+                        set: { newColor in
+                            let resolved = newColor.resolve(in: environment)
+                            let ns = NSColor(
+                                srgbRed: CGFloat(resolved.red),
+                                green: CGFloat(resolved.green),
+                                blue: CGFloat(resolved.blue),
+                                alpha: 1.0
+                            )
+                            editorBackdropColorHex = TextEditorBackdropPreferences.sanitizedHex(from: ns)
+                            if editorUseCheckerboard {
+                                editorUseCheckerboard = false
+                            }
+                        }
+                    ),
+                    supportsOpacity: false
+                )
+                .font(.caption)
+                .help("Pick a preview background color for the text content box (editor preview only)")
             }
             .padding(6)
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.08)))
@@ -5247,8 +5341,13 @@ public struct TextSettingsWindowView: View {
                     }
                 }
                 ZStack {
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color(red: 0.11, green: 0.12, blue: 0.16))
+                    if editorUseCheckerboard {
+                        CheckerboardBackdropView(tileSize: 10)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    } else {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(Color(nsColor: TextEditorBackdropPreferences.resolvedBackdropNSColor(from: editorBackdropColorHex)))
+                    }
                     RoundedRectangle(cornerRadius: 6)
                         .fill(previewBgColor)
                         .padding(8)
