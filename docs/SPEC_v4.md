@@ -1,6 +1,6 @@
 # CamSlamm — Product & Technical Specification (v4)
 
-> **Status:** Implemented and shipping through **Build 65 (`v0.1.1`)** on `main` (CI + App Store Connect release pipeline active).
+> **Status:** Implemented and shipping through **Build 65 (`v0.2`)** on `main` (CI + App Store Connect release pipeline active).
 > **Supersedes:** [`docs/SPEC_v3.md`](SPEC_v3.md) (v3), [`docs/SPEC_v2.md`](SPEC_v2.md) (v2), and v1 PDF.
 > **User Guide:** [`docs/USER_DOCS.html`](USER_DOCS.html) (published at `https://realityexpander.github.io/CamSlamm-For-MacOS/USER_DOCS.html`, linked from **Help → CamSlamm Help**).
 > **Updated:** January 1, 2027
