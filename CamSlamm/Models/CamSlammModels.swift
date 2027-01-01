@@ -1065,12 +1065,16 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         rotationDegrees = try c.decode(CGFloat.self, forKey: .rotationDegrees)
         borderWidth = try c.decode(CGFloat.self, forKey: .borderWidth)
         borderColorHex = try c.decodeIfPresent(String.self, forKey: .borderColorHex)
-        enterTransition = try c.decode(LayerTransition.self, forKey: .enterTransition)
-        exitTransition = try c.decode(LayerTransition.self, forKey: .exitTransition)
+        enterTransition = try c.decodeIfPresent(LayerTransition.self, forKey: .enterTransition) ?? .fade(duration: 0.25, easing: .easeOut)
+        exitTransition = try c.decodeIfPresent(LayerTransition.self, forKey: .exitTransition) ?? .fade(duration: 0.25, easing: .easeIn)
         hotkey = try c.decodeIfPresent(SoundEffectHotkey.self, forKey: .hotkey)
         shapeKind = try c.decodeIfPresent(LayerShapeKind.self, forKey: .shapeKind) ?? .rectangle
         chromaKey = try c.decodeIfPresent(ChromaKeyConfig.self, forKey: .chromaKey) ?? ChromaKeyConfig()
         dropShadow = try c.decodeIfPresent(LayerDropShadowConfig.self, forKey: .dropShadow) ?? LayerDropShadowConfig()
+    }
+
+    public var hasActiveTransition: Bool {
+        enterTransition.isActive || exitTransition.isActive
     }
 }
 
@@ -1210,12 +1214,134 @@ public struct TextOverlayStyle: Codable, Hashable, Sendable {
     }
 }
 
+/// Standard CSS cubic-bezier control points `(x1, y1, x2, y2)` with fixed endpoints `(0, 0)` and `(1, 1)`.
+/// `x1` and `x2` are clamped to `0.0...1.0`; `y1` and `y2` allow overshoot (`-1.0...2.0`).
+public struct CubicBezierCurve: Codable, Hashable, Sendable {
+    public var x1: Double
+    public var y1: Double
+    public var x2: Double
+    public var y2: Double
+
+    public static let minX: Double = 0.0
+    public static let maxX: Double = 1.0
+    public static let minY: Double = -1.0
+    public static let maxY: Double = 2.0
+
+    public init(x1: Double, y1: Double, x2: Double, y2: Double) {
+        self.x1 = Self.clampX(x1)
+        self.y1 = Self.clampY(y1)
+        self.x2 = Self.clampX(x2)
+        self.y2 = Self.clampY(y2)
+    }
+
+    public static func clampX(_ value: Double) -> Double {
+        guard value.isFinite else { return 0.0 }
+        return max(minX, min(maxX, value))
+    }
+
+    public static func clampY(_ value: Double) -> Double {
+        guard value.isFinite else { return 0.0 }
+        return max(minY, min(maxY, value))
+    }
+
+    public var formattedParameters: String {
+        String(format: "%.2f, %.2f, %.2f, %.2f", x1, y1, x2, y2)
+    }
+}
+
 public enum TransitionEasing: String, Codable, CaseIterable, Sendable {
-    case linear, easeIn, easeOut, easeInOut
+    case linear
+    case ease
+    case easeOut
+    case easeIn
+    case easeInOut
+    case overshoot
+
+    public var displayName: String {
+        switch self {
+        case .linear: return "Linear"
+        case .ease: return "Ease"
+        case .easeOut: return "Ease-Out"
+        case .easeIn: return "Ease-In"
+        case .easeInOut: return "Ease-In-Out"
+        case .overshoot: return "Overshoot (Back)"
+        }
+    }
+
+    public var controlPoints: CubicBezierCurve {
+        switch self {
+        case .linear:
+            return CubicBezierCurve(x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0)
+        case .ease:
+            return CubicBezierCurve(x1: 0.25, y1: 0.1, x2: 0.25, y2: 1.0)
+        case .easeOut:
+            return CubicBezierCurve(x1: 0.0, y1: 0.0, x2: 0.58, y2: 1.0)
+        case .easeIn:
+            return CubicBezierCurve(x1: 0.42, y1: 0.0, x2: 1.0, y2: 1.0)
+        case .easeInOut:
+            return CubicBezierCurve(x1: 0.42, y1: 0.0, x2: 0.58, y2: 1.0)
+        case .overshoot:
+            return CubicBezierCurve(x1: 0.34, y1: 1.56, x2: 0.64, y2: 1.0)
+        }
+    }
+
+    public var summaryDescription: String {
+        switch self {
+        case .linear:
+            return "Constant speed from start to finish."
+        case .ease:
+            return "Starts moderately fast, accelerates in the middle, slows smoothly at the end."
+        case .easeOut:
+            return "Starts at peak velocity and decelerates smoothly to a stop."
+        case .easeIn:
+            return "Starts slowly and accelerates to the end."
+        case .easeInOut:
+            return "Symmetrical acceleration and deceleration."
+        case .overshoot:
+            return "Accelerates past the target before settling back into place."
+        }
+    }
 }
 
 public enum SlideEdge: String, Codable, CaseIterable, Sendable {
     case left, right, top, bottom
+
+    public var displayName: String {
+        switch self {
+        case .left: return "Left"
+        case .right: return "Right"
+        case .top: return "Top"
+        case .bottom: return "Bottom"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .left: return "arrow.left"
+        case .right: return "arrow.right"
+        case .top: return "arrow.up"
+        case .bottom: return "arrow.down"
+        }
+    }
+}
+
+public enum LayerTransitionPhase: String, Codable, Sendable {
+    case `in`
+    case out
+}
+
+public enum LayerTransitionEffectKind: String, Codable, CaseIterable, Sendable {
+    case none
+    case fade
+    case slide
+
+    public var displayName: String {
+        switch self {
+        case .none: return "None"
+        case .fade: return "Fade"
+        case .slide: return "Slide"
+        }
+    }
 }
 
 public enum LayerTransition: Codable, Hashable, Sendable {
@@ -1223,6 +1349,81 @@ public enum LayerTransition: Codable, Hashable, Sendable {
     case fade(duration: TimeInterval, easing: TransitionEasing = .easeOut)
     case slide(edge: SlideEdge, duration: TimeInterval, easing: TransitionEasing = .easeOut)
     case slideAndFade(edge: SlideEdge, duration: TimeInterval, easing: TransitionEasing = .easeOut)
+
+    public static let minDuration: TimeInterval = 0.0
+    public static let maxDuration: TimeInterval = 60.0
+    public static let defaultDuration: TimeInterval = 0.35
+
+    public static func clampDuration(_ seconds: TimeInterval) -> TimeInterval {
+        guard seconds.isFinite else { return 0.0 }
+        let clamped = max(minDuration, min(maxDuration, seconds))
+        return (clamped * 100.0).rounded() / 100.0
+    }
+
+    public static func formatDuration(_ seconds: TimeInterval) -> String {
+        String(format: "%.2f", clampDuration(seconds))
+    }
+
+    public static func parseDuration(_ raw: String) -> TimeInterval? {
+        let trimmed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "s", with: "", options: .caseInsensitive)
+        guard !trimmed.isEmpty, let value = Double(trimmed), value.isFinite else { return nil }
+        return clampDuration(value)
+    }
+
+    public static func stepDuration(_ current: TimeInterval, up: Bool, shiftHeld: Bool) -> TimeInterval {
+        let delta = shiftHeld ? 1.0 : 0.10
+        return clampDuration(current + (up ? delta : -delta))
+    }
+
+    public var effectKind: LayerTransitionEffectKind {
+        switch self {
+        case .none:
+            return .none
+        case .fade:
+            return .fade
+        case .slide, .slideAndFade:
+            return .slide
+        }
+    }
+
+    public var slideEdge: SlideEdge {
+        switch self {
+        case .none, .fade:
+            return .left
+        case .slide(let edge, _, _), .slideAndFade(let edge, _, _):
+            return edge
+        }
+    }
+
+    public var isActive: Bool {
+        switch self {
+        case .none:
+            return false
+        case .fade(let duration, _),
+             .slide(_, let duration, _),
+             .slideAndFade(_, let duration, _):
+            return duration > 0.0001
+        }
+    }
+
+    public static func make(
+        kind: LayerTransitionEffectKind,
+        edge: SlideEdge = .left,
+        duration: TimeInterval,
+        easing: TransitionEasing
+    ) -> LayerTransition {
+        let clamped = clampDuration(duration)
+        switch kind {
+        case .none:
+            return .none
+        case .fade:
+            return .fade(duration: clamped, easing: easing)
+        case .slide:
+            return .slide(edge: edge, duration: clamped, easing: easing)
+        }
+    }
 }
 
 // MARK: - YouTube Profile & Thumbnail Template

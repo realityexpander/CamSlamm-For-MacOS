@@ -16,7 +16,11 @@ final class Module2CompositorAndRecorderTests: XCTestCase {
             XCTAssertEqual(easing.evaluate(1.0), 1.0, accuracy: 1e-6)
             let mid = easing.evaluate(0.5)
             XCTAssertGreaterThan(mid, 0.0)
-            XCTAssertLessThan(mid, 1.0)
+            if easing == .overshoot {
+                XCTAssertGreaterThan(mid, 1.0)
+            } else {
+                XCTAssertLessThan(mid, 1.0)
+            }
         }
         XCTAssertLessThan(TransitionEasing.easeIn.evaluate(0.5), 0.5)
         XCTAssertGreaterThan(TransitionEasing.easeOut.evaluate(0.5), 0.5)

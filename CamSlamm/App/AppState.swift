@@ -101,6 +101,8 @@ public final class AppState {
     public var greenScreenPanelCameraID: String?
     /// Tracks the scene ID targeted by the sticky Scene Transitions floating panel.
     public var sceneTransitionsPanelSceneID: UUID?
+    /// Most recently completed live layer transition event (used by Layer Actions triggers).
+    public private(set) var lastCompletedLayerTransitionEvent: LayerTransitionCompletionEvent?
     public private(set) var screenRecordingGranted: Bool = false
     public var statusBannerMessage: String?
     public var isHeadphoneMonitoringEnabled: Bool = false
@@ -3168,6 +3170,12 @@ public final class AppState {
             }
         )
 
+        compositorEngine.liveCompositor.animationTracker.setOnTransitionCompleted { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleLayerTransitionCompleted(event)
+            }
+        }
+
         audioMixer.setCallbacks(
             onMixedAudioBlock: { [weak self] block in
                 self?.recordingEngine.appendAudioBlock(block)
@@ -3184,6 +3192,10 @@ public final class AppState {
                 self?.recordingSnapshot = snapshot
             }
         }
+    }
+
+    public func handleLayerTransitionCompleted(_ event: LayerTransitionCompletionEvent) {
+        lastCompletedLayerTransitionEvent = event
     }
 
     public func handleCanvasHotkey(_ action: CanvasHotkeyAction) {

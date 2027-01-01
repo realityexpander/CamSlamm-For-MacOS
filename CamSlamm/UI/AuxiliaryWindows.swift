@@ -2590,6 +2590,19 @@ public struct OverlaysWindowView: View {
             .disabled(!hasSettings)
             .help(hasSettings ? "Layer Object Settings…" : "No Object Settings")
 
+            // 6b. Layer Transitions icon (monochrome app.translucent, accent-tinted when In or Out transition is active)
+            Button {
+                openLayerTransitions(for: layer, scope: scope)
+            } label: {
+                Image(systemName: "app.translucent")
+                    .symbolRenderingMode(.monochrome)
+                    .font(.caption)
+                    .foregroundStyle(layer.hasActiveTransition ? Color.accentColor : Color.secondary.opacity(0.6))
+                    .frame(width: 20, height: 18, alignment: .center)
+            }
+            .buttonStyle(.plain)
+            .help(layerTransitionTooltip(for: layer))
+
             // 7. Visible / Invisible Eye icon (strictly B&W monochrome, fixed width 20)
             Button {
                 appState.toggleLayerVisibility(id: layer.id, scope: scope)
@@ -2645,6 +2658,9 @@ public struct OverlaysWindowView: View {
             Button("Rename Layer...") {
                 beginRename(layer: layer, scope: scope)
             }
+            Button("Layer Transitions...") {
+                openLayerTransitions(for: layer, scope: scope)
+            }
             Button(layer.isLocked ? "Unlock Layer" : "Lock Layer") {
                 appState.toggleLayerLock(id: layer.id, scope: scope)
             }
@@ -2681,6 +2697,41 @@ public struct OverlaysWindowView: View {
                 appState.deleteSelectedLayer()
             }
             .disabled(layer.isLocked)
+        }
+    }
+
+    private func openLayerTransitions(for layer: VideoLayer, scope: OverlayScope) {
+        if appState.selectedLayerID != layer.id || appState.selectedLayerScope != scope {
+            appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
+        }
+        FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.layerTransitions, appState: appState)
+    }
+
+    private func layerTransitionTooltip(for layer: VideoLayer) -> String {
+        var parts: [String] = []
+        if layer.enterTransition.isActive {
+            parts.append("In: \(layerTransitionSummary(layer.enterTransition, phase: .in))")
+        }
+        if layer.exitTransition.isActive {
+            parts.append("Out: \(layerTransitionSummary(layer.exitTransition, phase: .out))")
+        }
+        if parts.isEmpty {
+            return "Layer Transitions…"
+        }
+        return "Layer Transitions (\(parts.joined(separator: " • ")))"
+    }
+
+    private func layerTransitionSummary(_ transition: LayerTransition, phase: LayerTransitionPhase) -> String {
+        guard transition.isActive else { return "None" }
+        let dur = LayerTransition.formatDuration(transition.effectiveDuration)
+        switch transition.effectKind {
+        case .none:
+            return "None"
+        case .fade:
+            return "Fade \(dur)s"
+        case .slide:
+            let dir = phase == .in ? "From \(transition.slideEdge.displayName)" : "To \(transition.slideEdge.displayName)"
+            return "Slide \(dir) \(dur)s"
         }
     }
 
@@ -8850,3 +8901,811 @@ public struct LayerDropShadowSettingsWindowView: View {
         appState.updateLayer(updated, scope: snapshotScope, persist: false)
     }
 }
+
+// MARK: - Sticky Floating Layer Transitions Settings Panel
+
+private struct LayerTransitionSecondsTextField: NSViewRepresentable {
+    let value: TimeInterval
+    let isDisabled: Bool
+    let onChange: (TimeInterval, Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.delegate = context.coordinator
+        field.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        field.alignment = .right
+        field.bezelStyle = .roundedBezel
+        field.isBordered = true
+        field.isEditable = !isDisabled
+        field.isEnabled = !isDisabled
+        field.lineBreakMode = .byClipping
+        field.usesSingleLineMode = true
+        field.stringValue = LayerTransition.formatDuration(value)
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        nsView.isEditable = !isDisabled
+        nsView.isEnabled = !isDisabled
+        let formatted = LayerTransition.formatDuration(value)
+        if nsView.currentEditor() == nil {
+            if nsView.stringValue != formatted {
+                nsView.stringValue = formatted
+            }
+        } else if context.coordinator.didJustStepWithArrow,
+                  let editor = nsView.currentEditor() {
+            nsView.stringValue = formatted
+            editor.string = formatted
+            context.coordinator.didJustStepWithArrow = false
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: LayerTransitionSecondsTextField
+        var didJustStepWithArrow: Bool = false
+
+        init(parent: LayerTransitionSecondsTextField) {
+            self.parent = parent
+        }
+
+        private func commitParsedValue(from raw: String, field: NSTextField) {
+            if let parsed = LayerTransition.parseDuration(raw) {
+                let formatted = LayerTransition.formatDuration(parsed)
+                field.stringValue = formatted
+                parent.onChange(parsed, true)
+            } else {
+                field.stringValue = LayerTransition.formatDuration(parent.value)
+            }
+        }
+
+        private func step(up: Bool, shiftHeld: Bool, field: NSTextField) {
+            let base = LayerTransition.parseDuration(field.stringValue) ?? parent.value
+            let next = LayerTransition.stepDuration(base, up: up, shiftHeld: shiftHeld)
+            let formatted = LayerTransition.formatDuration(next)
+            didJustStepWithArrow = true
+            field.stringValue = formatted
+            field.currentEditor()?.string = formatted
+            parent.onChange(next, true)
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField,
+                  let parsed = LayerTransition.parseDuration(field.stringValue) else { return }
+            if abs(parsed - parent.value) > 0.0001 {
+                parent.onChange(parsed, false)
+            }
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            commitParsedValue(from: field.stringValue, field: field)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard let field = control as? NSTextField else { return false }
+            let shiftHeld = NSEvent.modifierFlags.contains(.shift)
+            switch commandSelector {
+            case #selector(NSResponder.moveUp(_:)),
+                 #selector(NSResponder.moveUpAndModifySelection(_:)):
+                step(up: true, shiftHeld: shiftHeld, field: field)
+                return true
+            case #selector(NSResponder.moveDown(_:)),
+                 #selector(NSResponder.moveDownAndModifySelection(_:)):
+                step(up: false, shiftHeld: shiftHeld, field: field)
+                return true
+            case #selector(NSResponder.insertNewline(_:)):
+                commitParsedValue(from: field.stringValue, field: field)
+                return false
+            default:
+                return false
+            }
+        }
+    }
+}
+
+/// Live stage preview showing an SF Symbols Car icon inside a blue rounded square on a black background.
+private struct LayerTransitionCarPreviewView: View {
+    let transition: LayerTransition
+    let phase: LayerTransitionPhase
+    let startTime: TimeInterval
+    @Binding var isPlaying: Bool
+    let onReplay: () -> Void
+
+    var body: some View {
+        TimelineView(.animation(paused: !isPlaying)) { context in
+            let now = context.date.timeIntervalSinceReferenceDate
+            let duration = transition.isActive ? transition.effectiveDuration : 0.0
+            let elapsed = isPlaying ? max(0.0, now - startTime) : duration
+            let rawProgress: Double = duration > 0 ? min(1.0, elapsed / duration) : 1.0
+            let clampedElapsed = min(duration, elapsed)
+            let evaluated = LayerAnimationState.previewTransform(
+                for: transition,
+                phase: phase,
+                rawProgress: rawProgress
+            )
+
+            VStack(spacing: 6) {
+                GeometryReader { geo in
+                    let stageSize = geo.size
+                    let boxSide = max(36.0, min(56.0, min(stageSize.width * 0.24, stageSize.height * 0.54)))
+                    let travelX = (stageSize.width + boxSide) * 0.5
+                    let travelY = (stageSize.height + boxSide) * 0.5
+                    let offsetX = evaluated.normalizedTranslation.dx * travelX
+                    let offsetY = evaluated.normalizedTranslation.dy * travelY
+
+                    ZStack {
+                        Color.black
+
+                        // Subtle center guide crosshair so overshoot past center is clearly visible
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.12), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                            .frame(width: boxSide + 8, height: boxSide + 8)
+
+                        // Blue rounded square containing SF Symbols Car icon
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color(red: 0.14, green: 0.52, blue: 0.98),
+                                        Color(red: 0.06, green: 0.36, blue: 0.84)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+                            )
+                            .overlay(
+                                Image(systemName: "car.fill")
+                                    .font(.system(size: boxSide * 0.46, weight: .semibold))
+                                    .foregroundStyle(Color.white)
+                            )
+                            .frame(width: boxSide, height: boxSide)
+                            .offset(x: offsetX, y: offsetY)
+                            .opacity(evaluated.shouldRender ? Double(evaluated.alphaMultiplier) : 0.0)
+                    }
+                    .frame(width: stageSize.width, height: stageSize.height)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(Color.secondary.opacity(0.35), lineWidth: 1)
+                    )
+                }
+                .frame(minHeight: 96, maxHeight: 136)
+
+                if transition.isActive {
+                    HStack(spacing: 8) {
+                        Button {
+                            onReplay()
+                        } label: {
+                            Label("Replay", systemImage: "arrow.counterclockwise")
+                        }
+                        .controlSize(.small)
+
+                        ProgressView(value: rawProgress, total: 1.0)
+                            .progressViewStyle(.linear)
+
+                        Text("\(LayerTransition.formatDuration(clampedElapsed))s / \(LayerTransition.formatDuration(duration))s")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 96, alignment: .trailing)
+                    }
+                }
+            }
+            .onChange(of: rawProgress >= 1.0) { _, finished in
+                if finished && isPlaying {
+                    isPlaying = false
+                }
+            }
+        }
+    }
+}
+
+public struct LayerTransitionsSettingsWindowView: View {
+    @Bindable var appState: AppState
+
+    @State private var snapshotLayer: VideoLayer?
+    @State private var snapshotScope: OverlayScope = .scene
+    @State private var baselineIn: LayerTransition = .none
+    @State private var baselineOut: LayerTransition = .none
+    @State private var draftIn: LayerTransition = .none
+    @State private var draftOut: LayerTransition = .none
+
+    // Preserved sub-settings when toggling Effect -> None -> Slide/Fade
+    @State private var inSlideEdge: SlideEdge = .left
+    @State private var outSlideEdge: SlideEdge = .right
+    @State private var inDuration: TimeInterval = LayerTransition.defaultDuration
+    @State private var outDuration: TimeInterval = LayerTransition.defaultDuration
+    @State private var inEasing: TransitionEasing = .easeOut
+    @State private var outEasing: TransitionEasing = .easeIn
+
+    @State private var inPreviewStartTime: TimeInterval = Date().timeIntervalSinceReferenceDate
+    @State private var outPreviewStartTime: TimeInterval = Date().timeIntervalSinceReferenceDate
+    @State private var isPlayingInPreview: Bool = false
+    @State private var isPlayingOutPreview: Bool = false
+
+    @State private var isLoadingLayer: Bool = false
+    @State private var isPromptingUnapplied: Bool = false
+
+    public init(appState: AppState) {
+        self.appState = appState
+    }
+
+    private var lockedLayer: VideoLayer? {
+        guard let snap = snapshotLayer else { return nil }
+        return appState.layer(withID: snap.id, scope: snapshotScope)
+    }
+
+    private var activeSelectedLayer: (layer: VideoLayer, scope: OverlayScope)? {
+        guard let id = appState.selectedLayerID,
+              let layer = appState.layer(withID: id, scope: appState.selectedLayerScope) else {
+            return nil
+        }
+        return (layer, appState.selectedLayerScope)
+    }
+
+    private var isDirty: Bool {
+        draftIn != baselineIn || draftOut != baselineOut
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let current = lockedLayer {
+                // Header
+                HStack(spacing: 10) {
+                    Image(systemName: "app.translucent")
+                        .font(.title3)
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Layer Transitions")
+                            .font(.headline)
+                        Text(current.name)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                }
+
+                Divider()
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        transitionSection(
+                            title: "In Transition",
+                            phase: .in,
+                            transition: draftIn,
+                            slideEdge: inSlideEdge,
+                            duration: inDuration,
+                            easing: inEasing,
+                            previewStartTime: inPreviewStartTime,
+                            isPlayingPreview: $isPlayingInPreview,
+                            onEffectChanged: { newKind in
+                                if newKind != .none && inDuration <= 0.0001 {
+                                    inDuration = LayerTransition.defaultDuration
+                                }
+                                draftIn = LayerTransition.make(
+                                    kind: newKind,
+                                    edge: inSlideEdge,
+                                    duration: inDuration,
+                                    easing: inEasing
+                                )
+                                markDirtyAndEmitLive()
+                                triggerPreview(phase: .in)
+                            },
+                            onSlideEdgeChanged: { newEdge in
+                                inSlideEdge = newEdge
+                                draftIn = LayerTransition.make(
+                                    kind: .slide,
+                                    edge: newEdge,
+                                    duration: inDuration,
+                                    easing: inEasing
+                                )
+                                markDirtyAndEmitLive()
+                                triggerPreview(phase: .in)
+                            },
+                            onDurationChanged: { newDur, replay in
+                                inDuration = newDur
+                                if draftIn.effectKind != .none {
+                                    draftIn = LayerTransition.make(
+                                        kind: draftIn.effectKind,
+                                        edge: inSlideEdge,
+                                        duration: newDur,
+                                        easing: inEasing
+                                    )
+                                    markDirtyAndEmitLive()
+                                    if replay {
+                                        triggerPreview(phase: .in)
+                                    }
+                                }
+                            },
+                            onEasingChanged: { newEasing in
+                                inEasing = newEasing
+                                if draftIn.effectKind != .none {
+                                    draftIn = LayerTransition.make(
+                                        kind: draftIn.effectKind,
+                                        edge: inSlideEdge,
+                                        duration: inDuration,
+                                        easing: newEasing
+                                    )
+                                    markDirtyAndEmitLive()
+                                    triggerPreview(phase: .in)
+                                }
+                            },
+                            onReplay: {
+                                triggerPreview(phase: .in)
+                            }
+                        )
+
+                        transitionSection(
+                            title: "Out Transition",
+                            phase: .out,
+                            transition: draftOut,
+                            slideEdge: outSlideEdge,
+                            duration: outDuration,
+                            easing: outEasing,
+                            previewStartTime: outPreviewStartTime,
+                            isPlayingPreview: $isPlayingOutPreview,
+                            onEffectChanged: { newKind in
+                                if newKind != .none && outDuration <= 0.0001 {
+                                    outDuration = LayerTransition.defaultDuration
+                                }
+                                draftOut = LayerTransition.make(
+                                    kind: newKind,
+                                    edge: outSlideEdge,
+                                    duration: outDuration,
+                                    easing: outEasing
+                                )
+                                markDirtyAndEmitLive()
+                                triggerPreview(phase: .out)
+                            },
+                            onSlideEdgeChanged: { newEdge in
+                                outSlideEdge = newEdge
+                                draftOut = LayerTransition.make(
+                                    kind: .slide,
+                                    edge: newEdge,
+                                    duration: outDuration,
+                                    easing: outEasing
+                                )
+                                markDirtyAndEmitLive()
+                                triggerPreview(phase: .out)
+                            },
+                            onDurationChanged: { newDur, replay in
+                                outDuration = newDur
+                                if draftOut.effectKind != .none {
+                                    draftOut = LayerTransition.make(
+                                        kind: draftOut.effectKind,
+                                        edge: outSlideEdge,
+                                        duration: newDur,
+                                        easing: outEasing
+                                    )
+                                    markDirtyAndEmitLive()
+                                    if replay {
+                                        triggerPreview(phase: .out)
+                                    }
+                                }
+                            },
+                            onEasingChanged: { newEasing in
+                                outEasing = newEasing
+                                if draftOut.effectKind != .none {
+                                    draftOut = LayerTransition.make(
+                                        kind: draftOut.effectKind,
+                                        edge: outSlideEdge,
+                                        duration: outDuration,
+                                        easing: newEasing
+                                    )
+                                    markDirtyAndEmitLive()
+                                    triggerPreview(phase: .out)
+                                }
+                            },
+                            onReplay: {
+                                triggerPreview(phase: .out)
+                            }
+                        )
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                Text("Time format: SS.ss (0.00–60.00 sec). Use ↑/↓ for ±0.10s and ⇧↑/⇧↓ for ±1.00s.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Divider()
+
+                HStack(spacing: 8) {
+                    Button("Revert ⌘R") {
+                        revertChanges()
+                    }
+                    .disabled(!isDirty)
+
+                    Spacer()
+
+                    Button("Discard - esc") {
+                        discardAndClose()
+                    }
+
+                    Button("Apply ⇧⏎") {
+                        applyAndClose()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: "app.translucent")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("No layer selected.")
+                        .font(.headline)
+                    Text("Select a layer in the Compositing panel to configure its In and Out transitions.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 460, minHeight: 540)
+        .onAppear {
+            if let initial = activeSelectedLayer {
+                loadLayer(initial.layer, scope: initial.scope)
+            } else {
+                updatePanelTitle()
+            }
+            installPanelHandlers()
+        }
+        .onDisappear {
+            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.layerTransitions, handler: nil)
+            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.layerTransitions, handler: nil)
+        }
+        .onChange(of: appState.selectedLayerID) { _, _ in
+            handleSelectionChange()
+        }
+        .onChange(of: appState.selectedLayerScope) { _, _ in
+            handleSelectionChange()
+        }
+        .onChange(of: lockedLayer?.name) { _, _ in
+            updatePanelTitle()
+        }
+        .onChange(of: appState.undoRevision) { _, _ in
+            if let current = lockedLayer {
+                loadLayer(current, scope: snapshotScope)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func transitionSection(
+        title: String,
+        phase: LayerTransitionPhase,
+        transition: LayerTransition,
+        slideEdge: SlideEdge,
+        duration: TimeInterval,
+        easing: TransitionEasing,
+        previewStartTime: TimeInterval,
+        isPlayingPreview: Binding<Bool>,
+        onEffectChanged: @escaping (LayerTransitionEffectKind) -> Void,
+        onSlideEdgeChanged: @escaping (SlideEdge) -> Void,
+        onDurationChanged: @escaping (TimeInterval, Bool) -> Void,
+        onEasingChanged: @escaping (TransitionEasing) -> Void,
+        onReplay: @escaping () -> Void
+    ) -> some View {
+        let effectKind = transition.effectKind
+        let isEffectNone = (effectKind == .none)
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(sectionSummaryBadge(transition: transition, phase: phase))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                GridRow {
+                    Text("Effect:")
+                        .font(.subheadline)
+                        .frame(width: 112, alignment: .trailing)
+
+                    HStack(spacing: 10) {
+                        Picker("", selection: Binding(
+                            get: { effectKind },
+                            set: { onEffectChanged($0) }
+                        )) {
+                            ForEach(LayerTransitionEffectKind.allCases, id: \.self) { kind in
+                                Text(kind.displayName).tag(kind)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 118)
+
+                        Spacer(minLength: 4)
+
+                        Text("Duration:")
+                            .font(.subheadline)
+
+                        LayerTransitionSecondsTextField(
+                            value: duration,
+                            isDisabled: isEffectNone,
+                            onChange: onDurationChanged
+                        )
+                        .frame(width: 68, height: 22)
+
+                        Text("sec")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if effectKind == .slide {
+                    GridRow {
+                        Text(phase == .in ? "Slide In From:" : "Slide Out To:")
+                            .font(.subheadline)
+                            .frame(width: 112, alignment: .trailing)
+
+                        HStack(spacing: 6) {
+                            ForEach(SlideEdge.allCases, id: \.self) { edge in
+                                let isActive = (slideEdge == edge)
+                                Button {
+                                    onSlideEdgeChanged(edge)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: edge.symbolName)
+                                            .font(.caption.weight(.semibold))
+                                        Text(edge.displayName)
+                                            .font(.caption)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .fill(isActive ? Color.accentColor : Color.secondary.opacity(0.14))
+                                    )
+                                    .foregroundStyle(isActive ? Color.white : Color.primary)
+                                }
+                                .buttonStyle(.plain)
+                                .help(phase == .in ? "Slide In From \(edge.displayName)" : "Slide Out To \(edge.displayName)")
+                            }
+                        }
+                    }
+                }
+
+                GridRow {
+                    Text("Transition Curve:")
+                        .font(.subheadline)
+                        .frame(width: 112, alignment: .trailing)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Picker("", selection: Binding(
+                            get: { easing },
+                            set: { onEasingChanged($0) }
+                        )) {
+                            ForEach(TransitionEasing.allCases, id: \.self) { curve in
+                                Text(curve.displayName).tag(curve)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 190)
+                        .disabled(isEffectNone)
+
+                        if !isEffectNone {
+                            Text(easing.summaryDescription)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                }
+            }
+
+            LayerTransitionCarPreviewView(
+                transition: transition,
+                phase: phase,
+                startTime: previewStartTime,
+                isPlaying: isPlayingPreview,
+                onReplay: onReplay
+            )
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color.secondary.opacity(0.08))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(Color.secondary.opacity(0.18), lineWidth: 1)
+        )
+    }
+
+    private func sectionSummaryBadge(transition: LayerTransition, phase: LayerTransitionPhase) -> String {
+        guard transition.isActive else { return "None (Instant)" }
+        let dur = LayerTransition.formatDuration(transition.effectiveDuration)
+        switch transition.effectKind {
+        case .none:
+            return "None (Instant)"
+        case .fade:
+            return "Fade • \(dur)s • \(transition.easing.displayName)"
+        case .slide:
+            let dir = phase == .in ? "In From \(transition.slideEdge.displayName)" : "Out To \(transition.slideEdge.displayName)"
+            return "Slide \(dir) • \(dur)s • \(transition.easing.displayName)"
+        }
+    }
+
+    private func installPanelHandlers() {
+        FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.layerTransitions) {
+            if isDirty {
+                resolveUnappliedEditsForCurrentLayer()
+            }
+            return true
+        }
+        FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.layerTransitions) { event in
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 53 && flags.isEmpty {
+                discardAndClose()
+                return true
+            }
+            if (event.keyCode == 36 || event.keyCode == 76) && flags == .shift {
+                applyAndClose()
+                return true
+            }
+            if flags == .command && event.charactersIgnoringModifiers?.lowercased() == "r" {
+                revertChanges()
+                return true
+            }
+            return false
+        }
+    }
+
+    private func handleSelectionChange() {
+        // Sticky behavior: clearing selection keeps the current layer locked & editable.
+        guard let next = activeSelectedLayer else { return }
+        if snapshotLayer?.id == next.layer.id && snapshotScope == next.scope {
+            return
+        }
+        if isDirty {
+            resolveUnappliedEditsForCurrentLayer()
+        }
+        loadLayer(next.layer, scope: next.scope)
+    }
+
+    private func resolveUnappliedEditsForCurrentLayer() {
+        guard !isPromptingUnapplied, let snap = snapshotLayer else { return }
+        isPromptingUnapplied = true
+        defer { isPromptingUnapplied = false }
+
+        let layerName = lockedLayer?.name ?? snap.name
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Unapplied Transition Edits"
+        alert.informativeText = "There are unapplied transition edits for layer \(layerName). Do you want to Discard or Apply them?"
+        alert.addButton(withTitle: "Apply")
+        alert.addButton(withTitle: "Discard")
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            applyChanges()
+        } else {
+            revertChanges()
+        }
+    }
+
+    private func loadLayer(_ layer: VideoLayer, scope: OverlayScope) {
+        isLoadingLayer = true
+        snapshotLayer = layer
+        snapshotScope = scope
+        baselineIn = layer.enterTransition
+        baselineOut = layer.exitTransition
+        draftIn = layer.enterTransition
+        draftOut = layer.exitTransition
+        syncSubControls(fromIn: layer.enterTransition, out: layer.exitTransition)
+        isLoadingLayer = false
+        updatePanelTitle()
+        if draftIn.isActive {
+            triggerPreview(phase: .in)
+        } else {
+            isPlayingInPreview = false
+        }
+        if draftOut.isActive {
+            triggerPreview(phase: .out)
+        } else {
+            isPlayingOutPreview = false
+        }
+    }
+
+    private func syncSubControls(fromIn enter: LayerTransition, out exit: LayerTransition) {
+        if enter.effectKind == .slide {
+            inSlideEdge = enter.slideEdge
+        }
+        inDuration = enter.isActive ? LayerTransition.clampDuration(enter.effectiveDuration) : LayerTransition.defaultDuration
+        inEasing = enter.effectKind == .none ? .easeOut : enter.easing
+
+        if exit.effectKind == .slide {
+            outSlideEdge = exit.slideEdge
+        }
+        outDuration = exit.isActive ? LayerTransition.clampDuration(exit.effectiveDuration) : LayerTransition.defaultDuration
+        outEasing = exit.effectKind == .none ? .easeIn : exit.easing
+    }
+
+    private func updatePanelTitle() {
+        if let name = lockedLayer?.name ?? snapshotLayer?.name {
+            FloatingPanelManager.shared.setPanelTitle("Layer Transitions for Layer \(name)", for: CamSlammWindowID.layerTransitions)
+        } else {
+            FloatingPanelManager.shared.setPanelTitle("Layer Transitions", for: CamSlammWindowID.layerTransitions)
+        }
+    }
+
+    private func triggerPreview(phase: LayerTransitionPhase) {
+        let now = Date().timeIntervalSinceReferenceDate
+        switch phase {
+        case .in:
+            inPreviewStartTime = now
+            isPlayingInPreview = draftIn.isActive
+        case .out:
+            outPreviewStartTime = now
+            isPlayingOutPreview = draftOut.isActive
+        }
+    }
+
+    private func applyChanges() {
+        guard let snap = snapshotLayer else { return }
+        let latest = appState.layer(withID: snap.id, scope: snapshotScope) ?? snap
+        var restored = latest
+        restored.enterTransition = baselineIn
+        restored.exitTransition = baselineOut
+        appState.updateLayer(restored, scope: snapshotScope, persist: false)
+        appState.recordUndoSnapshot()
+
+        var committed = latest
+        committed.enterTransition = draftIn
+        committed.exitTransition = draftOut
+        appState.updateLayer(committed, scope: snapshotScope, persist: true)
+        snapshotLayer = committed
+        baselineIn = draftIn
+        baselineOut = draftOut
+    }
+
+    private func applyAndClose() {
+        applyChanges()
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.layerTransitions)
+    }
+
+    private func discardAndClose() {
+        revertChanges()
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.layerTransitions)
+    }
+
+    private func revertChanges() {
+        guard let snap = snapshotLayer else { return }
+        isLoadingLayer = true
+        draftIn = baselineIn
+        draftOut = baselineOut
+        syncSubControls(fromIn: baselineIn, out: baselineOut)
+        isLoadingLayer = false
+
+        let latest = appState.layer(withID: snap.id, scope: snapshotScope) ?? snap
+        var restored = latest
+        restored.enterTransition = baselineIn
+        restored.exitTransition = baselineOut
+        appState.updateLayer(restored, scope: snapshotScope, persist: true)
+    }
+
+    private func markDirtyAndEmitLive() {
+        guard !isLoadingLayer, let snap = snapshotLayer else { return }
+        let latest = appState.layer(withID: snap.id, scope: snapshotScope) ?? snap
+        var updated = latest
+        updated.enterTransition = draftIn
+        updated.exitTransition = draftOut
+        appState.updateLayer(updated, scope: snapshotScope, persist: false)
+    }
+}
+

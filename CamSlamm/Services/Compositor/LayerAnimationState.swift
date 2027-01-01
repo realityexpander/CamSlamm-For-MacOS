@@ -4,26 +4,95 @@ import os
 
 // MARK: - Transition Easing Math
 
-public extension TransitionEasing {
-    /// Maps normalized progress `t` in `0.0 ... 1.0` to eased progress in `0.0 ... 1.0`.
+public extension CubicBezierCurve {
+    /// Evaluates the CSS `cubic-bezier(x1, y1, x2, y2)` curve at normalized time `t` in `0.0 ... 1.0`
+    /// using Newton-Raphson iteration with a guaranteed-convergence bisection fallback.
+    /// Output `y` is intentionally NOT clamped to `0.0 ... 1.0` so Overshoot (Back) and custom
+    /// curves with `y1`/`y2` outside `[0, 1]` can overshoot cleanly.
     func evaluate(_ t: Double) -> Double {
-        let x = max(0.0, min(1.0, t))
-        switch self {
-        case .linear:
-            return x
-        case .easeIn:
-            return x * x * x
-        case .easeOut:
-            let inv = 1.0 - x
-            return 1.0 - (inv * inv * inv)
-        case .easeInOut:
-            if x < 0.5 {
-                return 4.0 * x * x * x
-            } else {
-                let f = -2.0 * x + 2.0
-                return 1.0 - (f * f * f) / 2.0
+        if t <= 0.0 { return 0.0 }
+        if t >= 1.0 { return 1.0 }
+        if abs(x1 - y1) < 1e-12 && abs(x2 - y2) < 1e-12 {
+            return t
+        }
+
+        let cx = 3.0 * x1
+        let bx = 3.0 * (x2 - x1) - cx
+        let ax = 1.0 - cx - bx
+
+        let cy = 3.0 * y1
+        let by = 3.0 * (y2 - y1) - cy
+        let ay = 1.0 - cy - by
+
+        @inline(__always) func sampleX(_ u: Double) -> Double {
+            ((ax * u + bx) * u + cx) * u
+        }
+        @inline(__always) func sampleDerivativeX(_ u: Double) -> Double {
+            (3.0 * ax * u + 2.0 * bx) * u + cx
+        }
+        @inline(__always) func sampleY(_ u: Double) -> Double {
+            ((ay * u + by) * u + cy) * u
+        }
+
+        var u = t
+        var converged = false
+        for _ in 0..<8 {
+            let err = sampleX(u) - t
+            if abs(err) < 1e-7 {
+                converged = true
+                break
+            }
+            let d = sampleDerivativeX(u)
+            if abs(d) < 1e-6 {
+                break
+            }
+            let next = u - err / d
+            if next < 0.0 || next > 1.0 {
+                break
+            }
+            u = next
+        }
+
+        if !converged {
+            var lo = 0.0
+            var hi = 1.0
+            u = t
+            for _ in 0..<24 {
+                let x = sampleX(u)
+                let err = x - t
+                if abs(err) < 1e-7 {
+                    break
+                }
+                if x < t {
+                    lo = u
+                } else {
+                    hi = u
+                }
+                u = 0.5 * (lo + hi)
             }
         }
+
+        return sampleY(u)
+    }
+}
+
+public extension TransitionEasing {
+    /// Maps normalized progress `t` in `0.0 ... 1.0` to eased progress (may exceed `1.0` for `.overshoot`).
+    func evaluate(_ t: Double) -> Double {
+        controlPoints.evaluate(t)
+    }
+}
+
+// MARK: - Transition Completion Events
+
+/// Emitted when a layer finishes playing an In or Out transition.
+public struct LayerTransitionCompletionEvent: Equatable, Sendable {
+    public let layerID: UUID
+    public let phase: LayerTransitionPhase
+
+    public init(layerID: UUID, phase: LayerTransitionPhase) {
+        self.layerID = layerID
+        self.phase = phase
     }
 }
 
@@ -67,6 +136,15 @@ public struct LayerAnimationState: Sendable {
         self.phase = initiallyVisible ? .visible : .hidden
     }
 
+    public var isAnimating: Bool {
+        switch phase {
+        case .entering, .exiting:
+            return true
+        case .hidden, .visible:
+            return false
+        }
+    }
+
     /// Updates target visibility and triggers the configured enter or exit transition.
     public mutating func setVisible(
         _ visible: Bool,
@@ -99,63 +177,108 @@ public struct LayerAnimationState: Sendable {
         }
     }
 
+    /// Replays the layer's In transition from the beginning (used by Layer Actions `Show layer` when already visible).
+    public mutating func replayEnter(at now: TimeInterval, enterTransition: LayerTransition) {
+        guard enterTransition.effectiveDuration > 0 else {
+            phase = .visible
+            return
+        }
+        phase = .entering(startTime: now, transition: enterTransition)
+    }
+
+    /// Immediately settles any in-flight transition to its resting state without emitting a completion event.
+    public mutating func cancel() {
+        switch phase {
+        case .entering:
+            phase = .visible
+        case .exiting:
+            phase = .hidden
+        case .visible, .hidden:
+            break
+        }
+    }
+
     /// Evaluates the current alpha multiplier and normalized slide offset at `now`,
     /// advancing completed transitions to `.visible` or `.hidden`.
     public mutating func evaluate(at now: TimeInterval) -> EvaluatedLayerTransform {
+        evaluateWithCompletion(at: now).transform
+    }
+
+    /// Evaluates the transform and reports which phase (`.in` or `.out`) completed on this tick, if any.
+    public mutating func evaluateWithCompletion(
+        at now: TimeInterval
+    ) -> (transform: EvaluatedLayerTransform, completedPhase: LayerTransitionPhase?) {
         switch phase {
         case .hidden:
-            return .hidden
+            return (.hidden, nil)
 
         case .visible:
-            return .fullyVisible
+            return (.fullyVisible, nil)
 
         case .entering(let startTime, let transition):
             let duration = transition.effectiveDuration
             guard duration > 0 else {
                 phase = .visible
-                return .fullyVisible
+                return (.fullyVisible, .in)
             }
             let rawProgress = max(0.0, min(1.0, (now - startTime) / duration))
             if rawProgress >= 1.0 {
                 phase = .visible
-                return .fullyVisible
+                return (.fullyVisible, .in)
             }
             let eased = transition.easing.evaluate(rawProgress)
-            return Self.transform(for: transition, visibilityProgress: eased)
+            return (Self.transform(for: transition, visibilityProgress: eased), nil)
 
         case .exiting(let startTime, let transition):
             let duration = transition.effectiveDuration
             guard duration > 0 else {
                 phase = .hidden
-                return .hidden
+                return (.hidden, .out)
             }
             let rawProgress = max(0.0, min(1.0, (now - startTime) / duration))
             if rawProgress >= 1.0 {
                 phase = .hidden
-                return .hidden
+                return (.hidden, .out)
             }
             let easedExit = transition.easing.evaluate(rawProgress)
             let visibilityProgress = 1.0 - easedExit
-            return Self.transform(for: transition, visibilityProgress: visibilityProgress)
+            return (Self.transform(for: transition, visibilityProgress: visibilityProgress), nil)
         }
+    }
+
+    /// Evaluates a preview transform for UI playback (`rawProgress` in `0.0 ... 1.0`) using the same
+    /// unclamped slide overshoot and clamped fade alpha math as the live compositor.
+    public static func previewTransform(
+        for transition: LayerTransition,
+        phase: LayerTransitionPhase,
+        rawProgress: Double
+    ) -> EvaluatedLayerTransform {
+        let clampedRaw = max(0.0, min(1.0, rawProgress))
+        guard transition.isActive else {
+            return .fullyVisible
+        }
+        let eased = transition.easing.evaluate(clampedRaw)
+        let visibilityProgress = (phase == .in) ? eased : (1.0 - eased)
+        return transform(for: transition, visibilityProgress: visibilityProgress)
     }
 
     private static func transform(
         for transition: LayerTransition,
         visibilityProgress: Double
     ) -> EvaluatedLayerTransform {
-        let v = CGFloat(max(0.0, min(1.0, visibilityProgress)))
-        let offsetAmount = 1.0 - v
+        // Clamp opacity to 0...1 for Fade, but leave slide offset unclamped so Overshoot can move past target.
+        let clampedAlpha = CGFloat(max(0.0, min(1.0, visibilityProgress)))
+        let offsetAmount = CGFloat(1.0 - visibilityProgress)
 
         switch transition {
         case .none:
-            return v > 0 ? .fullyVisible : .hidden
+            return clampedAlpha > 0 ? .fullyVisible : .hidden
 
         case .fade:
             return EvaluatedLayerTransform(
-                alphaMultiplier: v,
+                alphaMultiplier: clampedAlpha,
                 normalizedTranslation: .zero,
-                shouldRender: v > 0.001
+                shouldRender: clampedAlpha > 0.001
             )
 
         case .slide(let edge, _, _):
@@ -167,9 +290,9 @@ public struct LayerAnimationState: Sendable {
 
         case .slideAndFade(let edge, _, _):
             return EvaluatedLayerTransform(
-                alphaMultiplier: v,
+                alphaMultiplier: clampedAlpha,
                 normalizedTranslation: slideVector(edge: edge, amount: offsetAmount),
-                shouldRender: v > 0.001
+                shouldRender: clampedAlpha > 0.001
             )
         }
     }
@@ -218,40 +341,74 @@ public extension LayerTransition {
 
 /// Thread-safe tracker managing `LayerAnimationState` for all scene and global layers.
 public final class LayerAnimationTracker: Sendable {
-    private let states = OSAllocatedUnfairLock<[UUID: LayerAnimationState]>(initialState: [:])
+    private struct Storage: Sendable {
+        var states: [UUID: LayerAnimationState] = [:]
+        var onTransitionCompleted: (@Sendable (LayerTransitionCompletionEvent) -> Void)?
+    }
+
+    private let storage = OSAllocatedUnfairLock(initialState: Storage())
 
     public init() {}
 
+    /// Registers a thread-safe callback fired whenever a layer completes an In or Out transition.
+    public func setOnTransitionCompleted(_ handler: (@Sendable (LayerTransitionCompletionEvent) -> Void)?) {
+        storage.withLock { $0.onTransitionCompleted = handler }
+    }
+
     /// Synchronizes visibility of `layer` and returns its evaluated animation transform at `now`.
     public func evaluate(layer: VideoLayer, at now: TimeInterval) -> EvaluatedLayerTransform {
-        states.withLock { map in
-            if var state = map[layer.id] {
+        let result: (transform: EvaluatedLayerTransform, completedEvent: LayerTransitionCompletionEvent?, callback: (@Sendable (LayerTransitionCompletionEvent) -> Void)?) = storage.withLock { store in
+            if var state = store.states[layer.id] {
                 state.setVisible(
                     layer.isVisible,
                     at: now,
                     enterTransition: layer.enterTransition,
                     exitTransition: layer.exitTransition
                 )
-                let evaluated = state.evaluate(at: now)
-                map[layer.id] = state
-                return evaluated
+                let eval = state.evaluateWithCompletion(at: now)
+                store.states[layer.id] = state
+                let event = eval.completedPhase.map { LayerTransitionCompletionEvent(layerID: layer.id, phase: $0) }
+                return (eval.transform, event, store.onTransitionCompleted)
             } else {
                 let initial = LayerAnimationState(initiallyVisible: layer.isVisible)
-                map[layer.id] = initial
-                return layer.isVisible ? .fullyVisible : .hidden
+                store.states[layer.id] = initial
+                return (layer.isVisible ? .fullyVisible : .hidden, nil, nil)
+            }
+        }
+
+        if let event = result.completedEvent, let callback = result.callback {
+            callback(event)
+        }
+        return result.transform
+    }
+
+    /// Replays a layer's In transition from the beginning.
+    public func replayEnter(for layerID: UUID, at now: TimeInterval, enterTransition: LayerTransition) {
+        storage.withLock { store in
+            var state = store.states[layerID] ?? LayerAnimationState(initiallyVisible: true)
+            state.replayEnter(at: now, enterTransition: enterTransition)
+            store.states[layerID] = state
+        }
+    }
+
+    /// Cancels all in-flight layer transitions immediately without emitting completion events.
+    public func cancelAll() {
+        storage.withLock { store in
+            for key in store.states.keys {
+                store.states[key]?.cancel()
             }
         }
     }
 
     /// Removes animation state for layers that are no longer part of the active profile.
     public func prune(keeping layerIDs: Set<UUID>) {
-        states.withLock { map in
-            map = map.filter { layerIDs.contains($0.key) }
+        storage.withLock { store in
+            store.states = store.states.filter { layerIDs.contains($0.key) }
         }
     }
 
     public func reset() {
-        states.withLock { $0.removeAll() }
+        storage.withLock { $0.states.removeAll() }
     }
 }
 

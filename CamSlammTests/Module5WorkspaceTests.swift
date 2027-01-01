@@ -2548,4 +2548,92 @@ final class Module5WorkspaceTests: XCTestCase {
         // 3. Sticky Drop Shadow panel registered in FloatingPanelManager
         XCTAssertTrue(FloatingPanelManager.shared.isFloatingPanel(CamSlammWindowID.dropShadowSettings))
     }
+
+    @MainActor
+    func testBuild55LayerTransitionsCubicBezierCompletionAndStickyPanel() throws {
+        // 1. All 6 TransitionEasing cubic-bezier curves: boundaries, shape, and Overshoot > 1.0 mid-curve
+        XCTAssertEqual(TransitionEasing.allCases.count, 6)
+        for easing in TransitionEasing.allCases {
+            XCTAssertEqual(easing.evaluate(0.0), 0.0, accuracy: 1e-6)
+            XCTAssertEqual(easing.evaluate(1.0), 1.0, accuracy: 1e-6)
+        }
+        XCTAssertEqual(TransitionEasing.linear.evaluate(0.5), 0.5, accuracy: 1e-6)
+        XCTAssertGreaterThan(TransitionEasing.ease.evaluate(0.5), 0.5)
+        XCTAssertGreaterThan(TransitionEasing.easeOut.evaluate(0.5), 0.5)
+        XCTAssertLessThan(TransitionEasing.easeIn.evaluate(0.5), 0.5)
+        XCTAssertEqual(TransitionEasing.easeInOut.evaluate(0.5), 0.5, accuracy: 1e-6)
+        XCTAssertGreaterThan(TransitionEasing.overshoot.evaluate(0.55), 1.0)
+        XCTAssertEqual(TransitionEasing.overshoot.evaluate(1.0), 1.0, accuracy: 1e-6)
+
+        // 2. Overshoot Slide translation is NOT clamped to 0...1, whereas Fade opacity IS clamped to 0...1
+        let overshootSlideIn = LayerTransition.slide(edge: .left, duration: 1.0, easing: .overshoot)
+        let slideMid = LayerAnimationState.previewTransform(for: overshootSlideIn, phase: .in, rawProgress: 0.55)
+        XCTAssertGreaterThan(slideMid.normalizedTranslation.dx, 0.0, "Slide In From Left with Overshoot should pass target (> 0)")
+        XCTAssertEqual(slideMid.alphaMultiplier, 1.0, accuracy: 1e-6)
+
+        let overshootFadeIn = LayerTransition.fade(duration: 1.0, easing: .overshoot)
+        let fadeMid = LayerAnimationState.previewTransform(for: overshootFadeIn, phase: .in, rawProgress: 0.55)
+        XCTAssertLessThanOrEqual(fadeMid.alphaMultiplier, 1.0)
+        XCTAssertGreaterThanOrEqual(fadeMid.alphaMultiplier, 0.0)
+
+        // 3. SS.ss duration formatting, parsing, clamping, and stepping
+        XCTAssertEqual(LayerTransition.formatDuration(0.0), "0.00")
+        XCTAssertEqual(LayerTransition.formatDuration(1.25), "1.25")
+        XCTAssertEqual(LayerTransition.formatDuration(75.0), "60.00")
+        XCTAssertEqual(LayerTransition.parseDuration("2.5s"), 2.5)
+        XCTAssertEqual(LayerTransition.stepDuration(0.50, up: true, shiftHeld: false), 0.60)
+        XCTAssertEqual(LayerTransition.stepDuration(0.50, up: true, shiftHeld: true), 1.50)
+
+        // 4. Backward-compatible Codable round-trip on LayerTransition and VideoLayer
+        let enter = LayerTransition.slide(edge: .bottom, duration: 0.75, easing: .overshoot)
+        let exit = LayerTransition.fade(duration: 0.45, easing: .ease)
+        let layer = VideoLayer(
+            name: "Car Overlay 1",
+            sourceType: .shape(fillColorHex: "#1E88E5"),
+            enterTransition: enter,
+            exitTransition: exit
+        )
+        let decodedLayer = try JSONDecoder().decode(VideoLayer.self, from: JSONEncoder().encode(layer))
+        XCTAssertEqual(decodedLayer.enterTransition, enter)
+        XCTAssertEqual(decodedLayer.exitTransition, exit)
+        XCTAssertTrue(decodedLayer.hasActiveTransition)
+
+        // Legacy string-encoded TransitionEasing remains decodable
+        let legacyEasing = try JSONDecoder().decode(TransitionEasing.self, from: Data("\"easeInOut\"".utf8))
+        XCTAssertEqual(legacyEasing, .easeInOut)
+
+        // 5. LayerAnimationTracker completion callback fires on In and Out completion (for Build 57 Layer Actions)
+        let tracker = LayerAnimationTracker()
+        let recordedEvents = OSAllocatedUnfairLock<[LayerTransitionCompletionEvent]>(initialState: [])
+        tracker.setOnTransitionCompleted { event in
+            recordedEvents.withLock { $0.append(event) }
+        }
+
+        var animLayer = VideoLayer(
+            name: "Animated Layer",
+            sourceType: .shape(fillColorHex: "#FFFFFF"),
+            isVisible: false,
+            enterTransition: .slide(edge: .left, duration: 0.5, easing: .overshoot),
+            exitTransition: .fade(duration: 0.4, easing: .easeOut)
+        )
+        _ = tracker.evaluate(layer: animLayer, at: 0.0)
+        animLayer.isVisible = true
+        _ = tracker.evaluate(layer: animLayer, at: 1.0) // start In
+        _ = tracker.evaluate(layer: animLayer, at: 1.25) // mid In
+        _ = tracker.evaluate(layer: animLayer, at: 1.6) // finish In
+
+        animLayer.isVisible = false
+        _ = tracker.evaluate(layer: animLayer, at: 2.0) // start Out
+        _ = tracker.evaluate(layer: animLayer, at: 2.5) // finish Out
+
+        let events = recordedEvents.withLock { $0 }
+        XCTAssertEqual(events, [
+            LayerTransitionCompletionEvent(layerID: animLayer.id, phase: .in),
+            LayerTransitionCompletionEvent(layerID: animLayer.id, phase: .out)
+        ])
+
+        // 6. Sticky Layer Transitions panel registered in FloatingPanelManager
+        XCTAssertTrue(FloatingPanelManager.shared.isFloatingPanel(CamSlammWindowID.layerTransitions))
+    }
 }
+

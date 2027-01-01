@@ -53,6 +53,7 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
         CamSlammWindowID.sizeSettings,
         CamSlammWindowID.movieSettings,
         CamSlammWindowID.dropShadowSettings,
+        CamSlammWindowID.layerTransitions,
         CamSlammWindowID.sceneTransitions
     ]
 
@@ -254,6 +255,12 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
                 title: "Drop Shadow",
                 defaultSize: NSSize(width: 420, height: 350),
                 rootView: AnyView(LayerDropShadowSettingsWindowView(appState: appState))
+            )
+        case CamSlammWindowID.layerTransitions:
+            return PanelDescriptor(
+                title: "Layer Transitions",
+                defaultSize: NSSize(width: 540, height: 660),
+                rootView: AnyView(LayerTransitionsSettingsWindowView(appState: appState))
             )
         case CamSlammWindowID.sceneTransitions:
             return PanelDescriptor(
