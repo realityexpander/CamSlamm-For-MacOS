@@ -2412,11 +2412,10 @@ public final class AppState {
         let targets = layersInDisplayOrder(scope: scope).filter { ids.contains($0.id) && $0.isVisible }
         guard !targets.isEmpty else { return }
         recordUndoSnapshot()
-        for var layer in targets {
+        for (idx, var layer) in targets.enumerated() {
             layer.isVisible = false
-            updateLayer(layer, scope: scope, persist: false, allowLockedEdit: true)
+            updateLayer(layer, scope: scope, persist: idx == targets.count - 1, allowLockedEdit: true)
         }
-        persistActiveProfile()
         syncRenderPlan()
     }
 
@@ -2427,11 +2426,10 @@ public final class AppState {
         guard !targets.isEmpty else { return }
         let makeVisible = targets.allSatisfy { !$0.isVisible }
         recordUndoSnapshot()
-        for var layer in targets {
+        for (idx, var layer) in targets.enumerated() {
             layer.isVisible = makeVisible
-            updateLayer(layer, scope: selectedLayerScope, persist: false, allowLockedEdit: true)
+            updateLayer(layer, scope: selectedLayerScope, persist: idx == targets.count - 1, allowLockedEdit: true)
         }
-        persistActiveProfile()
         syncRenderPlan()
     }
 
