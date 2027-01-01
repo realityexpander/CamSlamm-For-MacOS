@@ -87,6 +87,10 @@ public final class AppState {
     // MARK: - Live UI State
 
     public private(set) var previewImage: CGImage?
+    /// One-time flag flipped when the first composited frame arrives so `LiveCanvasView` hides its fallback backdrop without 60fps SwiftUI diffing.
+    public private(set) var hasLivePreviewFrame: Bool = false
+    /// Zero-copy `IOSurface` preview controller driving `LivePreviewLayerView`'s `CALayer` directly off the `@Observable` graph.
+    @ObservationIgnored public let previewSurfaceController = LivePreviewSurfaceController()
     public private(set) var audioSnapshot: AudioMixerSnapshot = .empty
     public private(set) var recordingSnapshot: RecordingStatusSnapshot = .idle
     public var isChromeHiddenByToggle: Bool = false
@@ -2721,6 +2725,7 @@ public final class AppState {
             var recordingProfile = activeProfile
             recordingProfile.resolution = effectiveOutputResolution
             let url = try recordingEngine.startRecording(profile: recordingProfile)
+            compositorEngine.setRecordingActive(true)
             if let primaryCam = presentation.liveScene.primaryCameraDeviceIDs.first,
                let camFrame = cameraManager.latestFrame(for: primaryCam) {
                 recordingEngine.captureThumbnailCameraFrameIfNeeded(camFrame)
@@ -3282,10 +3287,13 @@ public final class AppState {
                     return true
                 }
                 guard acquired else { return }
-                let cgImage = self.compositorEngine.previewCompositor.makeCGImage(from: frame)
                 Task { @MainActor [weak self] in
-                    self?.previewImage = cgImage
-                    self?.previewBusy.withLock { $0 = false }
+                    guard let self else { return }
+                    self.previewSurfaceController.present(frame)
+                    if !self.hasLivePreviewFrame {
+                        self.hasLivePreviewFrame = true
+                    }
+                    self.previewBusy.withLock { $0 = false }
                 }
             }
         )
@@ -3320,6 +3328,7 @@ public final class AppState {
         )
 
         recordingEngine.setOnStatusChanged { [weak self] snapshot in
+            self?.compositorEngine.setRecordingActive(snapshot.state == .recording)
             Task { @MainActor [weak self] in
                 self?.recordingSnapshot = snapshot
             }

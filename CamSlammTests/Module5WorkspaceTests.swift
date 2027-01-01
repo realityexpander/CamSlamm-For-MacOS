@@ -2927,6 +2927,186 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertFalse(FloatingPanelManager.shared.isPanelVisible(CamSlammWindowID.layerActions))
         XCTAssertFalse(FloatingPanelManager.shared.isPanelVisible(CamSlammWindowID.sceneTransitions))
     }
+
+    @MainActor
+    func testBuild59CompositorPerformanceCachingAndIdleSkip() throws {
+        // 1. CompositorEngine shares a single Metal CIContext across live and preview compositors
+        let cameraStore = LatestFrameStore<String, SendablePixelBuffer>()
+        let screenStore = LatestFrameStore<String, SendablePixelBuffer>()
+        let imageLoader = ImageLayerLoader()
+        let videoLoader = VideoLayerLoader()
+        let engine = CompositorEngine(
+            cameraFrameStore: cameraStore,
+            screenFrameStore: screenStore,
+            imageLoader: imageLoader,
+            videoLoader: videoLoader
+        )
+        XCTAssertTrue(
+            engine.liveCompositor.sharedContext === engine.previewCompositor.sharedContext,
+            "liveCompositor and previewCompositor must share a single Metal CIContext"
+        )
+
+        // 2. SceneCompositor static layer rasterization cache hits on unchanged static layers and invalidates on edits
+        let compositor = SceneCompositor(sharedContext: engine.sharedContext)
+        compositor.clearStaticLayerCaches()
+
+        var shapeLayer = VideoLayer(
+            name: "Cached Circle",
+            sourceType: .shape(fillColorHex: "#3366FF"),
+            frame: CGRect(x: 0.1, y: 0.1, width: 0.25, height: 0.25),
+            cornerRadius: 16,
+            borderWidth: 4,
+            borderColorHex: "#FFFFFF",
+            shapeKind: .circle,
+            dropShadow: LayerDropShadowConfig(isEnabled: true, colorHex: "#000000", angle: 45, blurRadius: 12, offset: 8, intensity: 80)
+        )
+        let textLayer = VideoLayer(
+            name: "Cached Title",
+            sourceType: .text(content: "Build 59 Fast", style: TextOverlayStyle()),
+            frame: CGRect(x: 0.4, y: 0.2, width: 0.4, height: 0.15)
+        )
+        var staticScene = Scene(name: "Static Composite", sourceMode: .videoFile, layers: [shapeLayer, textLayer])
+
+        _ = try compositor.renderFrame(
+            scene: staticScene,
+            globalLayers: [],
+            resolution: .fhd1080p60,
+            input: CompositorFrameInput(elapsedTime: 0.0)
+        )
+        let statsAfterFirst = compositor.staticLayerCacheStats
+        XCTAssertEqual(statsAfterFirst.misses, 2)
+        XCTAssertEqual(statsAfterFirst.hits, 0)
+        XCTAssertEqual(statsAfterFirst.entryCount, 2)
+
+        // Repeated render hits cache for both static layers
+        _ = try compositor.renderFrame(
+            scene: staticScene,
+            globalLayers: [],
+            resolution: .fhd1080p60,
+            input: CompositorFrameInput(elapsedTime: 0.1)
+        )
+        let statsAfterSecond = compositor.staticLayerCacheStats
+        XCTAssertEqual(statsAfterSecond.misses, 2)
+        XCTAssertEqual(statsAfterSecond.hits, 2)
+
+        // Changing opacity still hits the pre-rendered static layer cache (alpha is applied post-cache)
+        shapeLayer.opacity = 0.5
+        staticScene.layers = [shapeLayer, textLayer]
+        _ = try compositor.renderFrame(
+            scene: staticScene,
+            globalLayers: [],
+            resolution: .fhd1080p60,
+            input: CompositorFrameInput(elapsedTime: 0.2)
+        )
+        let statsAfterOpacity = compositor.staticLayerCacheStats
+        XCTAssertEqual(statsAfterOpacity.misses, 2)
+        XCTAssertEqual(statsAfterOpacity.hits, 4)
+
+        // Editing frame invalidates only that layer and replaces its entry without growing cache size
+        shapeLayer.frame = CGRect(x: 0.2, y: 0.15, width: 0.25, height: 0.25)
+        staticScene.layers = [shapeLayer, textLayer]
+        _ = try compositor.renderFrame(
+            scene: staticScene,
+            globalLayers: [],
+            resolution: .fhd1080p60,
+            input: CompositorFrameInput(elapsedTime: 0.3)
+        )
+        let statsAfterMove = compositor.staticLayerCacheStats
+        XCTAssertEqual(statsAfterMove.misses, 3)
+        XCTAssertEqual(statsAfterMove.hits, 5)
+        XCTAssertEqual(statsAfterMove.entryCount, 2)
+
+        // 3. CompositorEngine skips redundant GPU ticks when static & idle, re-renders on edit, and reuses cached buffer when recording
+        let liveCallbackCount = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let previewCallbackCount = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let lastPreviewFrame = OSAllocatedUnfairLock<SendablePixelBuffer?>(initialState: nil)
+        engine.setCallbacks(
+            onLiveFrame: { _ in liveCallbackCount.withLock { $0 += 1 } },
+            onPreviewFrame: { frame in
+                previewCallbackCount.withLock { $0 += 1 }
+                lastPreviewFrame.withLock { $0 = frame }
+            }
+        )
+
+        var oneLayer = VideoLayer(
+            name: "Single Static Layer",
+            sourceType: .shape(fillColorHex: "#FF5500"),
+            frame: CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
+            enterTransition: .fade(duration: 0.5, easing: .linear),
+            exitTransition: .fade(duration: 0.5, easing: .linear)
+        )
+        var singleLayerScene = Scene(name: "Single Layer", sourceMode: .videoFile, layers: [oneLayer])
+        engine.setRecordingActive(false)
+        engine.updateRenderPlan(CompositorRenderPlan(liveScene: singleLayerScene, resolution: .fhd1080p60))
+        let baseNow = Date().timeIntervalSinceReferenceDate + 10.0
+
+        // Tick 1 renders the static scene once
+        engine.renderTick(now: baseNow)
+        XCTAssertEqual(engine.performanceMetrics.renderedLiveFrameCount, 1)
+        XCTAssertEqual(engine.performanceMetrics.skippedIdleTickCount, 0)
+        XCTAssertEqual(previewCallbackCount.withLock { $0 }, 1)
+
+        // Next 5 ticks are static + idle -> 0 GPU re-renders, 5 skipped ticks
+        for i in 1...5 {
+            engine.renderTick(now: baseNow + Double(i) * 0.016)
+        }
+        XCTAssertEqual(engine.performanceMetrics.renderedLiveFrameCount, 1)
+        XCTAssertEqual(engine.performanceMetrics.skippedIdleTickCount, 5)
+        XCTAssertEqual(previewCallbackCount.withLock { $0 }, 1)
+
+        // Editing the layer triggers an immediate fresh render
+        oneLayer.frame = CGRect(x: 0.3, y: 0.3, width: 0.4, height: 0.4)
+        singleLayerScene.layers = [oneLayer]
+        engine.updateRenderPlan(CompositorRenderPlan(liveScene: singleLayerScene, resolution: .fhd1080p60))
+        engine.renderTick(now: baseNow + 1.0)
+        XCTAssertEqual(engine.performanceMetrics.renderedLiveFrameCount, 2)
+        XCTAssertEqual(previewCallbackCount.withLock { $0 }, 2)
+
+        // While recording a static composition, GPU render is skipped but cached CVPixelBuffer is re-emitted to onLiveFrame
+        let liveBeforeRecord = liveCallbackCount.withLock { $0 }
+        engine.setRecordingActive(true)
+        for i in 1...3 {
+            engine.renderTick(now: baseNow + 1.0 + Double(i) * 0.016)
+        }
+        XCTAssertEqual(engine.performanceMetrics.renderedLiveFrameCount, 2)
+        XCTAssertEqual(engine.performanceMetrics.reusedStaticLiveFrameCount, 3)
+        XCTAssertEqual(liveCallbackCount.withLock { $0 } - liveBeforeRecord, 3)
+
+        // Active layer transition keeps rendering every tick until settled, then resumes idle skip
+        engine.setRecordingActive(false)
+        oneLayer.isVisible = false
+        singleLayerScene.layers = [oneLayer]
+        engine.updateRenderPlan(CompositorRenderPlan(liveScene: singleLayerScene, resolution: .fhd1080p60))
+        engine.renderTick(now: baseNow + 2.0) // starts 0.5s fade-out -> hasActiveAnimations == true
+        XCTAssertTrue(engine.liveCompositor.animationTracker.hasActiveAnimations)
+        let rendersAtTransitionStart = engine.performanceMetrics.renderedLiveFrameCount
+        engine.renderTick(now: baseNow + 2.25) // mid-transition -> must render
+        XCTAssertEqual(engine.performanceMetrics.renderedLiveFrameCount, rendersAtTransitionStart + 1)
+        engine.renderTick(now: baseNow + 2.60) // finishes transition -> renders final hidden frame
+        XCTAssertFalse(engine.liveCompositor.animationTracker.hasActiveAnimations)
+        let rendersAfterTransitionEnd = engine.performanceMetrics.renderedLiveFrameCount
+        let skipsBeforeSettle = engine.performanceMetrics.skippedIdleTickCount
+        engine.renderTick(now: baseNow + 2.70) // settle frame after dynamic phase
+        engine.renderTick(now: baseNow + 2.80) // now cleanly idle-skipped!
+        XCTAssertGreaterThan(engine.performanceMetrics.skippedIdleTickCount, skipsBeforeSettle)
+        XCTAssertLessThanOrEqual(engine.performanceMetrics.renderedLiveFrameCount, rendersAfterTransitionEnd + 1)
+
+        // Dynamic camera scene renders on every tick without skipping
+        let camScene = Scene(name: "Live Cam", sourceMode: .camera, primaryCameraDeviceIDs: ["cam-1"])
+        engine.updateRenderPlan(CompositorRenderPlan(liveScene: camScene, resolution: .fhd1080p60))
+        let rendersBeforeCam = engine.performanceMetrics.renderedLiveFrameCount
+        engine.renderTick(now: baseNow + 3.0)
+        engine.renderTick(now: baseNow + 3.016)
+        engine.renderTick(now: baseNow + 3.032)
+        XCTAssertEqual(engine.performanceMetrics.renderedLiveFrameCount, rendersBeforeCam + 3)
+
+        // 4. LivePreviewSurfaceController presents IOSurface-backed frames cleanly on MainActor
+        let surfaceController = LivePreviewSurfaceController()
+        let latestBuf = try XCTUnwrap(lastPreviewFrame.withLock { $0 })
+        XCTAssertNotNil(CVPixelBufferGetIOSurface(latestBuf.pixelBuffer), "Composited CVPixelBuffer must be IOSurface-backed for zero-copy preview")
+        surfaceController.present(latestBuf)
+        surfaceController.clear()
+    }
 }
 
 

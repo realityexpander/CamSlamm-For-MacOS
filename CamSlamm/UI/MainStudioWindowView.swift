@@ -331,27 +331,29 @@ private struct LiveCanvasView: View {
                     Color.black
                         .frame(width: fitted.width, height: fitted.height)
 
-                    // Live GPU-composited image or dark studio backdrop
-                    Group {
-                        if let cgImage = appState.previewImage {
-                            Image(decorative: cgImage, scale: 1.0)
-                                .resizable()
-                                .interpolation(.medium)
-                        } else if sourceMode == .blank {
-                            Color(nsColor: TextLayerRenderer.parseHexColor(appState.editableScene.blankColorHex) ?? .black)
-                        } else {
-                            ZStack {
-                                Color(white: 0.08)
-                                VStack(spacing: 8) {
-                                    Image(systemName: "video.badge.waveform")
-                                        .font(.system(size: 40))
-                                        .foregroundStyle(.secondary)
-                                    Text(appState.editableScene.name)
-                                        .font(.headline)
-                                        .foregroundStyle(.secondary)
+                    // Live zero-copy GPU-composited IOSurface layer or dark studio backdrop
+                    ZStack {
+                        if !appState.hasLivePreviewFrame {
+                            if sourceMode == .blank {
+                                Color(nsColor: TextLayerRenderer.parseHexColor(appState.editableScene.blankColorHex) ?? .black)
+                            } else {
+                                ZStack {
+                                    Color(white: 0.08)
+                                    VStack(spacing: 8) {
+                                        Image(systemName: "video.badge.waveform")
+                                            .font(.system(size: 40))
+                                            .foregroundStyle(.secondary)
+                                        Text(appState.editableScene.name)
+                                            .font(.headline)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                         }
+
+                        LivePreviewLayerView(controller: appState.previewSurfaceController)
+                            .opacity(appState.hasLivePreviewFrame ? 1 : 0)
+                            .allowsHitTesting(false)
                     }
                     .frame(width: fitted.width, height: fitted.height)
 

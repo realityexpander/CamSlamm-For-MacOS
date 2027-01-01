@@ -186,8 +186,18 @@ public final class ImageLayerLoader: Sendable {
     private let cache = OSAllocatedUnfairLock<[UUID: CacheEntry]>(initialState: [:])
     private let gifStates = OSAllocatedUnfairLock<[UUID: GIFPlaybackEntry]>(initialState: [:])
     private let onGIFPlaybackEndedLock = OSAllocatedUnfairLock<(@Sendable (UUID) -> Void)?>(initialState: nil)
+    private let revisionLock = OSAllocatedUnfairLock<UInt64>(initialState: 0)
 
     public init() {}
+
+    /// Monotonically incremented whenever an image asset is loaded/evicted or GIF playback state changes.
+    public var revision: UInt64 {
+        revisionLock.withLock { $0 }
+    }
+
+    private func bumpRevision() {
+        revisionLock.withLock { $0 &+= 1 }
+    }
 
     public func setOnGIFPlaybackEnded(_ handler: (@Sendable (UUID) -> Void)?) {
         onGIFPlaybackEndedLock.withLock { $0 = handler }
@@ -213,6 +223,7 @@ public final class ImageLayerLoader: Sendable {
             entry.status = .playing
             map[layerID] = entry
         }
+        bumpRevision()
     }
 
     public func pauseGIF(layerID: UUID, now: TimeInterval = Date().timeIntervalSinceReferenceDate) {
@@ -224,12 +235,14 @@ public final class ImageLayerLoader: Sendable {
                 map[layerID] = entry
             }
         }
+        bumpRevision()
     }
 
     public func stopGIF(layerID: UUID, now: TimeInterval = Date().timeIntervalSinceReferenceDate) {
         gifStates.withLock { map in
             map[layerID] = GIFPlaybackEntry(status: .stopped, startTime: now, pausedElapsed: 0, lastCompletedCycle: 0)
         }
+        bumpRevision()
     }
 
     /// Starts or restarts a GIF animation from frame 0 (used by GIF layer hotkeys).
@@ -237,6 +250,7 @@ public final class ImageLayerLoader: Sendable {
         gifStates.withLock { map in
             map[layerID] = GIFPlaybackEntry(status: .playing, startTime: now, pausedElapsed: 0, lastCompletedCycle: 0)
         }
+        bumpRevision()
     }
 
     public func effectiveGIFElapsedTime(for layerID: UUID, now: TimeInterval = Date().timeIntervalSinceReferenceDate) -> TimeInterval {
@@ -297,6 +311,7 @@ public final class ImageLayerLoader: Sendable {
         cache.withLock { map in
             map[layerID] = CacheEntry(bookmarkHash: (refreshed ?? bookmark).hashValue, asset: asset)
         }
+        bumpRevision()
         return (asset, refreshed)
     }
 
@@ -310,17 +325,20 @@ public final class ImageLayerLoader: Sendable {
         cache.withLock { map in
             map[layerID] = CacheEntry(bookmarkHash: data.hashValue, asset: asset)
         }
+        bumpRevision()
         return asset
     }
 
     public func evict(layerID: UUID) {
         cache.withLock { _ = $0.removeValue(forKey: layerID) }
         gifStates.withLock { _ = $0.removeValue(forKey: layerID) }
+        bumpRevision()
     }
 
     public func evictAll() {
         cache.withLock { $0.removeAll() }
         gifStates.withLock { $0.removeAll() }
+        bumpRevision()
     }
 
     private static func decodeImageFile(at url: URL) throws -> MediaImageAsset {
@@ -549,10 +567,35 @@ public final class VideoLayerLoader: Sendable {
     private let entries = OSAllocatedUnfairLock<[UUID: PlayerEntry]>(initialState: [:])
     private let latestFrames = LatestFrameStore<UUID, SendablePixelBuffer>()
     private let onPlaybackEndedLock = OSAllocatedUnfairLock<(@Sendable (UUID) -> Void)?>(initialState: nil)
+    private let revisionLock = OSAllocatedUnfairLock<UInt64>(initialState: 0)
     private let mixer: AudioMixerEngine?
 
     public init(mixer: AudioMixerEngine? = nil) {
         self.mixer = mixer
+    }
+
+    /// Monotonically incremented whenever a video is loaded, unloaded, seeked, or changes playback state.
+    public var revision: UInt64 {
+        revisionLock.withLock { $0 }
+    }
+
+    private func bumpRevision() {
+        revisionLock.withLock { $0 &+= 1 }
+    }
+
+    /// Returns `true` if `layerID` has a loaded video that is actively playing or still buffering its initial frame.
+    public func isActivelyPlaying(layerID: UUID) -> Bool {
+        guard let entry = entries.withLock({ $0[layerID] }) else { return false }
+        if entry.isFinished && entry.player.rate == 0 {
+            return false
+        }
+        if entry.player.rate > 0 || entry.player.timeControlStatus != .paused {
+            return true
+        }
+        if entry.player.currentItem?.status == .unknown {
+            return true
+        }
+        return false
     }
 
     public func setOnPlaybackEnded(_ handler: (@Sendable (UUID) -> Void)?) {
@@ -569,6 +612,7 @@ public final class VideoLayerLoader: Sendable {
         let hash = bookmark.hashValue
         if let existing = entries.withLock({ $0[layerID] }), existing.bookmarkHash == hash {
             existing.updateOptions(options)
+            bumpRevision()
             return nil
         }
 
@@ -590,6 +634,7 @@ public final class VideoLayerLoader: Sendable {
             options: options,
             mixer: mixer,
             onPlaybackEnded: { [weak self] endedLayerID in
+                self?.bumpRevision()
                 if let handler = self?.onPlaybackEndedLock.withLock({ $0 }) {
                     handler(endedLayerID)
                 }
@@ -598,6 +643,7 @@ public final class VideoLayerLoader: Sendable {
         entries.withLock { map in
             map[layerID] = entry
         }
+        bumpRevision()
         return refreshed
     }
 
@@ -615,6 +661,7 @@ public final class VideoLayerLoader: Sendable {
         } else {
             entry.player.pause()
         }
+        bumpRevision()
     }
 
     public func play(layerID: UUID) {
@@ -624,16 +671,19 @@ public final class VideoLayerLoader: Sendable {
             entry.player.seek(to: .zero)
         }
         entry.player.play()
+        bumpRevision()
     }
 
     public func pause(layerID: UUID) {
         entries.withLock { $0[layerID] }?.player.pause()
+        bumpRevision()
     }
 
     public func togglePlayPause(layerID: UUID) {
         guard let entry = entries.withLock({ $0[layerID] }) else { return }
         if entry.player.rate > 0 {
             entry.player.pause()
+            bumpRevision()
         } else {
             play(layerID: layerID)
         }
@@ -656,12 +706,14 @@ public final class VideoLayerLoader: Sendable {
         entry.player.pause()
         entry.isFinished = false
         entry.player.seek(to: .zero)
+        bumpRevision()
     }
 
     public func rewind(layerID: UUID) {
         guard let entry = entries.withLock({ $0[layerID] }) else { return }
         entry.isFinished = false
         entry.player.seek(to: .zero)
+        bumpRevision()
     }
 
     public func seek(layerID: UUID, to seconds: TimeInterval) {
@@ -670,6 +722,7 @@ public final class VideoLayerLoader: Sendable {
         entry.isFinished = false
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
         entry.player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        bumpRevision()
     }
 
     public func currentPositionSeconds(for layerID: UUID) -> TimeInterval {
@@ -706,11 +759,13 @@ public final class VideoLayerLoader: Sendable {
     public func unload(layerID: UUID) {
         entries.withLock { _ = $0.removeValue(forKey: layerID) }
         latestFrames.removeFrame(for: layerID)
+        bumpRevision()
     }
 
     public func unloadAll() {
         entries.withLock { $0.removeAll() }
         latestFrames.removeAll()
+        bumpRevision()
     }
 
     fileprivate static func extractStereoFloat32(

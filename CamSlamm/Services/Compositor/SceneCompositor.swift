@@ -70,31 +70,13 @@ public enum CompositorError: Error, Sendable {
     case pixelBufferAllocationFailed(CVReturn)
 }
 
-/// GPU-accelerated Core Image + Metal 60fps scene compositor backed by a reusable `CVPixelBufferPool`.
-public final class SceneCompositor: Sendable {
-    private struct PoolState: @unchecked Sendable {
-        var resolution: VideoResolution?
-        var pixelBufferPool: CVPixelBufferPool?
-    }
+/// Thread-safe wrapper for a single shared Metal-backed `CIContext` reused across live & preview compositors.
+public final class SharedCompositorContext: @unchecked Sendable {
+    public let ciContext: CIContext
+    public let colorSpace: CGColorSpace
+    public let isMetalBacked: Bool
 
-    private struct ContextHolder: @unchecked Sendable {
-        let ciContext: CIContext
-        let colorSpace: CGColorSpace
-        let isMetalBacked: Bool
-    }
-
-    private let contextHolder: ContextHolder
-    private let poolState = OSAllocatedUnfairLock(initialState: PoolState())
-    private let textRenderer: TextLayerRenderer
-    public let animationTracker: LayerAnimationTracker
-
-    public init(
-        textRenderer: TextLayerRenderer = TextLayerRenderer(),
-        animationTracker: LayerAnimationTracker = LayerAnimationTracker()
-    ) {
-        self.textRenderer = textRenderer
-        self.animationTracker = animationTracker
-
+    public init() {
         let colorSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
         let options: [CIContextOption: Any] = [
             .workingColorSpace: colorSpace,
@@ -104,16 +86,136 @@ public final class SceneCompositor: Sendable {
         ]
 
         if let mtlDevice = MTLCreateSystemDefaultDevice() {
-            let ctx = CIContext(mtlDevice: mtlDevice, options: options)
-            self.contextHolder = ContextHolder(ciContext: ctx, colorSpace: colorSpace, isMetalBacked: true)
+            self.ciContext = CIContext(mtlDevice: mtlDevice, options: options)
+            self.isMetalBacked = true
         } else {
-            let ctx = CIContext(options: options)
-            self.contextHolder = ContextHolder(ciContext: ctx, colorSpace: colorSpace, isMetalBacked: false)
+            self.ciContext = CIContext(options: options)
+            self.isMetalBacked = false
         }
+        self.colorSpace = colorSpace
+    }
+}
+
+/// Snapshot of static-layer rasterization cache activity for diagnostics and unit tests.
+public struct StaticLayerCacheStats: Equatable, Sendable {
+    public let hits: UInt64
+    public let misses: UInt64
+    public let entryCount: Int
+
+    public init(hits: UInt64, misses: UInt64, entryCount: Int) {
+        self.hits = hits
+        self.misses = misses
+        self.entryCount = entryCount
+    }
+}
+
+/// GPU-accelerated Core Image + Metal 60fps scene compositor backed by a reusable `CVPixelBufferPool`.
+public final class SceneCompositor: Sendable {
+    private struct PoolState: @unchecked Sendable {
+        var resolution: VideoResolution?
+        var pixelBufferPool: CVPixelBufferPool?
+    }
+
+    private struct StaticLayerCacheKey: Hashable, Sendable {
+        let canvasWidth: Int
+        let canvasHeight: Int
+        let sourceType: SourceType
+        let frameX: Double
+        let frameY: Double
+        let frameW: Double
+        let frameH: Double
+        let cropInsets: LayerCropInsets
+        let cornerRadius: Double
+        let borderWidth: Double
+        let borderColorHex: String?
+        let rotationDegrees: Double
+        let shapeKind: LayerShapeKind
+        let chromaKey: ChromaKeyConfig
+        let dropShadow: LayerDropShadowConfig
+        let sourceImageObjectID: ObjectIdentifier?
+    }
+
+    private struct StaticLayerCacheEntry: Sendable {
+        let key: StaticLayerCacheKey
+        let image: SendableCIImage
+    }
+
+    private struct StaticLayerCacheStorage: Sendable {
+        var entriesByLayerID: [UUID: StaticLayerCacheEntry] = [:]
+        var hits: UInt64 = 0
+        var misses: UInt64 = 0
+    }
+
+    private struct RoundedRectMaskKey: Hashable, Sendable {
+        let width: Int
+        let height: Int
+        let radiusTenths: Int
+    }
+
+    private struct BorderImageKey: Hashable, Sendable {
+        let width: Int
+        let height: Int
+        let radiusTenths: Int
+        let borderWidthTenths: Int
+        let red255: Int
+        let green255: Int
+        let blue255: Int
+        let alpha255: Int
+    }
+
+    private struct CircleShapeKey: Hashable, Sendable {
+        let width: Int
+        let height: Int
+        let red255: Int
+        let green255: Int
+        let blue255: Int
+        let alpha255: Int
+    }
+
+    private static let maxUtilityCacheEntries: Int = 64
+    private static let roundedRectMaskCache = OSAllocatedUnfairLock<[RoundedRectMaskKey: SendableCIImage]>(initialState: [:])
+    private static let borderImageCache = OSAllocatedUnfairLock<[BorderImageKey: SendableCIImage]>(initialState: [:])
+    private static let circleShapeCache = OSAllocatedUnfairLock<[CircleShapeKey: SendableCIImage]>(initialState: [:])
+
+    public let sharedContext: SharedCompositorContext
+    private let poolState = OSAllocatedUnfairLock(initialState: PoolState())
+    private let staticLayerCache = OSAllocatedUnfairLock(initialState: StaticLayerCacheStorage())
+    private let textRenderer: TextLayerRenderer
+    public let animationTracker: LayerAnimationTracker
+
+    public init(
+        textRenderer: TextLayerRenderer = TextLayerRenderer(),
+        animationTracker: LayerAnimationTracker = LayerAnimationTracker(),
+        sharedContext: SharedCompositorContext? = nil
+    ) {
+        self.textRenderer = textRenderer
+        self.animationTracker = animationTracker
+        self.sharedContext = sharedContext ?? SharedCompositorContext()
     }
 
     public var isMetalBacked: Bool {
-        contextHolder.isMetalBacked
+        sharedContext.isMetalBacked
+    }
+
+    /// Returns static-layer bitmap cache hit/miss counts and active entry count.
+    public var staticLayerCacheStats: StaticLayerCacheStats {
+        staticLayerCache.withLock { store in
+            StaticLayerCacheStats(
+                hits: store.hits,
+                misses: store.misses,
+                entryCount: store.entriesByLayerID.count
+            )
+        }
+    }
+
+    /// Clears all pre-rendered static layer bitmaps and shared mask/border/shape caches.
+    public func clearStaticLayerCaches() {
+        staticLayerCache.withLock { store in
+            store.entriesByLayerID.removeAll()
+        }
+        Self.roundedRectMaskCache.withLock { $0.removeAll() }
+        Self.borderImageCache.withLock { $0.removeAll() }
+        Self.circleShapeCache.withLock { $0.removeAll() }
     }
 
     /// Renders `scene` + `globalLayers` ("Show in All Scenes") + optional scene cross-dissolve
@@ -139,11 +241,11 @@ public final class SceneCompositor: Sendable {
         .cropped(to: canvasRect)
 
         let pixelBuffer = try dequeuePixelBuffer(for: resolution)
-        contextHolder.ciContext.render(
+        sharedContext.ciContext.render(
             compositedImage,
             to: pixelBuffer,
             bounds: canvasRect,
-            colorSpace: contextHolder.colorSpace
+            colorSpace: sharedContext.colorSpace
         )
 
         return SendablePixelBuffer(pixelBuffer: pixelBuffer, hostTime: hostTime)
@@ -152,7 +254,7 @@ public final class SceneCompositor: Sendable {
     /// Converts a composited `SendablePixelBuffer` into a `CGImage` for SwiftUI preview or still photo export (`⇧⌘G`).
     public func makeCGImage(from frame: SendablePixelBuffer) -> CGImage? {
         let ciImage = CIImage(cvPixelBuffer: frame.pixelBuffer)
-        return contextHolder.ciContext.createCGImage(ciImage, from: ciImage.extent)
+        return sharedContext.ciContext.createCGImage(ciImage, from: ciImage.extent)
     }
 
     /// Builds the full Core Image graph for a scene + optional cross-dissolve + global layers.
@@ -330,6 +432,127 @@ public final class SceneCompositor: Sendable {
         let effectiveAlpha = max(0, min(1, layer.opacity * anim.alphaMultiplier))
         guard effectiveAlpha > 0.001 else { return nil }
 
+        var rendered: CIImage
+        if let cacheKey = staticLayerCacheKey(for: layer, canvasSize: canvasSize, input: input) {
+            if let cached = lookupStaticLayerCache(layerID: layer.id, key: cacheKey) {
+                rendered = cached
+            } else {
+                guard let built = buildPreparedLayerImage(layer, canvasSize: canvasSize, input: input) else {
+                    return nil
+                }
+                rendered = rasterizeAndCacheStaticLayer(built, layerID: layer.id, key: cacheKey)
+            }
+        } else {
+            guard let built = buildPreparedLayerImage(layer, canvasSize: canvasSize, input: input) else {
+                return nil
+            }
+            rendered = built
+        }
+
+        // Apply slide animation translation (invert dy for Core Image Y-up).
+        if anim.normalizedTranslation != .zero {
+            let tx = anim.normalizedTranslation.dx * canvasSize.width
+            let ty = -anim.normalizedTranslation.dy * canvasSize.height
+            rendered = rendered.transformed(by: CGAffineTransform(translationX: tx, y: ty))
+        }
+
+        // Apply opacity * fade multiplier via CIColorMatrix.
+        if effectiveAlpha < 0.999 {
+            rendered = applyAlpha(rendered, alpha: effectiveAlpha)
+        }
+
+        return rendered
+    }
+
+    /// Returns a deterministic cache key for layers whose source pixels do not change every frame
+    /// (`.text`, `.shape`, and non-animated `.image`), or `nil` for live/animated layers.
+    private func staticLayerCacheKey(
+        for layer: VideoLayer,
+        canvasSize: CGSize,
+        input: CompositorFrameInput
+    ) -> StaticLayerCacheKey? {
+        let sourceObjectID: ObjectIdentifier?
+        switch layer.sourceType {
+        case .text, .shape:
+            sourceObjectID = nil
+        case .image:
+            guard case .staticImage(let wrapped) = input.imageAssets[layer.id] else {
+                return nil
+            }
+            sourceObjectID = ObjectIdentifier(wrapped.image)
+        case .camera, .screenShare, .video:
+            return nil
+        }
+
+        return StaticLayerCacheKey(
+            canvasWidth: Int(canvasSize.width.rounded()),
+            canvasHeight: Int(canvasSize.height.rounded()),
+            sourceType: layer.sourceType,
+            frameX: Double(layer.frame.origin.x),
+            frameY: Double(layer.frame.origin.y),
+            frameW: Double(layer.frame.size.width),
+            frameH: Double(layer.frame.size.height),
+            cropInsets: layer.cropInsets.clamped(),
+            cornerRadius: Double(layer.cornerRadius),
+            borderWidth: Double(layer.borderWidth),
+            borderColorHex: layer.borderColorHex,
+            rotationDegrees: Double(layer.rotationDegrees),
+            shapeKind: layer.shapeKind,
+            chromaKey: layer.chromaKey,
+            dropShadow: layer.dropShadow,
+            sourceImageObjectID: sourceObjectID
+        )
+    }
+
+    private func lookupStaticLayerCache(layerID: UUID, key: StaticLayerCacheKey) -> CIImage? {
+        staticLayerCache.withLock { store in
+            if let entry = store.entriesByLayerID[layerID], entry.key == key {
+                store.hits &+= 1
+                return entry.image.image
+            }
+            store.misses &+= 1
+            return nil
+        }
+    }
+
+    /// Rasterizes a prepared static layer (including crop, corner-radius mask, border, rotation, chroma key,
+    /// and GPU drop shadow) into a single pre-rendered `CGImage`-backed `CIImage` so subsequent frames
+    /// skip rebuilding the filter chain and re-evaluating `CIGaussianBlur`.
+    private func rasterizeAndCacheStaticLayer(
+        _ prepared: CIImage,
+        layerID: UUID,
+        key: StaticLayerCacheKey
+    ) -> CIImage {
+        let rasterExtent = prepared.extent.integral
+        let cachedImage: CIImage
+        if !rasterExtent.isNull,
+           !rasterExtent.isInfinite,
+           !rasterExtent.isEmpty,
+           rasterExtent.width <= 8192,
+           rasterExtent.height <= 8192,
+           let cgImage = sharedContext.ciContext.createCGImage(prepared, from: rasterExtent) {
+            cachedImage = CIImage(cgImage: cgImage)
+                .transformed(by: CGAffineTransform(translationX: rasterExtent.minX, y: rasterExtent.minY))
+        } else {
+            cachedImage = prepared
+        }
+
+        let wrapped = SendableCIImage(image: cachedImage)
+        staticLayerCache.withLock { store in
+            if store.entriesByLayerID.count >= Self.maxUtilityCacheEntries,
+               store.entriesByLayerID[layerID] == nil {
+                store.entriesByLayerID.removeAll(keepingCapacity: true)
+            }
+            store.entriesByLayerID[layerID] = StaticLayerCacheEntry(key: key, image: wrapped)
+        }
+        return cachedImage
+    }
+
+    private func buildPreparedLayerImage(
+        _ layer: VideoLayer,
+        canvasSize: CGSize,
+        input: CompositorFrameInput
+    ) -> CIImage? {
         guard let sourceImage = resolveLayerImage(layer, input: input) else { return nil }
 
         // Convert normalized top-left UI rect -> Core Image bottom-left pixel rect.
@@ -416,18 +639,6 @@ public final class SceneCompositor: Sendable {
             rendered = applyLayerDropShadow(rendered, config: layer.dropShadow)
         }
 
-        // Apply slide animation translation (invert dy for Core Image Y-up).
-        if anim.normalizedTranslation != .zero {
-            let tx = anim.normalizedTranslation.dx * canvasSize.width
-            let ty = -anim.normalizedTranslation.dy * canvasSize.height
-            rendered = rendered.transformed(by: CGAffineTransform(translationX: tx, y: ty))
-        }
-
-        // Apply opacity * fade multiplier via CIColorMatrix.
-        if effectiveAlpha < 0.999 {
-            rendered = applyAlpha(rendered, alpha: effectiveAlpha)
-        }
-
         return rendered
     }
 
@@ -471,22 +682,8 @@ public final class SceneCompositor: Sendable {
             if layer.shapeKind == .circle {
                 let w = max(2, Int((layer.frame.width * 512).rounded()))
                 let h = max(2, Int((layer.frame.height * 512).rounded()))
-                let rect = CGRect(x: 0, y: 0, width: w, height: h)
-                let colorSpace = CGColorSpaceCreateDeviceRGB()
-                if let ctx = CGContext(
-                    data: nil,
-                    width: w,
-                    height: h,
-                    bitsPerComponent: 8,
-                    bytesPerRow: 0,
-                    space: colorSpace,
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                ) {
-                    ctx.setFillColor(red: srgb.redComponent, green: srgb.greenComponent, blue: srgb.blueComponent, alpha: srgb.alphaComponent)
-                    ctx.fillEllipse(in: rect)
-                    if let cg = ctx.makeImage() {
-                        return CIImage(cgImage: cg)
-                    }
+                if let cachedCircle = Self.makeCircleShapeImage(width: w, height: h, color: srgb) {
+                    return cachedCircle
                 }
             }
             return CIImage(color: ciColor)
@@ -909,9 +1106,62 @@ public final class SceneCompositor: Sendable {
         return filter.outputImage?.cropped(to: extent) ?? image
     }
 
+    private static func makeCircleShapeImage(width: Int, height: Int, color: NSColor) -> CIImage? {
+        let srgb = color.usingColorSpace(.sRGB) ?? color
+        let key = CircleShapeKey(
+            width: width,
+            height: height,
+            red255: Int((srgb.redComponent * 255.0).rounded()),
+            green255: Int((srgb.greenComponent * 255.0).rounded()),
+            blue255: Int((srgb.blueComponent * 255.0).rounded()),
+            alpha255: Int((srgb.alphaComponent * 255.0).rounded())
+        )
+        if let cached = circleShapeCache.withLock({ $0[key]?.image }) {
+            return cached
+        }
+
+        let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.setFillColor(
+            red: srgb.redComponent,
+            green: srgb.greenComponent,
+            blue: srgb.blueComponent,
+            alpha: srgb.alphaComponent
+        )
+        ctx.fillEllipse(in: rect)
+        guard let cg = ctx.makeImage() else { return nil }
+        let image = CIImage(cgImage: cg)
+        let wrapped = SendableCIImage(image: image)
+        circleShapeCache.withLock { map in
+            if map.count >= maxUtilityCacheEntries {
+                map.removeAll(keepingCapacity: true)
+            }
+            map[key] = wrapped
+        }
+        return image
+    }
+
     private static func makeRoundedRectMask(size: CGSize, cornerRadius: CGFloat) -> CIImage? {
         let w = max(2, Int(ceil(size.width)))
         let h = max(2, Int(ceil(size.height)))
+        let key = RoundedRectMaskKey(
+            width: w,
+            height: h,
+            radiusTenths: Int((cornerRadius * 10.0).rounded())
+        )
+        if let cached = roundedRectMaskCache.withLock({ $0[key]?.image }) {
+            return cached
+        }
+
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
             data: nil,
@@ -935,7 +1185,15 @@ public final class SceneCompositor: Sendable {
         ctx.fillPath()
 
         guard let cgImage = ctx.makeImage() else { return nil }
-        return CIImage(cgImage: cgImage)
+        let image = CIImage(cgImage: cgImage)
+        let wrapped = SendableCIImage(image: image)
+        roundedRectMaskCache.withLock { map in
+            if map.count >= maxUtilityCacheEntries {
+                map.removeAll(keepingCapacity: true)
+            }
+            map[key] = wrapped
+        }
+        return image
     }
 
     private static func makeBorderImage(
@@ -946,6 +1204,21 @@ public final class SceneCompositor: Sendable {
     ) -> CIImage? {
         let w = max(2, Int(ceil(size.width)))
         let h = max(2, Int(ceil(size.height)))
+        let srgb = color.usingColorSpace(.sRGB) ?? color
+        let key = BorderImageKey(
+            width: w,
+            height: h,
+            radiusTenths: Int((cornerRadius * 10.0).rounded()),
+            borderWidthTenths: Int((borderWidth * 10.0).rounded()),
+            red255: Int((srgb.redComponent * 255.0).rounded()),
+            green255: Int((srgb.greenComponent * 255.0).rounded()),
+            blue255: Int((srgb.blueComponent * 255.0).rounded()),
+            alpha255: Int((srgb.alphaComponent * 255.0).rounded())
+        )
+        if let cached = borderImageCache.withLock({ $0[key]?.image }) {
+            return cached
+        }
+
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
             data: nil,
@@ -962,7 +1235,6 @@ public final class SceneCompositor: Sendable {
         let rect = CGRect(x: inset, y: inset, width: max(1, CGFloat(w) - borderWidth), height: max(1, CGFloat(h) - borderWidth))
         let r = max(0, min(cornerRadius, min(rect.width, rect.height) * 0.5))
         let path = CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
-        let srgb = color.usingColorSpace(.sRGB) ?? color
         ctx.setStrokeColor(
             red: srgb.redComponent,
             green: srgb.greenComponent,
@@ -974,7 +1246,15 @@ public final class SceneCompositor: Sendable {
         ctx.strokePath()
 
         guard let cgImage = ctx.makeImage() else { return nil }
-        return CIImage(cgImage: cgImage)
+        let image = CIImage(cgImage: cgImage)
+        let wrapped = SendableCIImage(image: image)
+        borderImageCache.withLock { map in
+            if map.count >= maxUtilityCacheEntries {
+                map.removeAll(keepingCapacity: true)
+            }
+            map[key] = wrapped
+        }
+        return image
     }
 
     // MARK: - CVPixelBufferPool
@@ -1067,7 +1347,7 @@ public final class SceneCompositor: Sendable {
     private static func createPixelBufferPool(for resolution: VideoResolution) throws -> CVPixelBufferPool {
         let size = resolution.pixelSize
         let poolAttributes: [CFString: Any] = [
-            kCVPixelBufferPoolMinimumBufferCountKey: 6
+            kCVPixelBufferPoolMinimumBufferCountKey: 10
         ]
         let pixelBufferAttributes: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: Int(kCVPixelFormatType_32BGRA),

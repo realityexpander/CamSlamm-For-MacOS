@@ -1,9 +1,9 @@
 # CamSlamm — Product & Technical Specification (v4)
 
-> **Status:** Implemented and shipping through **Build 54 (`v0.1.1`)** on `main` (CI + App Store Connect release pipeline active).
+> **Status:** Implemented and shipping through **Build 59 (`v0.1.1`)** on `main` (CI + App Store Connect release pipeline active).
 > **Supersedes:** [`docs/SPEC_v3.md`](SPEC_v3.md) (v3), [`docs/SPEC_v2.md`](SPEC_v2.md) (v2), and v1 PDF.
 > **User Guide:** [`docs/USER_DOCS.html`](USER_DOCS.html) (published at `https://realityexpander.github.io/CamSlamm-For-MacOS/USER_DOCS.html`, linked from **Help → CamSlamm Help**).
-> **Updated:** December 31, 2026
+> **Updated:** January 1, 2027
 
 ---
 
@@ -363,6 +363,7 @@ All persisted models implement backward-compatible `Codable` (`decodeIfPresent` 
 - [x] **Build 56:** Custom `TransitionEasing.custom(CubicBezierCurve)` (`Custom - Cubic-Bezier (A, B, C, D)`), interactive 2-handle **`CubicBezierCurveEditorSheet`** (gear button next to Transition Curve menu, overshoot/anticipation graph + 4 numeric inputs + live Car preview), global named **`TransitionCurvePreset`** persistence (`Save / Rename / Delete`), and portable `.camslammcurve` file import/export.
 - [x] **Build 57:** UUID-safe **`LayerActionConfig`** on `VideoLayer`, Compositing row `dock.arrow.down.rectangle` icon + sticky **`LayerActionsSettingsWindowView`** panel (`CamSlammWindowID.layerActions`, `Transition missing.` warning banner), canvas Option-click (without selecting), runtime triggers (Option-Click, Scene Opened/Exited after transitions, End of In/Out Transition, End of Movie/GIF Playback), 8-hop loop protection, and global **`⌘.`** Stop All Actions, Transitions & Recent Sound Effect.
 - [x] **Build 58:** Zero-lag scrubbable **`TransitionScrubProgressBar`** synced directly to display refresh rate in both Layer Transitions (In/Out & Custom Curve Editor) and Scene Transitions panels; `FloatingPanelManager.isPanelVisible(_:)`, `didBecomeKeyNotification` handler re-registration, `Unapplied edits` header indicator, and deferred main-actor Apply/Discard prompting when switching layers in Layer Transitions & Layer Actions.
+- [x] **Build 59 (Experimental Performance & Compositing FPS Optimization):** Zero-copy `IOSurface` → `CALayer` preview surface (**`LivePreviewSurfaceController`** + **`LivePreviewLayerView`**, eliminating 60fps `CIContext.createCGImage` GPU→CPU readbacks and 60fps SwiftUI `LiveCanvasView`/`OverlayHandleBox` diffing, plus window-occlusion frame skipping); `autoreleasepool` per 60fps render tick; single shared Metal `CIContext` (`SharedCompositorContext`) across live & preview compositors; pre-rasterized static layer bitmap cache (`.text`, `.shape`, static `.image` with baked crop, corner radius, border, rotation, chroma key & drop shadow) + bounded caches for rounded-rect masks, borders, and circle shapes; dirty-tracked idle GPU skipping for static compositions with cached `CVPixelBuffer` reuse during static recording (`CompositorPerformanceMetrics`).
 
 ### Explicitly Out of Scope (Current Release)
 - Live RTMP streaming, Interview Mode remote guests, transparent HTML web widgets, 3D perspective transforms, and live YouTube Chat/Comments.
@@ -383,6 +384,7 @@ All persisted models implement backward-compatible `Codable` (`decodeIfPresent` 
   - [`CamSlamm/App/FloatingPanelManager.swift`](../CamSlamm/App/FloatingPanelManager.swift) — `NonEscClosablePanel` & floating panel lifecycle (`showPanel`, `setPanelTitle`, `setShouldCloseHandler`, `setKeyDownHandler`)
   - [`CamSlamm/Models/CamSlammModels.swift`](../CamSlamm/Models/CamSlammModels.swift) — All `Codable` models (always use `decodeIfPresent` for new properties!)
   - [`CamSlamm/UI/MainStudioWindowView.swift`](../CamSlamm/UI/MainStudioWindowView.swift) — Main window toolbar, live canvas, crop/resize handles, canvas context menu, bottom profiles menu
+  - [`CamSlamm/UI/LivePreviewLayerView.swift`](../CamSlamm/UI/LivePreviewLayerView.swift) — Zero-copy `IOSurface` `CALayer` preview surface & `LivePreviewSurfaceController`
   - [`CamSlamm/UI/AuxiliaryWindows.swift`](../CamSlamm/UI/AuxiliaryWindows.swift) — Scenes, Compositing, Sound Levels, Sound Effects, Camera Switcher, Camera Effects, and all sticky floating settings panels
   - [`CamSlamm/UI/UploadQueueAndPreferencesViews.swift`](../CamSlamm/UI/UploadQueueAndPreferencesViews.swift) — Upload Queue, AI Draft Editor, Auto-Thumbnail Prompt Editor, Preferences, Profile Info
   - [`CamSlamm/Services/AppUpdateChecker.swift`](../CamSlamm/Services/AppUpdateChecker.swift) — Mac App Store / TestFlight update checker

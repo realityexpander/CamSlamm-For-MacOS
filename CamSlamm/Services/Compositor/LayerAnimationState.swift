@@ -361,11 +361,24 @@ public final class LayerAnimationTracker: Sendable {
     private struct Storage: Sendable {
         var states: [UUID: LayerAnimationState] = [:]
         var onTransitionCompleted: (@Sendable (LayerTransitionCompletionEvent) -> Void)?
+        var revision: UInt64 = 0
     }
 
     private let storage = OSAllocatedUnfairLock(initialState: Storage())
 
     public init() {}
+
+    /// Monotonically incremented whenever animation state is externally mutated (replay, cancel, prune, reset).
+    public var revision: UInt64 {
+        storage.withLock { $0.revision }
+    }
+
+    /// Returns `true` if any tracked layer is currently mid-enter or mid-exit transition.
+    public var hasActiveAnimations: Bool {
+        storage.withLock { store in
+            store.states.values.contains(where: \.isAnimating)
+        }
+    }
 
     /// Registers a thread-safe callback fired whenever a layer completes an In or Out transition.
     public func setOnTransitionCompleted(_ handler: (@Sendable (LayerTransitionCompletionEvent) -> Void)?) {
@@ -405,6 +418,7 @@ public final class LayerAnimationTracker: Sendable {
             var state = store.states[layerID] ?? LayerAnimationState(initiallyVisible: true)
             state.replayEnter(at: now, enterTransition: enterTransition)
             store.states[layerID] = state
+            store.revision &+= 1
         }
     }
 
@@ -414,6 +428,7 @@ public final class LayerAnimationTracker: Sendable {
             for key in store.states.keys {
                 store.states[key]?.cancel()
             }
+            store.revision &+= 1
         }
     }
 
@@ -421,11 +436,15 @@ public final class LayerAnimationTracker: Sendable {
     public func prune(keeping layerIDs: Set<UUID>) {
         storage.withLock { store in
             store.states = store.states.filter { layerIDs.contains($0.key) }
+            store.revision &+= 1
         }
     }
 
     public func reset() {
-        storage.withLock { $0.states.removeAll() }
+        storage.withLock { store in
+            store.states.removeAll()
+            store.revision &+= 1
+        }
     }
 }
 

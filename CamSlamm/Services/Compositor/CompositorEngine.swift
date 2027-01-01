@@ -46,19 +46,64 @@ public enum StillExportError: Error, Sendable {
     case imageEncodingFailed
 }
 
+/// Snapshot of compositor render-loop efficiency metrics (for diagnostics and unit testing).
+public struct CompositorPerformanceMetrics: Equatable, Sendable {
+    public let renderedLiveFrameCount: UInt64
+    public let reusedStaticLiveFrameCount: UInt64
+    public let skippedIdleTickCount: UInt64
+    public let lastRenderDurationMs: Double
+
+    public init(
+        renderedLiveFrameCount: UInt64 = 0,
+        reusedStaticLiveFrameCount: UInt64 = 0,
+        skippedIdleTickCount: UInt64 = 0,
+        lastRenderDurationMs: Double = 0
+    ) {
+        self.renderedLiveFrameCount = renderedLiveFrameCount
+        self.reusedStaticLiveFrameCount = reusedStaticLiveFrameCount
+        self.skippedIdleTickCount = skippedIdleTickCount
+        self.lastRenderDurationMs = lastRenderDurationMs
+    }
+}
+
 /// Drives the 60fps (1080p60) or 30fps (4K30) GPU compositing loop off the main thread,
 /// pulling live frames from Module 1 capture/layer loaders and feeding both UI preview and `RecordingEngine`.
 public final class CompositorEngine: Sendable {
+    private struct RenderSignature: Equatable, Sendable {
+        let planRevision: UInt64
+        let imageLoaderRevision: UInt64
+        let videoLoaderRevision: UInt64
+        let liveAnimRevision: UInt64
+        let previewAnimRevision: UInt64
+    }
+
     private struct EngineState: @unchecked Sendable {
         var plan: CompositorRenderPlan?
+        var planRevision: UInt64 = 0
+        var isRecording: Bool = false
         var timer: DispatchSourceTimer?
         var isRunning: Bool = false
         var activeFPS: Int32 = 60
         var startTime: TimeInterval = Date().timeIntervalSinceReferenceDate
         var onLiveFrame: (@Sendable (SendablePixelBuffer) -> Void)?
         var onPreviewFrame: (@Sendable (SendablePixelBuffer) -> Void)?
+
+        // Static-composition caching & idle-skip state
+        var lastLiveSignature: RenderSignature?
+        var lastPreviewSignature: RenderSignature?
+        var wasLiveDynamic: Bool = false
+        var wasPreviewDynamic: Bool = false
+        var cachedLiveFrame: SendablePixelBuffer?
+        var cachedPreviewFrame: SendablePixelBuffer?
+
+        // Telemetry counters
+        var renderedLiveFrameCount: UInt64 = 0
+        var reusedStaticLiveFrameCount: UInt64 = 0
+        var skippedIdleTickCount: UInt64 = 0
+        var lastRenderDurationMs: Double = 0
     }
 
+    public let sharedContext: SharedCompositorContext
     public let liveCompositor: SceneCompositor
     public let previewCompositor: SceneCompositor
     public let cameraFrameStore: LatestFrameStore<String, SendablePixelBuffer>
@@ -86,8 +131,30 @@ public final class CompositorEngine: Sendable {
         self.screenFrameStore = screenFrameStore
         self.imageLoader = imageLoader
         self.videoLoader = videoLoader
-        self.liveCompositor = SceneCompositor(textRenderer: textRenderer, animationTracker: LayerAnimationTracker())
-        self.previewCompositor = SceneCompositor(textRenderer: textRenderer, animationTracker: LayerAnimationTracker())
+        let shared = SharedCompositorContext()
+        self.sharedContext = shared
+        self.liveCompositor = SceneCompositor(
+            textRenderer: textRenderer,
+            animationTracker: LayerAnimationTracker(),
+            sharedContext: shared
+        )
+        self.previewCompositor = SceneCompositor(
+            textRenderer: textRenderer,
+            animationTracker: LayerAnimationTracker(),
+            sharedContext: shared
+        )
+    }
+
+    /// Snapshot of render-loop frame counts, static-frame reuse, idle skips, and last frame duration.
+    public var performanceMetrics: CompositorPerformanceMetrics {
+        state.withLock { st in
+            CompositorPerformanceMetrics(
+                renderedLiveFrameCount: st.renderedLiveFrameCount,
+                reusedStaticLiveFrameCount: st.reusedStaticLiveFrameCount,
+                skippedIdleTickCount: st.skippedIdleTickCount,
+                lastRenderDurationMs: st.lastRenderDurationMs
+            )
+        }
     }
 
     public func setCallbacks(
@@ -97,6 +164,23 @@ public final class CompositorEngine: Sendable {
         state.withLock { st in
             st.onLiveFrame = onLiveFrame
             st.onPreviewFrame = onPreviewFrame
+            st.lastLiveSignature = nil
+            st.lastPreviewSignature = nil
+        }
+    }
+
+    /// Marks the active composition dirty so the next tick renders fresh GPU frames even if the scene is static.
+    public func markDirty() {
+        state.withLock { st in
+            st.planRevision &+= 1
+        }
+    }
+
+    /// Informs the compositor whether recording is actively encoding frames so static scenes reuse
+    /// their cached `CVPixelBuffer` at steady CFR while recording, and idle-skip when not recording.
+    public func setRecordingActive(_ active: Bool) {
+        state.withLock { st in
+            st.isRecording = active
         }
     }
 
@@ -104,6 +188,7 @@ public final class CompositorEngine: Sendable {
         let shouldReschedule: Bool = state.withLock { st in
             let fpsChanged = st.isRunning && st.activeFPS != plan.resolution.frameRate
             st.plan = plan
+            st.planRevision &+= 1
             if fpsChanged {
                 st.activeFPS = plan.resolution.frameRate
             }
@@ -139,65 +224,242 @@ public final class CompositorEngine: Sendable {
     }
 
     /// Executes a single compositing tick synchronously (useful for deterministic testing as well as timer ticks).
+    /// Wrapped in an `autoreleasepool` so transient `CIFilter`/`CIVector`/`CIImage`/`CGImage` objects are
+    /// reclaimed every frame instead of accumulating on the GCD render thread over time.
     public func renderTick(
         now: TimeInterval = Date().timeIntervalSinceReferenceDate,
         hostTime: CMTime = CMClockGetTime(CMClockGetHostTimeClock())
     ) {
-        let snapshot: (plan: CompositorRenderPlan, elapsed: TimeInterval, onLive: (@Sendable (SendablePixelBuffer) -> Void)?, onPreview: (@Sendable (SendablePixelBuffer) -> Void)?)? = state.withLock { st in
+        autoreleasepool {
+            performRenderTick(now: now, hostTime: hostTime)
+        }
+    }
+
+    private func performRenderTick(now: TimeInterval, hostTime: CMTime) {
+        let currentImageRev = imageLoader.revision
+        let currentVideoRev = videoLoader.revision
+        let currentLiveAnimRev = liveCompositor.animationTracker.revision
+        let currentPreviewAnimRev = previewCompositor.animationTracker.revision
+
+        struct TickSnapshot {
+            let plan: CompositorRenderPlan
+            let elapsed: TimeInterval
+            let isRecording: Bool
+            let signature: RenderSignature
+            let lastLiveSignature: RenderSignature?
+            let lastPreviewSignature: RenderSignature?
+            let wasLiveDynamic: Bool
+            let wasPreviewDynamic: Bool
+            let cachedLiveFrame: SendablePixelBuffer?
+            let cachedPreviewFrame: SendablePixelBuffer?
+            let onLive: (@Sendable (SendablePixelBuffer) -> Void)?
+            let onPreview: (@Sendable (SendablePixelBuffer) -> Void)?
+        }
+
+        let snapshot: TickSnapshot? = state.withLock { st in
             guard let plan = st.plan else { return nil }
             let elapsed = max(0, now - st.startTime)
-            return (plan, elapsed, st.onLiveFrame, st.onPreviewFrame)
+            let sig = RenderSignature(
+                planRevision: st.planRevision,
+                imageLoaderRevision: currentImageRev,
+                videoLoaderRevision: currentVideoRev,
+                liveAnimRevision: currentLiveAnimRev,
+                previewAnimRevision: currentPreviewAnimRev
+            )
+            return TickSnapshot(
+                plan: plan,
+                elapsed: elapsed,
+                isRecording: st.isRecording,
+                signature: sig,
+                lastLiveSignature: st.lastLiveSignature,
+                lastPreviewSignature: st.lastPreviewSignature,
+                wasLiveDynamic: st.wasLiveDynamic,
+                wasPreviewDynamic: st.wasPreviewDynamic,
+                cachedLiveFrame: st.cachedLiveFrame,
+                cachedPreviewFrame: st.cachedPreviewFrame,
+                onLive: st.onLiveFrame,
+                onPreview: st.onPreviewFrame
+            )
         }
 
         guard let snapshot else { return }
         let plan = snapshot.plan
 
-        let liveInput = gatherFrameInput(
-            for: plan.liveScene,
-            outgoingScene: plan.crossDissolve?.outgoingScene,
-            globalLayers: plan.globalLayers,
-            cameraEffects: plan.cameraEffects,
-            elapsedTime: snapshot.elapsed,
-            currentTime: now
-        )
-        guard let liveFrame = try? liveCompositor.renderFrame(
+        let liveDynamicNow = isSceneDynamic(
             scene: plan.liveScene,
             globalLayers: plan.globalLayers,
-            resolution: plan.resolution,
-            input: liveInput,
             crossDissolve: plan.crossDissolve,
-            hostTime: hostTime
-        ) else {
+            compositor: liveCompositor,
+            now: now
+        )
+        let canSkipLiveGPU = !liveDynamicNow
+            && !snapshot.wasLiveDynamic
+            && snapshot.signature == snapshot.lastLiveSignature
+            && snapshot.cachedLiveFrame != nil
+
+        let inPreviewMode = plan.isPreviewMode && plan.stagedScene != nil
+
+        // Fast path: static composition with no changes and not in split preview mode.
+        if canSkipLiveGPU && !inPreviewMode, let cached = snapshot.cachedLiveFrame {
+            if snapshot.isRecording {
+                let restamped = SendablePixelBuffer(pixelBuffer: cached.pixelBuffer, hostTime: hostTime)
+                state.withLock { $0.reusedStaticLiveFrameCount &+= 1 }
+                snapshot.onLive?(restamped)
+            } else {
+                state.withLock { $0.skippedIdleTickCount &+= 1 }
+            }
             return
         }
 
-        outputFrames.update(liveFrame, for: Self.liveOutputKey)
-        snapshot.onLive?(liveFrame)
+        // 1. Live scene render (or static-frame reuse during Preview Mode).
+        var liveFrameToDisplay: SendablePixelBuffer?
+        var didRenderLive = false
 
-        if plan.isPreviewMode, let staged = plan.stagedScene {
-            let previewGlobals = plan.stagedGlobalLayers ?? plan.globalLayers
-            let previewInput = gatherFrameInput(
-                for: staged,
-                outgoingScene: nil,
-                globalLayers: previewGlobals,
-                cameraEffects: plan.stagedCameraEffects ?? plan.cameraEffects,
+        if canSkipLiveGPU, let cached = snapshot.cachedLiveFrame {
+            liveFrameToDisplay = cached
+            if snapshot.isRecording {
+                let restamped = SendablePixelBuffer(pixelBuffer: cached.pixelBuffer, hostTime: hostTime)
+                state.withLock { $0.reusedStaticLiveFrameCount &+= 1 }
+                snapshot.onLive?(restamped)
+            }
+        } else {
+            let startClock = CFAbsoluteTimeGetCurrent()
+            let liveInput = gatherFrameInput(
+                for: plan.liveScene,
+                outgoingScene: plan.crossDissolve?.outgoingScene,
+                globalLayers: plan.globalLayers,
+                cameraEffects: plan.cameraEffects,
                 elapsedTime: snapshot.elapsed,
                 currentTime: now
             )
-            if let previewFrame = try? previewCompositor.renderFrame(
+            guard let liveFrame = try? liveCompositor.renderFrame(
+                scene: plan.liveScene,
+                globalLayers: plan.globalLayers,
+                resolution: plan.resolution,
+                input: liveInput,
+                crossDissolve: plan.crossDissolve,
+                hostTime: hostTime
+            ) else {
+                return
+            }
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - startClock) * 1000.0
+            let postRenderLiveDynamic = liveDynamicNow || liveCompositor.animationTracker.hasActiveAnimations
+
+            state.withLock { st in
+                st.cachedLiveFrame = liveFrame
+                st.lastLiveSignature = snapshot.signature
+                st.wasLiveDynamic = postRenderLiveDynamic
+                st.renderedLiveFrameCount &+= 1
+                st.lastRenderDurationMs = elapsedMs
+            }
+
+            outputFrames.update(liveFrame, for: Self.liveOutputKey)
+            snapshot.onLive?(liveFrame)
+            liveFrameToDisplay = liveFrame
+            didRenderLive = true
+        }
+
+        // 2. Preview output (either staged Preview Mode scene or mirroring the live frame).
+        if plan.isPreviewMode, let staged = plan.stagedScene {
+            let previewGlobals = plan.stagedGlobalLayers ?? plan.globalLayers
+            let previewDynamicNow = isSceneDynamic(
                 scene: staged,
                 globalLayers: previewGlobals,
-                resolution: plan.resolution,
-                input: previewInput,
                 crossDissolve: nil,
-                hostTime: hostTime
-            ) {
-                outputFrames.update(previewFrame, for: Self.previewOutputKey)
-                snapshot.onPreview?(previewFrame)
+                compositor: previewCompositor,
+                now: now
+            )
+            let canSkipPreviewGPU = !previewDynamicNow
+                && !snapshot.wasPreviewDynamic
+                && snapshot.signature == snapshot.lastPreviewSignature
+                && snapshot.cachedPreviewFrame != nil
+
+            if canSkipPreviewGPU {
+                if !didRenderLive && !snapshot.isRecording {
+                    state.withLock { $0.skippedIdleTickCount &+= 1 }
+                }
+            } else {
+                let previewInput = gatherFrameInput(
+                    for: staged,
+                    outgoingScene: nil,
+                    globalLayers: previewGlobals,
+                    cameraEffects: plan.stagedCameraEffects ?? plan.cameraEffects,
+                    elapsedTime: snapshot.elapsed,
+                    currentTime: now
+                )
+                if let previewFrame = try? previewCompositor.renderFrame(
+                    scene: staged,
+                    globalLayers: previewGlobals,
+                    resolution: plan.resolution,
+                    input: previewInput,
+                    crossDissolve: nil,
+                    hostTime: hostTime
+                ) {
+                    let postRenderPreviewDynamic = previewDynamicNow || previewCompositor.animationTracker.hasActiveAnimations
+                    state.withLock { st in
+                        st.cachedPreviewFrame = previewFrame
+                        st.lastPreviewSignature = snapshot.signature
+                        st.wasPreviewDynamic = postRenderPreviewDynamic
+                    }
+                    outputFrames.update(previewFrame, for: Self.previewOutputKey)
+                    snapshot.onPreview?(previewFrame)
+                }
             }
-        } else {
+        } else if let liveFrame = liveFrameToDisplay, didRenderLive {
             outputFrames.update(liveFrame, for: Self.previewOutputKey)
             snapshot.onPreview?(liveFrame)
+        }
+    }
+
+    /// Returns `true` if `scene` + `globalLayers` has any live/animated media or active transition
+    /// requiring continuous per-tick GPU rendering. Purely static compositions (Blank, or Composite
+    /// scenes containing only Text, Shapes, static Images, paused Videos, or paused GIFs) return `false`.
+    private func isSceneDynamic(
+        scene: Scene,
+        globalLayers: [VideoLayer],
+        crossDissolve: SceneCrossDissolveState?,
+        compositor: SceneCompositor,
+        now: TimeInterval
+    ) -> Bool {
+        if let dissolve = crossDissolve, dissolve.progress(at: now) < 1.0 {
+            return true
+        }
+        if compositor.animationTracker.hasActiveAnimations {
+            return true
+        }
+
+        switch scene.sourceMode {
+        case .camera, .screenShare:
+            return true
+        case .blank:
+            return false
+        case .videoFile:
+            if videoLoader.isActivelyPlaying(layerID: scene.id) {
+                return true
+            }
+            for layer in scene.layers where layer.isVisible {
+                if isLayerDynamic(layer) { return true }
+            }
+            for layer in globalLayers where layer.isVisible {
+                if isLayerDynamic(layer) { return true }
+            }
+            return false
+        }
+    }
+
+    private func isLayerDynamic(_ layer: VideoLayer) -> Bool {
+        switch layer.sourceType {
+        case .camera, .screenShare:
+            return true
+        case .video:
+            return videoLoader.isActivelyPlaying(layerID: layer.id)
+        case .image:
+            guard let asset = imageLoader.cachedAsset(for: layer.id), asset.isAnimatedGIF else {
+                return false
+            }
+            return imageLoader.gifPlaybackStatus(for: layer.id) == .playing
+        case .text, .shape:
+            return false
         }
     }
 
