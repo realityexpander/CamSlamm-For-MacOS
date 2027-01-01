@@ -2593,10 +2593,10 @@ public struct SoundEffectHotkey: Codable, Hashable, Sendable {
 
     public var displayString: String {
         var prefix = ""
-        if (modifierMask & Self.controlBit) != 0 { prefix += "⌃" }
+        if (modifierMask & Self.commandBit) != 0 { prefix += "⌘" }
         if (modifierMask & Self.optionBit) != 0 { prefix += "⌥" }
         if (modifierMask & Self.shiftBit) != 0 { prefix += "⇧" }
-        if (modifierMask & Self.commandBit) != 0 { prefix += "⌘" }
+        if (modifierMask & Self.controlBit) != 0 { prefix += "⌃" }
         return prefix + keyLabel
     }
 

@@ -736,7 +736,7 @@ private struct UploadQueueItemInspector: View {
                             } label: {
                                 HStack(spacing: 6) {
                                     Text("Transcribe & Draft Metadata")
-                                    Text("⇧⌘T")
+                                    Text("⌘⇧T")
                                         .font(.caption.weight(.semibold))
                                         .opacity(0.75)
                                 }

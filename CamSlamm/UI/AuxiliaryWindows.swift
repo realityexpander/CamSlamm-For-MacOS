@@ -2160,7 +2160,7 @@ public struct OverlaysWindowView: View {
                         } label: {
                             Image(systemName: "video.fill")
                         }
-                        .help("Add Camera Picture-in-Picture (⇧⌘P)")
+                        .help("Add Camera Picture-in-Picture (⌘⇧P)")
 
                         Button {
                             desktopPickerRequest = DesktopPickerRequest(
@@ -5150,7 +5150,7 @@ public struct TextSettingsWindowView: View {
                 } label: {
                     Label("Emoji & Symbols", systemImage: "face.smiling")
                 }
-                .help("Open macOS Emoji & Symbols (⌃⌘Space)")
+                .help("Open macOS Emoji & Symbols (⌘⌃Space)")
             }
 
             // Row 2: Selection Formatting Bar (Size, B/I/U/S, Color, Alignment)
@@ -7327,7 +7327,7 @@ public struct CameraSwitcherWindowView: View {
                 .buttonStyle(.bordered)
                 .help("Refresh Connected Cameras")
 
-                Button("Split Screen All (⌥⌘A)") {
+                Button("Split Screen All (⌘⌥A)") {
                     appState.selectAllCamerasSplitScreen()
                 }
                 .disabled(appState.cameraManager.availableCameras.count < 2)

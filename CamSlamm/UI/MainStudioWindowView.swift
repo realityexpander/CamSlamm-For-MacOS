@@ -99,13 +99,13 @@ public struct MainStudioWindowView: View {
 
             // Top Right: Panel toggle buttons matching Ecamm's toolbar order
             HStack(spacing: 6) {
-                toolbarPanelButton(icon: "rectangle.stack", help: "Scenes (⌥⌘[)", id: CamSlammWindowID.scenes)
+                toolbarPanelButton(icon: "rectangle.stack", help: "Scenes (⌘⌥[)", id: CamSlammWindowID.scenes)
                 toolbarPanelButton(icon: "waveform", help: "Sound Levels (⌘')", id: CamSlammWindowID.soundLevels)
                 toolbarPanelButton(icon: "music.note.list", help: "Sound Effects (⌘=)", id: CamSlammWindowID.soundEffects)
-                toolbarPanelButton(icon: "square.3.layers.3d", help: "Compositing (⌥⌘])", id: CamSlammWindowID.overlays)
-                toolbarPanelButton(icon: "video.fill", help: "Camera Switcher (⇧⌘;)", id: CamSlammWindowID.cameraSwitcher)
+                toolbarPanelButton(icon: "square.3.layers.3d", help: "Compositing (⌘⌥])", id: CamSlammWindowID.overlays)
+                toolbarPanelButton(icon: "video.fill", help: "Camera Switcher (⌘⇧;)", id: CamSlammWindowID.cameraSwitcher)
                 toolbarPanelButton(icon: "camera.filters", help: "Camera Effects (⌘;)", id: CamSlammWindowID.cameraEffects)
-                toolbarPanelButton(icon: "tray.and.arrow.up", help: "Upload Queue (⇧⌘U)", id: CamSlammWindowID.uploadQueue)
+                toolbarPanelButton(icon: "tray.and.arrow.up", help: "Upload Queue (⌘⇧U)", id: CamSlammWindowID.uploadQueue)
                 toolbarPanelButton(icon: "gearshape", help: "Preferences (⌘,)", id: CamSlammWindowID.preferences)
             }
         }
@@ -133,33 +133,38 @@ public struct MainStudioWindowView: View {
 
     private var bottomControlBar: some View {
         HStack(spacing: 14) {
-            // Record / Stop button
+            // Record / Stop button (default button background so the red record dot stays crisp and visible)
             Button {
                 appState.toggleRecording()
             } label: {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(appState.recordingSnapshot.state == .idle ? Color.red : Color.white)
+                        .fill(appState.recordingSnapshot.state == .idle ? Color.red : Color.primary)
                         .frame(width: 10, height: 10)
                     Text(appState.recordingSnapshot.state == .idle ? "Record" : "Stop")
                         .fontWeight(.semibold)
+                    Text("⌘⌥⇧N")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(appState.recordingSnapshot.state == .idle ? .red : .gray)
-            .help("Start / Stop Recording (⌥⇧⌘N)")
+            .buttonStyle(.bordered)
+            .help("Start / Stop Recording (⌘⌥⇧N)")
 
             // Pause / Resume button (active while recording)
             if appState.recordingSnapshot.state == .recording || appState.recordingSnapshot.state == .paused {
                 Button {
                     appState.togglePauseRecording()
                 } label: {
-                    Label(
-                        appState.recordingSnapshot.state == .paused ? "Resume" : "Pause",
-                        systemImage: appState.recordingSnapshot.state == .paused ? "play.fill" : "pause.fill"
-                    )
+                    HStack(spacing: 6) {
+                        Image(systemName: appState.recordingSnapshot.state == .paused ? "play.fill" : "pause.fill")
+                        Text(appState.recordingSnapshot.state == .paused ? "Resume" : "Pause")
+                        Text("⌘P")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .buttonStyle(.bordered)
                 .help("Pause / Resume Recording (⌘P)")

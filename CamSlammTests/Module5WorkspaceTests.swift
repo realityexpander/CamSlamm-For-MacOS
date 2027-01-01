@@ -1159,7 +1159,7 @@ final class Module5WorkspaceTests: XCTestCase {
         let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
 
         // 1. Default Scene 1 gets ⌘⌥1, subsequent scenes increment 2..9, 0 and stop at 0
-        XCTAssertEqual(state.activeProfile.scenes.first?.hotkey?.displayString, "⌥⌘1")
+        XCTAssertEqual(state.activeProfile.scenes.first?.hotkey?.displayString, "⌘⌥1")
         for _ in 0..<10 {
             state.createEmptyScene()
         }
@@ -1203,7 +1203,7 @@ final class Module5WorkspaceTests: XCTestCase {
         )
         let builtInConflict = state.setSceneHotkey(id: scene2.id, hotkey: builtInCmdW, overrideConflict: true)
         XCTAssertEqual(builtInConflict, .builtIn(description: "Close Window"))
-        XCTAssertEqual(state.activeProfile.scenes.first(where: { $0.id == scene2.id })?.hotkey?.displayString, "⌥⌘2")
+        XCTAssertEqual(state.activeProfile.scenes.first(where: { $0.id == scene2.id })?.hotkey?.displayString, "⌘⌥2")
 
         // Conflict with another scene (scene1 holds ⌘⌥1)
         let cmdOpt1 = try XCTUnwrap(SoundEffectHotkey.defaultSceneNumberHotkeys.first)
@@ -3349,6 +3349,39 @@ final class Module5WorkspaceTests: XCTestCase {
         state.setGlobalMetadataDraftPrompt(BYOKMetadataDrafter.defaultMetadataPromptTemplate)
         XCTAssertNil(state.globalMetadataDraftPrompt)
         XCTAssertEqual(state.effectiveMetadataDraftPrompt, BYOKMetadataDrafter.defaultMetadataPromptTemplate)
+    }
+
+    func testBuild63KeyboardShortcutOrderStandardization() {
+        let cmd = SoundEffectHotkey.commandBit
+        let opt = SoundEffectHotkey.optionBit
+        let shift = SoundEffectHotkey.shiftBit
+        let ctrl = SoundEffectHotkey.controlBit
+
+        // Canonical order: Command (⌘) -> Option (⌥) -> Shift (⇧) -> Control (⌃) -> Character
+        XCTAssertEqual(
+            SoundEffectHotkey(keyCode: 45, modifierMask: ctrl | shift | opt | cmd, keyLabel: "N").displayString,
+            "⌘⌥⇧⌃N"
+        )
+        XCTAssertEqual(
+            SoundEffectHotkey(keyCode: 45, modifierMask: opt | shift | cmd, keyLabel: "N").displayString,
+            "⌘⌥⇧N"
+        )
+        XCTAssertEqual(
+            SoundEffectHotkey(keyCode: 17, modifierMask: shift | cmd, keyLabel: "T").displayString,
+            "⌘⇧T"
+        )
+        XCTAssertEqual(
+            SoundEffectHotkey(keyCode: 33, modifierMask: opt | cmd, keyLabel: "[").displayString,
+            "⌘⌥["
+        )
+        XCTAssertEqual(
+            SoundEffectHotkey(keyCode: 49, modifierMask: ctrl | cmd, keyLabel: "Space").displayString,
+            "⌘⌃Space"
+        )
+        XCTAssertEqual(
+            SoundEffectHotkey(keyCode: 4, modifierMask: ctrl | opt, keyLabel: "H").displayString,
+            "⌥⌃H"
+        )
     }
 }
 
