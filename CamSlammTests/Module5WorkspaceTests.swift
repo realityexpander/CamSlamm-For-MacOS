@@ -3416,26 +3416,24 @@ final class Module5WorkspaceTests: XCTestCase {
         state.setSourceMode(.videoFile)
 
         // Add 3 layers in Composite mode (2 unlocked, 1 locked)
-        let layer1 = VideoLayer(
-            name: "Box 1",
-            sourceType: .shape(fillColorHex: "#FF0000FF"),
-            frame: CGRect(x: 0.10, y: 0.10, width: 0.20, height: 0.20),
-            zIndex: 1
-        )
-        let layer2 = VideoLayer(
-            name: "Box 2",
-            sourceType: .shape(fillColorHex: "#00FF00FF"),
-            frame: CGRect(x: 0.40, y: 0.30, width: 0.25, height: 0.25),
-            zIndex: 2
-        )
-        let layer3 = VideoLayer(
-            name: "Locked Box",
-            sourceType: .shape(fillColorHex: "#0000FFFF"),
-            frame: CGRect(x: 0.70, y: 0.60, width: 0.15, height: 0.15),
-            zIndex: 3,
-            isLocked: true
-        )
-        state.editableScene.layers = [layer1, layer2, layer3]
+        state.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
+        var layer1 = state.selectedLayer!
+        layer1.name = "Box 1"
+        layer1.frame = CGRect(x: 0.10, y: 0.10, width: 0.20, height: 0.20)
+        state.updateLayer(layer1, scope: .scene, persist: false)
+
+        state.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
+        var layer2 = state.selectedLayer!
+        layer2.name = "Box 2"
+        layer2.frame = CGRect(x: 0.40, y: 0.30, width: 0.25, height: 0.25)
+        state.updateLayer(layer2, scope: .scene, persist: false)
+
+        state.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
+        var layer3 = state.selectedLayer!
+        layer3.name = "Locked Box"
+        layer3.frame = CGRect(x: 0.70, y: 0.60, width: 0.15, height: 0.15)
+        layer3.isLocked = true
+        state.updateLayer(layer3, scope: .scene, persist: false)
 
         // 1. Canvas Shift-click toggle selection
         state.handleCanvasLayerClick(id: layer1.id, scope: .scene, commandPressed: false, shiftPressed: false)
