@@ -6207,7 +6207,7 @@ public struct LayerSizeSettingsWindowView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 460, minHeight: 430)
+        .frame(minWidth: 460, minHeight: 510)
         .onAppear {
             loadCurrentSelection(promptIfDirty: false)
             updatePanelTitle()
@@ -6326,6 +6326,41 @@ public struct LayerSizeSettingsWindowView: View {
                 Text("(\(box.left), \(box.top)) — \(box.width) × \(box.height) px")
                     .font(.caption.monospacedDigit().weight(.medium))
             }
+
+            // Location (upper-left corner X & Y) + 4-way Nudge Cluster (1 px, Shift-click ×10)
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Location (Upper-Left)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        labeledField("X", value: box.left, range: 0...max(0, cw - box.width)) { val in
+                            updateDraftFrame(LayerGeometryMath.translatingLocation(frame: draftFrame, canvasSize: canvasSize, x: val))
+                        }
+                        labeledField("Y", value: box.top, range: 0...max(0, ch - box.height)) { val in
+                            updateDraftFrame(LayerGeometryMath.translatingLocation(frame: draftFrame, canvasSize: canvasSize, y: val))
+                        }
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                VStack(spacing: 2) {
+                    nudgeButton(systemImage: "chevron.up", dx: 0, dy: -1, help: "Nudge up 1 px (Shift-click: 10 px)")
+                    HStack(spacing: 2) {
+                        nudgeButton(systemImage: "chevron.left", dx: -1, dy: 0, help: "Nudge left 1 px (Shift-click: 10 px)")
+                        Text("1px")
+                            .font(.system(size: 9, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 22)
+                        nudgeButton(systemImage: "chevron.right", dx: 1, dy: 0, help: "Nudge right 1 px (Shift-click: 10 px)")
+                    }
+                    nudgeButton(systemImage: "chevron.down", dx: 0, dy: 1, help: "Nudge down 1 px (Shift-click: 10 px)")
+                }
+                .help("Nudge 1 px (Shift-click moves 10 px)")
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
 
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
                 GridRow {
@@ -6533,6 +6568,28 @@ public struct LayerSizeSettingsWindowView: View {
         isLoadingLayer = false
         appState.updateLayer(snap, scope: snapshotScope, persist: true)
         hasUnsavedChanges = false
+    }
+
+    private func nudgeButton(systemImage: String, dx: Int, dy: Int, help: String) -> some View {
+        Button {
+            let multiplier = NSEvent.modifierFlags.contains(.shift) ? 10 : 1
+            updateDraftFrame(
+                LayerGeometryMath.nudgingLocation(
+                    frame: draftFrame,
+                    canvasSize: canvasSize,
+                    dxPixels: dx * multiplier,
+                    dyPixels: dy * multiplier
+                )
+            )
+        } label: {
+            Image(systemName: systemImage)
+                .font(.caption2.weight(.semibold))
+                .frame(width: 22, height: 18)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .focusEffectDisabled()
+        .help(help)
     }
 
     private func labeledField(

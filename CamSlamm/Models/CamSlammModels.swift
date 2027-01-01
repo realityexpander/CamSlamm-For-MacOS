@@ -810,6 +810,39 @@ public enum LayerGeometryMath {
         )
     }
 
+    /// Translates the layer's upper-left corner to `(x, y)` in canvas pixels while preserving its width and height.
+    public static func translatingLocation(
+        frame current: CGRect,
+        canvasSize: CGSize,
+        x: Int? = nil,
+        y: Int? = nil
+    ) -> CGRect {
+        let cw = max(1, Int(canvasSize.width.rounded()))
+        let ch = max(1, Int(canvasSize.height.rounded()))
+        let box = sizePixels(for: current, canvasSize: canvasSize)
+        let maxX = max(0, cw - box.width)
+        let maxY = max(0, ch - box.height)
+        let newX = max(0, min(maxX, x ?? box.left))
+        let newY = max(0, min(maxY, y ?? box.top))
+        return frame(fromSizeX: newX, y: newY, width: box.width, height: box.height, canvasSize: canvasSize)
+    }
+
+    /// Nudges the layer's upper-left corner by `(dxPixels, dyPixels)` while preserving its width and height.
+    public static func nudgingLocation(
+        frame current: CGRect,
+        canvasSize: CGSize,
+        dxPixels: Int,
+        dyPixels: Int
+    ) -> CGRect {
+        let box = sizePixels(for: current, canvasSize: canvasSize)
+        return translatingLocation(
+            frame: current,
+            canvasSize: canvasSize,
+            x: box.left + dxPixels,
+            y: box.top + dyPixels
+        )
+    }
+
     public static func updatingSize(
         frame current: CGRect,
         canvasSize: CGSize,

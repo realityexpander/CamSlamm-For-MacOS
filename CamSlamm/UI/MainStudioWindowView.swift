@@ -78,6 +78,7 @@ public struct MainStudioWindowView: View {
                     .frame(minWidth: 150, alignment: .leading)
             }
             .menuStyle(.borderedButton)
+            .focusEffectDisabled()
 
             Spacer()
 
@@ -94,6 +95,7 @@ public struct MainStudioWindowView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(maxWidth: 380)
+            .focusEffectDisabled()
 
             Spacer()
 
@@ -126,6 +128,7 @@ public struct MainStudioWindowView: View {
                 .frame(width: 24, height: 22)
         }
         .buttonStyle(.bordered)
+        .focusEffectDisabled()
         .help(help)
     }
 
@@ -328,6 +331,7 @@ private struct LiveCanvasView: View {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture {
+                        clearMainWindowFocus()
                         appState.clearLayerSelection()
                     }
 
@@ -411,8 +415,9 @@ private struct LiveCanvasView: View {
                         appState.activeProfile.globalLayers.filter(\.isVisible).sorted { $0.zIndex < $1.zIndex }.map { ($0, .global) } +
                         appState.editableScene.layers.filter(\.isVisible).sorted { $0.zIndex < $1.zIndex }.map { ($0, .scene) }
 
+                    // Pass 1: Object bodies (z-order)
                     ForEach(allEditable, id: \.layer.id) { entry in
-                        OverlayHandleBox(
+                        OverlayBodyBox(
                             appState: appState,
                             layer: entry.layer,
                             scope: entry.scope,
@@ -420,7 +425,8 @@ private struct LiveCanvasView: View {
                             isSelected: appState.isLayerSelected(entry.layer.id, scope: entry.scope),
                             isCropping: appState.isLayerInCropMode(entry.layer.id, scope: entry.scope),
                             onSelect: {
-                                appState.handleLayerClick(
+                                clearMainWindowFocus()
+                                appState.handleCanvasLayerClick(
                                     id: entry.layer.id,
                                     scope: entry.scope,
                                     commandPressed: NSEvent.modifierFlags.contains(.command),
@@ -428,23 +434,56 @@ private struct LiveCanvasView: View {
                                 )
                             },
                             onDragBegan: {
+                                clearMainWindowFocus()
                                 appState.recordUndoSnapshot()
                             },
-                            onUpdateFrame: { newFrame, snappedX, snappedY in
+                            onUpdateFrames: { framesByID, snappedX, snappedY in
                                 snapCenterX = snappedX
                                 snapCenterY = snappedY
-                                var updated = entry.layer
-                                updated.frame = newFrame
-                                appState.updateLayer(updated, scope: entry.scope, persist: false)
-                            },
-                            onUpdateCrop: { newCrop in
-                                var updated = entry.layer
-                                updated.cropInsets = newCrop.clamped()
-                                appState.updateLayer(updated, scope: entry.scope, persist: false)
+                                appState.updateLayerFrames(framesByID, scope: entry.scope, persist: false)
                             },
                             onDragEnded: {
                                 snapCenterX = false
                                 snapCenterY = false
+                                appState.finishLayerDrag()
+                            }
+                        )
+                    }
+
+                    // Pass 2: Selection handles & edges rendered ABOVE all object bodies so intersecting
+                    // unselected objects never steal handle/edge clicks when Shift is not held.
+                    let selectedEditable = allEditable.filter {
+                        appState.isLayerSelected($0.layer.id, scope: $0.scope) ||
+                        appState.isLayerInCropMode($0.layer.id, scope: $0.scope)
+                    }
+                    ForEach(selectedEditable, id: \.layer.id) { entry in
+                        OverlaySelectionHandlesView(
+                            appState: appState,
+                            layer: entry.layer,
+                            scope: entry.scope,
+                            canvasSize: fitted.size,
+                            isSelected: appState.isLayerSelected(entry.layer.id, scope: entry.scope),
+                            isCropping: appState.isLayerInCropMode(entry.layer.id, scope: entry.scope),
+                            onShiftToggle: {
+                                clearMainWindowFocus()
+                                appState.handleCanvasLayerClick(
+                                    id: entry.layer.id,
+                                    scope: entry.scope,
+                                    commandPressed: NSEvent.modifierFlags.contains(.command),
+                                    shiftPressed: true
+                                )
+                            },
+                            onDragBegan: {
+                                clearMainWindowFocus()
+                                appState.recordUndoSnapshot()
+                            },
+                            onUpdateFrames: { framesByID in
+                                appState.updateLayerFrames(framesByID, scope: entry.scope, persist: false)
+                            },
+                            onUpdateCrops: { cropsByID in
+                                appState.updateLayerCrops(cropsByID, scope: entry.scope, persist: false)
+                            },
+                            onDragEnded: {
                                 appState.finishLayerDrag()
                             }
                         )
@@ -476,11 +515,13 @@ private struct LiveCanvasView: View {
                     )
                 )
                 .onTapGesture(count: 2) {
+                    clearMainWindowFocus()
                     if sourceMode == .camera {
                         FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.cameraSwitcher, appState: appState)
                     }
                 }
                 .onTapGesture {
+                    clearMainWindowFocus()
                     appState.clearLayerSelection()
                 }
                 .contextMenu {
@@ -521,6 +562,10 @@ private struct LiveCanvasView: View {
         let w = min(container.width, container.height * aspect)
         let h = w / aspect
         return CGRect(x: 0, y: 0, width: w, height: h)
+    }
+
+    private func clearMainWindowFocus() {
+        NSApp.keyWindow?.makeFirstResponder(nil)
     }
 }
 
@@ -853,6 +898,30 @@ public enum LayerResizeMath {
             height: max(minimumNormalizedSize, min(1.0, newH / canvasH))
         )
     }
+
+    /// Applies the same canvas-space handle/edge drag translation to every selected layer frame.
+    public static func resizedFrames(
+        startFrames: [UUID: CGRect],
+        translation: CGSize,
+        canvasSize: CGSize,
+        anchor: LayerResizeAnchor,
+        lockAspectRatio: Bool,
+        fromCenter: Bool
+    ) -> [UUID: CGRect] {
+        var result: [UUID: CGRect] = [:]
+        result.reserveCapacity(startFrames.count)
+        for (id, startFrame) in startFrames {
+            result[id] = resizedFrame(
+                startFrame: startFrame,
+                translation: translation,
+                canvasSize: canvasSize,
+                anchor: anchor,
+                lockAspectRatio: lockAspectRatio,
+                fromCenter: fromCenter
+            )
+        }
+        return result
+    }
 }
 
 public enum LayerCropMath {
@@ -891,9 +960,33 @@ public enum LayerCropMath {
 
         return c.clamped()
     }
+
+    /// Applies the same canvas-space crop drag translation to every selected layer.
+    public static func croppedInsetsMap(
+        startCrops: [UUID: LayerCropInsets],
+        startFrames: [UUID: CGRect],
+        translation: CGSize,
+        canvasSize: CGSize,
+        anchor: LayerResizeAnchor
+    ) -> [UUID: LayerCropInsets] {
+        var result: [UUID: LayerCropInsets] = [:]
+        result.reserveCapacity(startCrops.count)
+        for (id, startCrop) in startCrops {
+            guard let startFrame = startFrames[id] else { continue }
+            result[id] = croppedInsets(
+                startCrop: startCrop,
+                startFrame: startFrame,
+                translation: translation,
+                canvasSize: canvasSize,
+                anchor: anchor
+            )
+        }
+        return result
+    }
 }
 
-private struct OverlayHandleBox: View {
+/// Pass 1: Renders a layer's outline, body drag (multi-select aware), tap/double-tap, and context menu.
+private struct OverlayBodyBox: View {
     @Bindable var appState: AppState
     let layer: VideoLayer
     let scope: OverlayScope
@@ -902,20 +995,10 @@ private struct OverlayHandleBox: View {
     let isCropping: Bool
     let onSelect: () -> Void
     let onDragBegan: () -> Void
-    let onUpdateFrame: (CGRect, Bool, Bool) -> Void
-    let onUpdateCrop: (LayerCropInsets) -> Void
+    let onUpdateFrames: ([UUID: CGRect], Bool, Bool) -> Void
     let onDragEnded: () -> Void
 
-    @State private var dragStartFrame: CGRect?
-    @State private var resizeStartFrame: CGRect?
-    @State private var cropStartInsets: LayerCropInsets?
-    @State private var cropStartFrame: CGRect?
-    @State private var isDirectModifierCropDrag: Bool = false
-
-    /// 10% smaller than the original 12pt corner handles.
-    private let handleVisualSize: CGFloat = 10.8
-    private let handleHitSize: CGFloat = 18.0
-    private let edgeHitThickness: CGFloat = 10.0
+    @State private var dragStartFramesByID: [UUID: CGRect]? = nil
 
     var body: some View {
         let fullRect = CGRect(
@@ -962,47 +1045,59 @@ private struct OverlayHandleBox: View {
                     DragGesture(minimumDistance: 2, coordinateSpace: .named("liveCanvas"))
                         .onChanged { value in
                             // Option-clicking an object on the canvas must NOT select or drag it.
-                            if dragStartFrame == nil && NSEvent.modifierFlags.contains(.option) {
+                            if dragStartFramesByID == nil && NSEvent.modifierFlags.contains(.option) {
                                 return
                             }
                             guard !layer.isLocked else {
                                 onSelect()
                                 return
                             }
-                            if dragStartFrame == nil {
+                            if dragStartFramesByID == nil {
                                 onSelect()
                                 onDragBegan()
-                                dragStartFrame = layer.frame
+                                dragStartFramesByID = captureUnlockedStartFrames()
                             }
-                            let start = dragStartFrame ?? layer.frame
+                            guard let startFrames = dragStartFramesByID,
+                                  let primaryStart = startFrames[layer.id] else { return }
 
                             let dx = value.translation.width / max(1, canvasSize.width)
                             let dy = value.translation.height / max(1, canvasSize.height)
-                            var newX = max(0, min(1.0 - start.width, start.origin.x + dx))
-                            var newY = max(0, min(1.0 - start.height, start.origin.y + dy))
+                            var newX = max(0, min(1.0 - primaryStart.width, primaryStart.origin.x + dx))
+                            var newY = max(0, min(1.0 - primaryStart.height, primaryStart.origin.y + dy))
 
-                            // Snap to canvas center within 1.5% threshold
+                            // Snap primary layer to canvas center within 1.5% threshold
                             let snapThreshold: CGFloat = 0.015
                             var snappedX = false
                             var snappedY = false
-                            if abs((newX + start.width * 0.5) - 0.5) < snapThreshold {
-                                newX = 0.5 - start.width * 0.5
+                            if abs((newX + primaryStart.width * 0.5) - 0.5) < snapThreshold {
+                                newX = 0.5 - primaryStart.width * 0.5
                                 snappedX = true
                             }
-                            if abs((newY + start.height * 0.5) - 0.5) < snapThreshold {
-                                newY = 0.5 - start.height * 0.5
+                            if abs((newY + primaryStart.height * 0.5) - 0.5) < snapThreshold {
+                                newY = 0.5 - primaryStart.height * 0.5
                                 snappedY = true
                             }
 
-                            onUpdateFrame(CGRect(x: newX, y: newY, width: start.width, height: start.height), snappedX, snappedY)
+                            let appliedDX = newX - primaryStart.origin.x
+                            let appliedDY = newY - primaryStart.origin.y
+
+                            var updatedFrames: [UUID: CGRect] = [:]
+                            updatedFrames.reserveCapacity(startFrames.count)
+                            for (id, start) in startFrames {
+                                let clampedX = max(0, min(1.0 - start.width, start.origin.x + appliedDX))
+                                let clampedY = max(0, min(1.0 - start.height, start.origin.y + appliedDY))
+                                updatedFrames[id] = CGRect(x: clampedX, y: clampedY, width: start.width, height: start.height)
+                            }
+                            onUpdateFrames(updatedFrames, snappedX, snappedY)
                         }
                         .onEnded { _ in
-                            guard dragStartFrame != nil, !layer.isLocked else { return }
-                            dragStartFrame = nil
+                            guard dragStartFramesByID != nil, !layer.isLocked else { return }
+                            dragStartFramesByID = nil
                             onDragEnded()
                         }
                 )
                 .onTapGesture(count: 2) {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
                     if NSEvent.modifierFlags.contains(.option) {
                         if layer.actionConfig.triggerOnOptionClick {
                             appState.executeLayerAction(for: layer.id, scope: scope)
@@ -1022,6 +1117,7 @@ private struct OverlayHandleBox: View {
                     }
                 }
                 .onTapGesture {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
                     if NSEvent.modifierFlags.contains(.option) {
                         // Option-clicking does NOT select the object; triggers configured Option-Click action if enabled.
                         if layer.actionConfig.triggerOnOptionClick {
@@ -1175,7 +1271,64 @@ private struct OverlayHandleBox: View {
                             : layer.isLocked
                     )
                 }
+        }
+        .frame(width: rect.width, height: rect.height)
+        .offset(x: rect.minX, y: rect.minY)
+    }
 
+    private func captureUnlockedStartFrames() -> [UUID: CGRect] {
+        var map: [UUID: CGRect] = [layer.id: layer.frame]
+        if appState.isLayerSelected(layer.id, scope: scope) && appState.selectedLayerScope == scope {
+            for selected in appState.selectedLayersInDisplayOrder where !selected.isLocked {
+                map[selected.id] = selected.frame
+            }
+        }
+        return map
+    }
+
+    private func ensureLayerSelected() {
+        if !appState.isLayerSelected(layer.id, scope: scope) {
+            appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
+        }
+    }
+}
+
+/// Pass 2: Renders selection handles, edge resize zones, and crop brackets ABOVE all object bodies
+/// so handles and edges always take priority over intersecting objects when Shift is not held.
+/// Supports synchronized multi-object resizing and cropping across all selected unlocked layers.
+private struct OverlaySelectionHandlesView: View {
+    @Bindable var appState: AppState
+    let layer: VideoLayer
+    let scope: OverlayScope
+    let canvasSize: CGSize
+    let isSelected: Bool
+    let isCropping: Bool
+    let onShiftToggle: () -> Void
+    let onDragBegan: () -> Void
+    let onUpdateFrames: ([UUID: CGRect]) -> Void
+    let onUpdateCrops: ([UUID: LayerCropInsets]) -> Void
+    let onDragEnded: () -> Void
+
+    @State private var resizeStartFramesByID: [UUID: CGRect]? = nil
+    @State private var cropStartInsetsByID: [UUID: LayerCropInsets]? = nil
+    @State private var cropStartFramesByID: [UUID: CGRect]? = nil
+    @State private var isDirectModifierCropDrag: Bool = false
+
+    /// 10% smaller than the original 12pt corner handles.
+    private let handleVisualSize: CGFloat = 10.8
+    private let handleHitSize: CGFloat = 18.0
+    private let edgeHitThickness: CGFloat = 10.0
+
+    var body: some View {
+        let visibleNorm = layer.cropInsets.visibleCanvasFrame(for: layer.frame)
+        let rect = CGRect(
+            x: visibleNorm.minX * canvasSize.width,
+            y: visibleNorm.minY * canvasSize.height,
+            width: max(16, visibleNorm.width * canvasSize.width),
+            height: max(16, visibleNorm.height * canvasSize.height)
+        )
+
+        ZStack(alignment: .topLeading) {
             // Crop Mode handles: L-shaped edge-rectangle corners + long rectangle edge bars
             if isCropping && !layer.isLocked {
                 let innerW = max(12, rect.width - handleHitSize)
@@ -1241,16 +1394,23 @@ private struct OverlayHandleBox: View {
                     .padding(4)
                     .background(Color.orange, in: Circle())
                     .position(x: rect.width, y: rect.height)
+                    .allowsHitTesting(false)
             }
         }
         .frame(width: rect.width, height: rect.height)
         .offset(x: rect.minX, y: rect.minY)
     }
 
-    private func ensureLayerSelected() {
-        if !appState.isLayerSelected(layer.id, scope: scope) {
-            appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
+    private func captureUnlockedTargets() -> (frames: [UUID: CGRect], crops: [UUID: LayerCropInsets]) {
+        var frames: [UUID: CGRect] = [layer.id: layer.frame]
+        var crops: [UUID: LayerCropInsets] = [layer.id: layer.cropInsets]
+        if appState.isLayerSelected(layer.id, scope: scope) && appState.selectedLayerScope == scope {
+            for selected in appState.selectedLayersInDisplayOrder where !selected.isLocked {
+                frames[selected.id] = selected.frame
+                crops[selected.id] = selected.cropInsets
+            }
         }
+        return (frames, crops)
     }
 
     private func cornerHandle(anchor: LayerResizeAnchor) -> some View {
@@ -1263,6 +1423,13 @@ private struct OverlayHandleBox: View {
                 .frame(width: handleVisualSize, height: handleVisualSize)
                 .overlay(Circle().stroke(Color.white, lineWidth: 1.35))
         }
+        .onTapGesture {
+            if NSEvent.modifierFlags.contains(.shift) {
+                onShiftToggle()
+            } else {
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            }
+        }
         .gesture(resizeOrDirectCropGesture(for: anchor))
     }
 
@@ -1270,6 +1437,13 @@ private struct OverlayHandleBox: View {
         Color.clear
             .frame(width: width, height: height)
             .contentShape(Rectangle())
+            .onTapGesture {
+                if NSEvent.modifierFlags.contains(.shift) {
+                    onShiftToggle()
+                } else {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                }
+            }
             .gesture(resizeOrDirectCropGesture(for: anchor))
     }
 
@@ -1323,23 +1497,24 @@ private struct OverlayHandleBox: View {
     private func cropGesture(for anchor: LayerResizeAnchor) -> some Gesture {
         DragGesture(minimumDistance: 1, coordinateSpace: .named("liveCanvas"))
             .onChanged { value in
-                if cropStartInsets == nil {
+                if cropStartInsetsByID == nil {
                     onDragBegan()
-                    cropStartInsets = layer.cropInsets
-                    cropStartFrame = layer.frame
+                    let snapshot = captureUnlockedTargets()
+                    cropStartFramesByID = snapshot.frames
+                    cropStartInsetsByID = snapshot.crops
                 }
-                let updated = LayerCropMath.croppedInsets(
-                    startCrop: cropStartInsets ?? layer.cropInsets,
-                    startFrame: cropStartFrame ?? layer.frame,
+                let updated = LayerCropMath.croppedInsetsMap(
+                    startCrops: cropStartInsetsByID ?? [layer.id: layer.cropInsets],
+                    startFrames: cropStartFramesByID ?? [layer.id: layer.frame],
                     translation: value.translation,
                     canvasSize: canvasSize,
                     anchor: anchor
                 )
-                onUpdateCrop(updated)
+                onUpdateCrops(updated)
             }
             .onEnded { _ in
-                cropStartInsets = nil
-                cropStartFrame = nil
+                cropStartInsetsByID = nil
+                cropStartFramesByID = nil
                 onDragEnded()
             }
     }
@@ -1349,44 +1524,44 @@ private struct OverlayHandleBox: View {
         DragGesture(minimumDistance: 1, coordinateSpace: .named("liveCanvas"))
             .onChanged { value in
                 let flags = NSEvent.modifierFlags
-                if resizeStartFrame == nil && cropStartInsets == nil {
+                if resizeStartFramesByID == nil && cropStartInsetsByID == nil {
                     onDragBegan()
+                    let snapshot = captureUnlockedTargets()
                     if flags.contains([.command, .option]) {
                         isDirectModifierCropDrag = true
-                        cropStartInsets = layer.cropInsets
-                        cropStartFrame = layer.frame
+                        cropStartFramesByID = snapshot.frames
+                        cropStartInsetsByID = snapshot.crops
                     } else {
                         isDirectModifierCropDrag = false
-                        resizeStartFrame = layer.frame
+                        resizeStartFramesByID = snapshot.frames
                     }
                 }
 
                 if isDirectModifierCropDrag {
-                    let updated = LayerCropMath.croppedInsets(
-                        startCrop: cropStartInsets ?? layer.cropInsets,
-                        startFrame: cropStartFrame ?? layer.frame,
+                    let updated = LayerCropMath.croppedInsetsMap(
+                        startCrops: cropStartInsetsByID ?? [layer.id: layer.cropInsets],
+                        startFrames: cropStartFramesByID ?? [layer.id: layer.frame],
                         translation: value.translation,
                         canvasSize: canvasSize,
                         anchor: anchor
                     )
-                    onUpdateCrop(updated)
+                    onUpdateCrops(updated)
                 } else {
-                    let start = resizeStartFrame ?? layer.frame
-                    let updated = LayerResizeMath.resizedFrame(
-                        startFrame: start,
+                    let updated = LayerResizeMath.resizedFrames(
+                        startFrames: resizeStartFramesByID ?? [layer.id: layer.frame],
                         translation: value.translation,
                         canvasSize: canvasSize,
                         anchor: anchor,
                         lockAspectRatio: flags.contains(.shift),
                         fromCenter: flags.contains(.option)
                     )
-                    onUpdateFrame(updated, false, false)
+                    onUpdateFrames(updated)
                 }
             }
             .onEnded { _ in
-                resizeStartFrame = nil
-                cropStartInsets = nil
-                cropStartFrame = nil
+                resizeStartFramesByID = nil
+                cropStartInsetsByID = nil
+                cropStartFramesByID = nil
                 isDirectModifierCropDrag = false
                 onDragEnded()
             }

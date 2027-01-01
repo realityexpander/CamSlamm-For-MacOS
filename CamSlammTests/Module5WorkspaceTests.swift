@@ -3405,6 +3405,120 @@ final class Module5WorkspaceTests: XCTestCase {
         let fallback = TextEditorBackdropPreferences.resolvedBackdropNSColor(from: "not-a-color")
         XCTAssertEqual(TextEditorBackdropPreferences.sanitizedHex(from: fallback), "#1C1F29FF")
     }
+
+    @MainActor
+    func testBuild65CanvasMultiSelectResizeCropNudgeAndSizeLocation() {
+        let state = AppState(autoBootstrap: false)
+        state.setSourceMode(.videoFile)
+
+        // Add 3 layers in Composite mode (2 unlocked, 1 locked)
+        let layer1 = VideoLayer(
+            name: "Box 1",
+            sourceType: .shape(fillColorHex: "#FF0000FF"),
+            frame: CGRect(x: 0.10, y: 0.10, width: 0.20, height: 0.20),
+            zIndex: 1
+        )
+        let layer2 = VideoLayer(
+            name: "Box 2",
+            sourceType: .shape(fillColorHex: "#00FF00FF"),
+            frame: CGRect(x: 0.40, y: 0.30, width: 0.25, height: 0.25),
+            zIndex: 2
+        )
+        let layer3 = VideoLayer(
+            name: "Locked Box",
+            sourceType: .shape(fillColorHex: "#0000FFFF"),
+            frame: CGRect(x: 0.70, y: 0.60, width: 0.15, height: 0.15),
+            zIndex: 3,
+            isLocked: true
+        )
+        state.editableScene.layers = [layer1, layer2, layer3]
+
+        // 1. Canvas Shift-click toggle selection
+        state.handleCanvasLayerClick(id: layer1.id, scope: .scene, commandPressed: false, shiftPressed: false)
+        XCTAssertEqual(state.selectedLayerIDs, [layer1.id])
+
+        // Shift-click unselected adds to selection
+        state.handleCanvasLayerClick(id: layer2.id, scope: .scene, commandPressed: false, shiftPressed: true)
+        XCTAssertEqual(state.selectedLayerIDs, [layer1.id, layer2.id])
+
+        state.handleCanvasLayerClick(id: layer3.id, scope: .scene, commandPressed: false, shiftPressed: true)
+        XCTAssertEqual(state.selectedLayerIDs, [layer1.id, layer2.id, layer3.id])
+
+        // Shift-click selected removes from selection
+        state.handleCanvasLayerClick(id: layer1.id, scope: .scene, commandPressed: false, shiftPressed: true)
+        XCTAssertEqual(state.selectedLayerIDs, [layer2.id, layer3.id])
+
+        // Re-select layer1 + layer2 + layer3 for multi-nudge test
+        state.handleCanvasLayerClick(id: layer1.id, scope: .scene, commandPressed: false, shiftPressed: true)
+        XCTAssertEqual(state.selectedLayerIDs, [layer1.id, layer2.id, layer3.id])
+
+        // 2. Multi-object nudge moves all selected unlocked layers by same delta and leaves locked untouched
+        state.nudgeSelectedOverlay(dx: 0.05, dy: 0.02)
+        let nudged1 = state.layer(withID: layer1.id, scope: .scene)!
+        let nudged2 = state.layer(withID: layer2.id, scope: .scene)!
+        let nudged3 = state.layer(withID: layer3.id, scope: .scene)!
+        XCTAssertEqual(nudged1.frame.origin.x, 0.15, accuracy: 0.0001)
+        XCTAssertEqual(nudged1.frame.origin.y, 0.12, accuracy: 0.0001)
+        XCTAssertEqual(nudged2.frame.origin.x, 0.45, accuracy: 0.0001)
+        XCTAssertEqual(nudged2.frame.origin.y, 0.32, accuracy: 0.0001)
+        XCTAssertEqual(nudged3.frame.origin.x, 0.70, accuracy: 0.0001)
+        XCTAssertEqual(nudged3.frame.origin.y, 0.60, accuracy: 0.0001)
+
+        // 3. Multi-object resize: +10 px wider and +20 px taller from bottomRight applies to both objects
+        let canvas = CGSize(width: 1920, height: 1080)
+        let startFrames: [UUID: CGRect] = [
+            layer1.id: CGRect(x: 100.0 / 1920.0, y: 100.0 / 1080.0, width: 200.0 / 1920.0, height: 150.0 / 1080.0),
+            layer2.id: CGRect(x: 500.0 / 1920.0, y: 300.0 / 1080.0, width: 300.0 / 1920.0, height: 200.0 / 1080.0)
+        ]
+        let resized = LayerResizeMath.resizedFrames(
+            startFrames: startFrames,
+            translation: CGSize(width: 10, height: 20),
+            canvasSize: canvas,
+            anchor: .bottomRight,
+            lockAspectRatio: false,
+            fromCenter: false
+        )
+        XCTAssertEqual(resized[layer1.id]!.width * canvas.width, 210, accuracy: 0.5)
+        XCTAssertEqual(resized[layer1.id]!.height * canvas.height, 170, accuracy: 0.5)
+        XCTAssertEqual(resized[layer2.id]!.width * canvas.width, 310, accuracy: 0.5)
+        XCTAssertEqual(resized[layer2.id]!.height * canvas.height, 220, accuracy: 0.5)
+
+        // 4. Multi-object crop applies to all selected objects
+        let startCrops: [UUID: LayerCropInsets] = [
+            layer1.id: .zero,
+            layer2.id: .zero
+        ]
+        let cropped = LayerCropMath.croppedInsetsMap(
+            startCrops: startCrops,
+            startFrames: startFrames,
+            translation: CGSize(width: -20, height: 0),
+            canvasSize: canvas,
+            anchor: .right
+        )
+        XCTAssertEqual(cropped[layer1.id]!.right, 20.0 / 200.0, accuracy: 0.001)
+        XCTAssertEqual(cropped[layer2.id]!.right, 20.0 / 300.0, accuracy: 0.001)
+
+        // 5. Size Panel Location translation & 1 px / 10 px nudging preserves size and clamps to canvas
+        let baseFrame = LayerGeometryMath.frame(fromSizeX: 100, y: 200, width: 400, height: 300, canvasSize: canvas)
+        let moved = LayerGeometryMath.translatingLocation(frame: baseFrame, canvasSize: canvas, x: 1800, y: 900)
+        let movedBox = LayerGeometryMath.sizePixels(for: moved, canvasSize: canvas)
+        XCTAssertEqual(movedBox.left, 1920 - 400) // clamped without shrinking width
+        XCTAssertEqual(movedBox.top, 1080 - 300)  // clamped without shrinking height
+        XCTAssertEqual(movedBox.width, 400)
+        XCTAssertEqual(movedBox.height, 300)
+
+        let nudged1px = LayerGeometryMath.nudgingLocation(frame: baseFrame, canvasSize: canvas, dxPixels: 1, dyPixels: -1)
+        let box1px = LayerGeometryMath.sizePixels(for: nudged1px, canvasSize: canvas)
+        XCTAssertEqual(box1px.left, 101)
+        XCTAssertEqual(box1px.top, 199)
+        XCTAssertEqual(box1px.width, 400)
+        XCTAssertEqual(box1px.height, 300)
+
+        let nudged10px = LayerGeometryMath.nudgingLocation(frame: baseFrame, canvasSize: canvas, dxPixels: -10, dyPixels: 10)
+        let box10px = LayerGeometryMath.sizePixels(for: nudged10px, canvasSize: canvas)
+        XCTAssertEqual(box10px.left, 90)
+        XCTAssertEqual(box10px.top, 210)
+    }
 }
 
 

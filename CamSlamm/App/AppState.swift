@@ -2094,6 +2094,44 @@ public final class AppState {
         setLayerSelection(ids: [id], primaryID: id, anchorID: id, scope: scope)
     }
 
+    /// Main Window canvas click selection rules (Build 65):
+    /// - Shift-click (or Command-click) on a selected object: unselects that object.
+    /// - Shift-click (or Command-click) on an unselected object: adds it to the set of selected objects.
+    /// - Plain click on an already-selected object: keeps selection unchanged (so multi-drag/handles stay intact).
+    /// - Plain click on an unselected object: selects only that object.
+    public func handleCanvasLayerClick(
+        id: UUID,
+        scope: OverlayScope,
+        commandPressed: Bool,
+        shiftPressed: Bool
+    ) {
+        let ordered = layersInDisplayOrder(scope: scope)
+        guard ordered.contains(where: { $0.id == id }) else { return }
+
+        if shiftPressed || commandPressed {
+            if selectedLayerScope != scope {
+                setLayerSelection(ids: [id], primaryID: id, anchorID: id, scope: scope)
+                return
+            }
+            var next = selectedLayerIDs
+            if next.contains(id) {
+                next.remove(id)
+                let nextPrimary = ordered.first(where: { next.contains($0.id) })?.id
+                setLayerSelection(ids: next, primaryID: nextPrimary, anchorID: nextPrimary, scope: scope)
+            } else {
+                next.insert(id)
+                setLayerSelection(ids: next, primaryID: id, anchorID: id, scope: scope)
+            }
+            return
+        }
+
+        if selectedLayerScope == scope && selectedLayerIDs.contains(id) {
+            return
+        }
+
+        setLayerSelection(ids: [id], primaryID: id, anchorID: id, scope: scope)
+    }
+
     /// Double-clicking a layer selects it if unselected, or leaves the current selection completely unchanged if already selected.
     public func handleLayerDoubleClick(id: UUID, scope: OverlayScope) {
         if isLayerSelected(id, scope: scope) {
@@ -2552,11 +2590,34 @@ public final class AppState {
     }
 
     public func nudgeSelectedOverlay(dx: CGFloat, dy: CGFloat) {
-        guard var layer = selectedLayer, !layer.isLocked else { return }
-        let newX = max(0, min(1.0 - layer.frame.width, layer.frame.origin.x + dx))
-        let newY = max(0, min(1.0 - layer.frame.height, layer.frame.origin.y + dy))
-        layer.frame.origin = CGPoint(x: newX, y: newY)
-        updateLayer(layer, scope: selectedLayerScope)
+        let targets = selectedLayersInDisplayOrder.filter { !$0.isLocked }
+        guard !targets.isEmpty else { return }
+        for (idx, var layer) in targets.enumerated() {
+            let newX = max(0, min(1.0 - layer.frame.width, layer.frame.origin.x + dx))
+            let newY = max(0, min(1.0 - layer.frame.height, layer.frame.origin.y + dy))
+            layer.frame.origin = CGPoint(x: newX, y: newY)
+            updateLayer(layer, scope: selectedLayerScope, persist: idx == targets.count - 1)
+        }
+    }
+
+    public func updateLayerFrames(_ framesByID: [UUID: CGRect], scope: OverlayScope, persist: Bool = false) {
+        let entries = Array(framesByID)
+        guard !entries.isEmpty else { return }
+        for (idx, entry) in entries.enumerated() {
+            guard var layer = layer(withID: entry.key, scope: scope), !layer.isLocked else { continue }
+            layer.frame = entry.value
+            updateLayer(layer, scope: scope, persist: persist && idx == entries.count - 1)
+        }
+    }
+
+    public func updateLayerCrops(_ cropsByID: [UUID: LayerCropInsets], scope: OverlayScope, persist: Bool = false) {
+        let entries = Array(cropsByID)
+        guard !entries.isEmpty else { return }
+        for (idx, entry) in entries.enumerated() {
+            guard var layer = layer(withID: entry.key, scope: scope), !layer.isLocked else { continue }
+            layer.cropInsets = entry.value.clamped()
+            updateLayer(layer, scope: scope, persist: persist && idx == entries.count - 1)
+        }
     }
 
     public func cutSelectedOverlay() {
