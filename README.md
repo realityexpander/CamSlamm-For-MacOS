@@ -1,26 +1,86 @@
 # CamSlamm for YouTube Creators
 
-A lightweight, native macOS (14.0+) multi-input video recorder, GPU scene compositor, optional on-device transcriber, BYOK AI thumbnail generator, and manual-queue YouTube uploader — built with SwiftUI, AVFoundation, ScreenCaptureKit, Core Image / Metal, and StoreKit 2.
+**[Visit the CamSlamm website](https://realityexpander.github.io/CamSlamm-For-MacOS/index.html)** · [User guide](https://realityexpander.github.io/CamSlamm-For-MacOS/USER_DOCS.html) · [Product & technical specification v4](docs/SPEC_v4.md)
 
-See [docs/SPEC_v3.md](docs/SPEC_v3.md) for the current architecture and product specification (Build 42+).
+CamSlamm is a native macOS recording studio for YouTube videos and Shorts. Combine cameras, screen captures, microphones, and graphics in one recording. Switch scenes as you present, then review the local draft and decide when to upload it.
 
-## Build & CI (No Local Xcode Required)
+**macOS 14 Sonoma or later** · **v0.1.1 (Build 64)** · **7-day free trial, then $7.99/month**
 
-The Xcode project is generated dynamically from `project.yml` via **XcodeGen** and built on GitHub Actions (`macos-26` arm64 runner, Xcode 26.6).
+## Record your first video
 
-### Required GitHub Actions Secrets (for `release.yml`)
-- `MAC_CERT_P12_BASE64` — Mac App Store distribution `.p12` (base64)
-- `MAC_CERT_PASSWORD` — `.p12` password
-- `PROVISIONING_PROFILE_BASE64` — Mac App Store `.provisionprofile` (base64)
-- `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8_BASE64` — App Store Connect API key
-- `APPLE_TEAM_ID` — 10-character Apple Developer Team ID
-- `GOOGLE_OAUTH_CLIENT_ID` — iOS OAuth client ID from Google Cloud Console
+1. **Choose a profile.** Set the recording folder and select landscape or vertical output. Each profile keeps its own scenes, presets, and YouTube channel connection.
+2. **Build a scene.** Start with a camera, screen share, video file, or blank canvas. In **Compositing**, add a second camera or a lower third. Use **Show in All Scenes** for a persistent logo.
+3. **Check Sound Levels.** Select your microphones, adjust each input, and enable system audio if you want to capture a call or demo. Grant macOS permissions as prompted.
+4. **Click Record** (⌘⌥⇧N). Switch scenes as you go. Pause or resume with ⌘P. To adjust layers during a take, enter **Preview Mode** (⌘Return), then press Return to **Publish** the changes to the recording or ⌘Esc to discard them.
+5. **Stop recording** (⌘⌥⇧N). Open the **Upload Queue** (⌘⇧U) to review the local draft, edit its details, and choose visibility or a future release date. Confirm the destination channel before clicking **Upload**.
 
-## Implementation Progress
+> **Publish** in Preview Mode applies your edits to the studio output. Only **Upload** in the queue sends the recording to YouTube.
 
-- [x] **Module 0:** Repository scaffold (`project.yml`, 4-entitlement App Sandbox, `Info.plist`, v2 Swift models, `BookmarkHelper`, `KeychainStore`, `JSONStore`, unit tests, `ci.yml`, `release.yml`)
-- [x] **Module 1:** Multi-Camera, Multi-Mic sync (`AVCaptureAudioDataOutput` + ring buffer/resampler), Feedback Detector, `ScreenCaptureKit` stream manager, Image/Animated GIF/Video/Text layer loaders
-- [x] **Module 2:** 60fps Core Image + Metal Scene Compositor (fade/slide/easing, borders, corner radius, rotation, camera effects, split-screen, global overlays, Preview Mode / Publish) & crash-safe fragmented `.mov` `AVAssetWriter` recorder
-- [x] **Module 3:** Multi-Account Google OAuth (`ASWebAuthenticationSession` + PKCE custom URI scheme + Brand Account check) & YouTube Resumable Upload Queue (byte-offset resume + HTTP 403 `quotaExceeded` pause)
-- [x] **Module 4:** Optional On-Device Speech Transcription (`SpeechAnalyzer` on macOS 26+ / `SFSpeechRecognizer` on macOS 14–25), BYOK Metadata Drafting, & BYOK AI Thumbnail Generator (`1280x720` JPEG `< 2 MB`)
-- [x] **Module 5:** Ecamm-parity Multi-Window SwiftUI Workspace, Keyboard Shortcuts, Window Layouts, and StoreKit 2 Paywall (`$7.99/mo`, 7-day trial)
+## Inside the studio
+
+- **Capture multiple sources.** Combine built-in and USB cameras with display or window capture, including Zoom and Google Meet. Mix multiple microphones, system sound, and movie audio without a virtual audio driver or macOS Aggregate Device.
+- **Control the mix.** Monitor through headphones, adjust gain and mute, and enable echo cancellation per microphone. Trim sound effects, organize them into folders, and trigger them with custom shortcuts.
+- **Reuse scenes.** Organize scenes in folders, assign shortcuts, and import or export scene files. Preview cuts, cross dissolves, fades, and directional slides before applying them.
+- **Design overlays.** Crop, resize, rotate, and stack images, movies, animated GIFs, shapes, and rich text. Add shadows, preview text against a checkerboard, or use chroma key to blur or remove a camera background.
+- **Animate and automate layers.** Give each layer separate entrance and exit transitions. Scrub through the animation and save custom Bézier curves. Layer Actions can switch scenes, toggle overlays, or control recording. For example, set an intro movie to switch to your camera scene when playback ends.
+
+CamSlamm composites the scene as you record. For timeline editing, open the saved file in your preferred video editor.
+
+## Recording formats
+
+| Output | Frame size | Frame rate |
+| --- | --- | --- |
+| Landscape HD (16:9) | 1920 × 1080 | 30 or 60 fps (default) |
+| Landscape 4K (16:9) | 3840 × 2160 | 30 fps |
+| Vertical Shorts (9:16) | 1080 × 1920 | 30 or 60 fps |
+
+The canvas follows the profile’s aspect ratio. If **Cap output to 1080p30 while active** is enabled for a visible green screen source, recording switches to HD at 30 fps and preserves the orientation.
+
+Record in fragmented MOV by default or choose MP4. Video uses H.264 (default) or HEVC with Rec. 709 color and 48 kHz stereo AAC audio. Save a still frame as a PNG with ⌘⇧G.
+
+## From local draft to YouTube
+
+- **Prepare the listing.** Save reusable titles, descriptions, tags, and thumbnail prompts per profile. Edit the draft now or return to it later.
+- **Transcribe on your Mac.** Generate a timestamped transcript with Apple speech recognition. CamSlamm uses SpeechAnalyzer on macOS 26 and later and SFSpeechRecognizer on earlier supported versions.
+- **Optionally use Gemini or OpenAI.** Bring your own API key to draft a title, description, and synopsis or generate thumbnail variations. Customize thumbnail prompts by provider, globally, per profile, or for one video. Review the results before uploading.
+- **Upload or schedule.** Connect a YouTube channel, including a Brand Account, and start a resumable upload. For a scheduled release, CamSlamm uploads the video as private and tells YouTube when to make it public.
+
+**Privacy.** Capture, compositing, encoding, and transcription run on your Mac. CamSlamm stores API keys and YouTube credentials in macOS Keychain. AI generation sends the relevant inputs to your chosen provider. Uploads go directly to YouTube.
+
+**Subscription.** Recording, uploading, and AI generation require an active trial or subscription. If it expires, you can still browse your local recordings and use **Reveal in Finder**.
+
+## Build and test
+
+CamSlamm uses Swift 6, SwiftUI, AVFoundation, ScreenCaptureKit, Core Image, Metal, and StoreKit 2. XcodeGen creates the Xcode project from [project.yml](project.yml).
+
+### Local development
+
+On a Mac with Xcode and Homebrew installed, run these commands from the repository root.
+
+```sh
+brew install xcodegen
+xcodegen generate
+open CamSlamm.xcodeproj
+```
+
+Select the **CamSlamm** scheme and **My Mac** destination. Press ⌘U to run the tests or ⌘R to launch the app. Regenerate the project after changing `project.yml`.
+
+### GitHub Actions
+
+[CI](.github/workflows/ci.yml) runs on pushes and pull requests to `main`. It checks sandbox entitlements, runs unit tests, and builds an unsigned preview on a macOS 26 runner. Download `CamSlamm-macOS-unsigned` from a successful [CI run](https://github.com/realityexpander/CamSlamm-For-MacOS/actions/workflows/ci.yml) for up to 14 days.
+
+<details>
+<summary>App Store Connect release setup</summary>
+
+The [release workflow](.github/workflows/release.yml) runs manually or when a tag matching `v*` is pushed. It generates the project, signs and archives the app, then uploads the package to App Store Connect.
+
+| GitHub Actions secret | Value |
+| --- | --- |
+| `MAC_CERT_P12_BASE64` | Base64-encoded Mac App Store distribution certificate and private key (.p12) |
+| `MAC_CERT_PASSWORD` | Password for the .p12 file |
+| `PROVISIONING_PROFILE_BASE64` | Base64-encoded Mac App Store provisioning profile |
+| `APPLE_TEAM_ID` | Apple Developer Team ID |
+| `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8_BASE64` | App Store Connect key ID, issuer ID, and Base64-encoded .p8 private key |
+| `GOOGLE_OAUTH_CLIENT_ID` | Google Cloud iOS OAuth client ID used to generate the callback URL scheme |
+
+</details>
