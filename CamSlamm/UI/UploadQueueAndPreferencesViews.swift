@@ -572,6 +572,38 @@ private struct UploadQueueItemInspector: View {
     @State private var reductionTask: Task<Void, Never>?
     @State private var tenImageLimitWarningMessage: String?
 
+    private enum QueuePresetRenameTarget: Identifiable {
+        case videoTitle(UUID)
+        case thumbnailPrompt(UUID)
+        case tags(UUID)
+        case videoDescription(UUID)
+
+        var id: String {
+            switch self {
+            case .videoTitle(let id): return "title-\(id.uuidString)"
+            case .thumbnailPrompt(let id): return "thumb-\(id.uuidString)"
+            case .tags(let id): return "tags-\(id.uuidString)"
+            case .videoDescription(let id): return "desc-\(id.uuidString)"
+            }
+        }
+
+        var sectionTitle: String {
+            switch self {
+            case .videoTitle: return "Video Title"
+            case .thumbnailPrompt: return "AI Thumbnail Prompt"
+            case .tags: return "Tags"
+            case .videoDescription: return "Video Content Description"
+            }
+        }
+    }
+
+    @State private var selectedTitlePresetID: UUID?
+    @State private var showSaveTitlePresetSheet: Bool = false
+    @State private var newTitlePresetName: String = ""
+    @State private var saveTitlePresetError: String?
+    @State private var showDeleteTitlePresetSheet: Bool = false
+    @State private var titlePresetIDToDelete: UUID?
+
     @State private var showSavePresetSheet: Bool = false
     @State private var newPresetName: String = ""
     @State private var savePresetError: String?
@@ -592,13 +624,22 @@ private struct UploadQueueItemInspector: View {
     @State private var showDeleteTagsPresetSheet: Bool = false
     @State private var tagsPresetIDToDelete: UUID?
 
+    @State private var renamePresetTarget: QueuePresetRenameTarget?
+    @State private var renamePresetName: String = ""
+    @State private var renamePresetError: String?
+
     private var itemProfile: Profile {
         appState.profiles.first(where: { $0.id == item.profileID }) ?? appState.activeProfile
     }
 
+    private var activeTitlePresetName: String? {
+        guard let id = selectedTitlePresetID else { return nil }
+        return itemProfile.videoTitlePresets.first(where: { $0.id == id })?.name
+    }
+
     private var activePresetName: String? {
         guard let id = selectedPresetID else { return nil }
-        return appState.thumbnailPromptPresets.first(where: { $0.id == id })?.name
+        return itemProfile.thumbnailPromptPresets.first(where: { $0.id == id })?.name
     }
 
     private var activeDescriptionPresetName: String? {
@@ -797,21 +838,7 @@ private struct UploadQueueItemInspector: View {
                 Divider()
 
                 // Video Title section (YouTube 100-char limit; empty falls back to filename slug on upload)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Label("Video Title", systemImage: "textformat")
-                            .font(.subheadline.bold())
-
-                        Spacer()
-
-                        Text("\(title.count) / \(YouTubeTitleValidator.maxCharacters) chars")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(title.count >= YouTubeTitleValidator.maxCharacters ? .red : .secondary)
-                    }
-
-                    TextField("Video Title (leave empty to use filename on upload)", text: $title)
-                        .textFieldStyle(.roundedBorder)
-                }
+                videoTitleSection
 
                 // Section 7: AI Thumbnail Prompt (Thumbnail Description, 1..10 Prompt Images, Presets, Variations & Generate button)
                 aiThumbnailPromptSection
@@ -977,6 +1004,39 @@ private struct UploadQueueItemInspector: View {
                 }
             )
         }
+        .sheet(isPresented: $showSaveTitlePresetSheet) {
+            SaveVideoTitlePresetSheet(
+                presetName: $newTitlePresetName,
+                errorMessage: $saveTitlePresetError,
+                profileName: itemProfile.name,
+                onSave: {
+                    do {
+                        let created = try appState.saveVideoTitlePreset(
+                            name: newTitlePresetName,
+                            titleText: title,
+                            forProfileID: itemProfile.id
+                        )
+                        selectedTitlePresetID = created.id
+                        showSaveTitlePresetSheet = false
+                    } catch {
+                        saveTitlePresetError = error.localizedDescription
+                    }
+                }
+            )
+        }
+        .sheet(isPresented: $showDeleteTitlePresetSheet) {
+            DeleteVideoTitlePresetSheet(
+                presets: itemProfile.videoTitlePresets,
+                selectedID: $titlePresetIDToDelete,
+                onDelete: { id in
+                    appState.deleteVideoTitlePreset(id: id, forProfileID: itemProfile.id)
+                    if selectedTitlePresetID == id {
+                        selectedTitlePresetID = nil
+                    }
+                    showDeleteTitlePresetSheet = false
+                }
+            )
+        }
         .sheet(isPresented: $showSavePresetSheet) {
             SaveThumbnailPresetSheet(
                 presetName: $newPresetName,
@@ -987,7 +1047,8 @@ private struct UploadQueueItemInspector: View {
                         let created = try appState.saveThumbnailPreset(
                             name: newPresetName,
                             promptDescription: thumbnailPromptDescription,
-                            images: promptImages
+                            images: promptImages,
+                            forProfileID: itemProfile.id
                         )
                         selectedPresetID = created.id
                         showSavePresetSheet = false
@@ -999,14 +1060,39 @@ private struct UploadQueueItemInspector: View {
         }
         .sheet(isPresented: $showDeletePresetSheet) {
             DeleteThumbnailPresetSheet(
-                presets: appState.thumbnailPromptPresets,
+                presets: itemProfile.thumbnailPromptPresets,
                 selectedID: $presetIDToDelete,
                 onDelete: { id in
-                    appState.deleteThumbnailPreset(id: id)
+                    appState.deleteThumbnailPreset(id: id, forProfileID: itemProfile.id)
                     if selectedPresetID == id {
                         selectedPresetID = nil
                     }
                     showDeletePresetSheet = false
+                }
+            )
+        }
+        .sheet(item: $renamePresetTarget) { target in
+            RenameQueuePresetSheet(
+                sectionTitle: target.sectionTitle,
+                profileName: itemProfile.name,
+                presetName: $renamePresetName,
+                errorMessage: $renamePresetError,
+                onRename: {
+                    do {
+                        switch target {
+                        case .videoTitle(let id):
+                            _ = try appState.renameVideoTitlePreset(id: id, newName: renamePresetName, forProfileID: itemProfile.id)
+                        case .thumbnailPrompt(let id):
+                            _ = try appState.renameThumbnailPreset(id: id, newName: renamePresetName, forProfileID: itemProfile.id)
+                        case .tags(let id):
+                            _ = try appState.renameVideoTagsPreset(id: id, newName: renamePresetName, forProfileID: itemProfile.id)
+                        case .videoDescription(let id):
+                            _ = try appState.renameVideoDescriptionPreset(id: id, newName: renamePresetName, forProfileID: itemProfile.id)
+                        }
+                        renamePresetTarget = nil
+                    } catch {
+                        renamePresetError = error.localizedDescription
+                    }
                 }
             )
         }
@@ -1231,6 +1317,126 @@ private struct UploadQueueItemInspector: View {
         }
     }
 
+    // MARK: - Video Title Section (Per-Profile Presets + Default)
+
+    private var videoTitleSection: some View {
+        let presets = itemProfile.videoTitlePresets
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Label("Video Title", systemImage: "textformat")
+                    .font(.subheadline.bold())
+
+                Spacer(minLength: 12)
+
+                Toggle("Default", isOn: Binding(
+                    get: {
+                        guard let selectedID = selectedTitlePresetID else { return false }
+                        return itemProfile.defaultVideoTitlePresetID == selectedID
+                    },
+                    set: { isDefault in
+                        guard let selectedID = selectedTitlePresetID else { return }
+                        if isDefault {
+                            appState.setDefaultVideoTitlePresetID(selectedID, forProfileID: itemProfile.id)
+                        } else if itemProfile.defaultVideoTitlePresetID == selectedID {
+                            appState.setDefaultVideoTitlePresetID(nil, forProfileID: itemProfile.id)
+                        }
+                    }
+                ))
+                .toggleStyle(.checkbox)
+                .disabled(selectedTitlePresetID == nil)
+                .help("Automatically use this video title preset for future recordings in \"\(itemProfile.name)\"")
+
+                Menu {
+                    ForEach(presets) { preset in
+                        Button {
+                            applyTitlePreset(preset)
+                        } label: {
+                            HStack {
+                                Text(preset.name + (itemProfile.defaultVideoTitlePresetID == preset.id ? " (Default)" : ""))
+                                if selectedTitlePresetID == preset.id {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+
+                    if !presets.isEmpty {
+                        Divider()
+                    }
+
+                    Button("Save Preset...") {
+                        newTitlePresetName = QueuePresetNameGenerator.nextUniqueName(
+                            prefix: "Video Title",
+                            existingNames: presets.map(\.name)
+                        )
+                        saveTitlePresetError = nil
+                        showSaveTitlePresetSheet = true
+                    }
+
+                    Button("Rename this preset...") {
+                        if let id = selectedTitlePresetID,
+                           let current = presets.first(where: { $0.id == id }) {
+                            renamePresetName = current.name
+                            renamePresetError = nil
+                            renamePresetTarget = .videoTitle(id)
+                        }
+                    }
+                    .disabled(selectedTitlePresetID == nil || !presets.contains(where: { $0.id == selectedTitlePresetID }))
+
+                    Button("Delete Preset...") {
+                        titlePresetIDToDelete = selectedTitlePresetID ?? presets.first?.id
+                        showDeleteTitlePresetSheet = true
+                    }
+                    .disabled(presets.isEmpty)
+
+                    Divider()
+
+                    Button("Save to text file...") {
+                        saveSectionTextToFile(title, defaultFilename: "video-title.txt")
+                    }
+
+                    Button("Load from text file...") {
+                        loadSectionTextFromFile(
+                            maxChars: YouTubeTitleValidator.maxCharacters,
+                            fieldName: "Video Title"
+                        ) { loaded in
+                            title = YouTubeTitleValidator.clamp(loaded)
+                        }
+                    }
+                } label: {
+                    if let activeTitlePresetName {
+                        Label("Preset: \(activeTitlePresetName)", systemImage: "slider.horizontal.3")
+                    } else {
+                        Label("Preset", systemImage: "slider.horizontal.3")
+                    }
+                }
+                .menuStyle(.borderedButton)
+                .fixedSize()
+            }
+
+            TextField("Video Title (leave empty to use filename on upload)", text: $title)
+                .textFieldStyle(.roundedBorder)
+
+            HStack {
+                Spacer()
+                Text("\(title.count) / \(YouTubeTitleValidator.maxCharacters) chars")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(title.count >= YouTubeTitleValidator.maxCharacters ? .red : .secondary)
+            }
+        }
+        .padding(12)
+        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.secondary.opacity(0.22), lineWidth: 1)
+        )
+    }
+
+    private func applyTitlePreset(_ preset: VideoTitlePreset) {
+        selectedTitlePresetID = preset.id
+        title = YouTubeTitleValidator.clamp(preset.titleText)
+    }
+
     // MARK: - Video Content Description Section (Live YouTube Validation + Per-Profile Presets)
 
     private var videoContentDescriptionSection: some View {
@@ -1280,16 +1486,44 @@ private struct UploadQueueItemInspector: View {
                     }
 
                     Button("Save Preset...") {
-                        newDescriptionPresetName = ""
+                        newDescriptionPresetName = QueuePresetNameGenerator.nextUniqueName(
+                            prefix: "Video Content Description",
+                            existingNames: presets.map(\.name)
+                        )
                         saveDescriptionPresetError = nil
                         showSaveDescriptionPresetSheet = true
                     }
+
+                    Button("Rename this preset...") {
+                        if let id = selectedDescriptionPresetID,
+                           let current = presets.first(where: { $0.id == id }) {
+                            renamePresetName = current.name
+                            renamePresetError = nil
+                            renamePresetTarget = .videoDescription(id)
+                        }
+                    }
+                    .disabled(selectedDescriptionPresetID == nil || !presets.contains(where: { $0.id == selectedDescriptionPresetID }))
 
                     Button("Delete Preset...") {
                         descriptionPresetIDToDelete = selectedDescriptionPresetID ?? presets.first?.id
                         showDeleteDescriptionPresetSheet = true
                     }
                     .disabled(presets.isEmpty)
+
+                    Divider()
+
+                    Button("Save to text file...") {
+                        saveSectionTextToFile(descriptionText, defaultFilename: "video-description.txt")
+                    }
+
+                    Button("Load from text file...") {
+                        loadSectionTextFromFile(
+                            maxChars: YouTubeDescriptionValidator.maxUTF8Bytes,
+                            fieldName: "Video Content Description"
+                        ) { loaded in
+                            descriptionText = loaded
+                        }
+                    }
                 } label: {
                     if let activeDescriptionPresetName {
                         Label("Preset: \(activeDescriptionPresetName)", systemImage: "slider.horizontal.3")
@@ -1410,16 +1644,41 @@ private struct UploadQueueItemInspector: View {
                     }
 
                     Button("Save Preset...") {
-                        newTagsPresetName = ""
+                        newTagsPresetName = QueuePresetNameGenerator.nextUniqueName(
+                            prefix: "Tags",
+                            existingNames: presets.map(\.name)
+                        )
                         saveTagsPresetError = nil
                         showSaveTagsPresetSheet = true
                     }
+
+                    Button("Rename this preset...") {
+                        if let id = selectedTagsPresetID,
+                           let current = presets.first(where: { $0.id == id }) {
+                            renamePresetName = current.name
+                            renamePresetError = nil
+                            renamePresetTarget = .tags(id)
+                        }
+                    }
+                    .disabled(selectedTagsPresetID == nil || !presets.contains(where: { $0.id == selectedTagsPresetID }))
 
                     Button("Delete Preset...") {
                         tagsPresetIDToDelete = selectedTagsPresetID ?? presets.first?.id
                         showDeleteTagsPresetSheet = true
                     }
                     .disabled(presets.isEmpty)
+
+                    Divider()
+
+                    Button("Save to text file...") {
+                        saveSectionTextToFile(tagsText, defaultFilename: "video-tags.txt")
+                    }
+
+                    Button("Load from text file...") {
+                        loadSectionTextFromFile(maxChars: nil, fieldName: "Tags") { loaded in
+                            tagsText = loaded.trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                    }
                 } label: {
                     if let activeTagsPresetName {
                         Label("Preset: \(activeTagsPresetName)", systemImage: "slider.horizontal.3")
@@ -1451,6 +1710,7 @@ private struct UploadQueueItemInspector: View {
 
     private var aiThumbnailPromptSection: some View {
         let _ = promptImagesRevision
+        let presets = itemProfile.thumbnailPromptPresets
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Label("AI Thumbnail Prompt", systemImage: "wand.and.stars")
@@ -1477,7 +1737,7 @@ private struct UploadQueueItemInspector: View {
                 .help("Automatically use this AI thumbnail prompt preset for future recordings in \"\(itemProfile.name)\"")
 
                 Menu {
-                    ForEach(appState.thumbnailPromptPresets) { preset in
+                    ForEach(presets) { preset in
                         Button {
                             applyPreset(preset)
                         } label: {
@@ -1490,21 +1750,46 @@ private struct UploadQueueItemInspector: View {
                         }
                     }
 
-                    if !appState.thumbnailPromptPresets.isEmpty {
+                    if !presets.isEmpty {
                         Divider()
                     }
 
                     Button("Save Preset...") {
-                        newPresetName = ""
+                        newPresetName = QueuePresetNameGenerator.nextUniqueName(
+                            prefix: "AI Thumbnail Prompt",
+                            existingNames: presets.map(\.name)
+                        )
                         savePresetError = nil
                         showSavePresetSheet = true
                     }
 
+                    Button("Rename this preset...") {
+                        if let id = selectedPresetID,
+                           let current = presets.first(where: { $0.id == id }) {
+                            renamePresetName = current.name
+                            renamePresetError = nil
+                            renamePresetTarget = .thumbnailPrompt(id)
+                        }
+                    }
+                    .disabled(selectedPresetID == nil || !presets.contains(where: { $0.id == selectedPresetID }))
+
                     Button("Delete Preset...") {
-                        presetIDToDelete = selectedPresetID ?? appState.thumbnailPromptPresets.first?.id
+                        presetIDToDelete = selectedPresetID ?? presets.first?.id
                         showDeletePresetSheet = true
                     }
-                    .disabled(appState.thumbnailPromptPresets.isEmpty)
+                    .disabled(presets.isEmpty)
+
+                    Divider()
+
+                    Button("Save to text file...") {
+                        saveSectionTextToFile(thumbnailPromptDescription, defaultFilename: "ai-thumbnail-prompt.txt")
+                    }
+
+                    Button("Load from text file...") {
+                        loadSectionTextFromFile(maxChars: nil, fieldName: "AI Thumbnail Prompt") { loaded in
+                            thumbnailPromptDescription = loaded
+                        }
+                    }
                 } label: {
                     if let activePresetName {
                         Label("Preset: \(activePresetName)", systemImage: "slider.horizontal.3")
@@ -2207,6 +2492,7 @@ private struct UploadQueueItemInspector: View {
             categoryID: categoryID,
             thumbnailPromptDescription: trimmedPrompt.isEmpty ? nil : thumbnailPromptDescription,
             thumbnailPromptImages: promptImages.isEmpty ? nil : Array(promptImages.prefix(ThumbnailPromptImageRef.maxAllowedCount)),
+            selectedVideoTitlePresetID: selectedTitlePresetID,
             selectedThumbnailPresetID: selectedPresetID,
             selectedVideoDescriptionPresetID: selectedDescriptionPresetID,
             selectedVideoTagsPresetID: selectedTagsPresetID
@@ -2225,6 +2511,7 @@ private struct UploadQueueItemInspector: View {
         categoryID = item.categoryID
         thumbnailPromptDescription = item.thumbnailPromptDescription ?? ""
         promptImages = item.thumbnailPromptImages ?? []
+        selectedTitlePresetID = item.selectedVideoTitlePresetID
         selectedPresetID = item.selectedThumbnailPresetID
         selectedDescriptionPresetID = item.selectedVideoDescriptionPresetID
         selectedTagsPresetID = item.selectedVideoTagsPresetID
@@ -2249,10 +2536,55 @@ private struct UploadQueueItemInspector: View {
         let trimmedPrompt = thumbnailPromptDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.thumbnailPromptDescription = trimmedPrompt.isEmpty ? nil : thumbnailPromptDescription
         copy.thumbnailPromptImages = promptImages.isEmpty ? nil : Array(promptImages.prefix(ThumbnailPromptImageRef.maxAllowedCount))
+        copy.selectedVideoTitlePresetID = selectedTitlePresetID
         copy.selectedThumbnailPresetID = selectedPresetID
         copy.selectedVideoDescriptionPresetID = selectedDescriptionPresetID
         copy.selectedVideoTagsPresetID = selectedTagsPresetID
         return copy
+    }
+
+    private func saveSectionTextToFile(_ text: String, defaultFilename: String) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = defaultFilename
+        panel.allowedContentTypes = [.plainText]
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try text.write(to: url, atomically: true, encoding: .utf8)
+                actionError = nil
+            } catch {
+                actionError = "Failed to save text file: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func loadSectionTextFromFile(maxChars: Int?, fieldName: String, onLoaded: (String) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.plainText, .text]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                let raw = try String(contentsOf: url, encoding: .utf8)
+                if let maxChars, raw.count > maxChars {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "\(fieldName) exceeds the \(maxChars)-character limit (\(raw.count) chars)."
+                    alert.informativeText = "Truncate to the first \(maxChars) characters?"
+                    alert.addButton(withTitle: "Truncate & Load")
+                    alert.addButton(withTitle: "Cancel")
+                    if alert.runModal() == .alertFirstButtonReturn {
+                        onLoaded(String(raw.prefix(maxChars)))
+                        actionError = nil
+                    }
+                } else {
+                    onLoaded(raw)
+                    actionError = nil
+                }
+            } catch {
+                actionError = "Failed to load text file: \(error.localizedDescription)"
+            }
+        }
     }
 
     private func saveEdits() {
@@ -3236,6 +3568,143 @@ private struct DeleteVideoTagsPresetSheet: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
                 .disabled(selectedID == nil)
+            }
+        }
+        .padding(18)
+        .frame(width: 400)
+    }
+}
+
+private struct SaveVideoTitlePresetSheet: View {
+    @Binding var presetName: String
+    @Binding var errorMessage: String?
+    let profileName: String
+    let onSave: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Save Video Title Preset")
+                .font(.headline)
+
+            Text("Saves the current Video Title text to profile \"\(profileName)\". Preset names must be unique.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            TextField("Unique Preset Name", text: $presetName)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    onSave()
+                }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            HStack {
+                Button("Cancel") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button("Save Preset") {
+                    onSave()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 400)
+    }
+}
+
+private struct DeleteVideoTitlePresetSheet: View {
+    let presets: [VideoTitlePreset]
+    @Binding var selectedID: UUID?
+    let onDelete: (UUID) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Delete Video Title Preset")
+                .font(.headline)
+
+            Picker("Preset", selection: $selectedID) {
+                ForEach(presets) { preset in
+                    Text(preset.name).tag(Optional(preset.id))
+                }
+            }
+
+            HStack {
+                Button("Cancel") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button("Delete Preset", role: .destructive) {
+                    if let id = selectedID {
+                        onDelete(id)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .disabled(selectedID == nil)
+            }
+        }
+        .padding(18)
+        .frame(width: 400)
+    }
+}
+
+private struct RenameQueuePresetSheet: View {
+    let sectionTitle: String
+    let profileName: String
+    @Binding var presetName: String
+    @Binding var errorMessage: String?
+    let onRename: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Rename \(sectionTitle) Preset")
+                .font(.headline)
+
+            Text("Enter a unique preset name for \(sectionTitle) in profile \"\(profileName)\".")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            TextField("Unique Preset Name", text: $presetName)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    onRename()
+                }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            HStack {
+                Button("Cancel") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button("Rename") {
+                    onRename()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(18)

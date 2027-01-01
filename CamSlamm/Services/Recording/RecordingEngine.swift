@@ -436,8 +436,12 @@ public final class RecordingEngine: Sendable {
 
         let defaultThumbnailPreset: ThumbnailPromptPreset?
         if let defaultThumbID = session.profile.defaultThumbnailPresetID {
-            let presets = (try? await store.loadThumbnailPresets()) ?? []
-            defaultThumbnailPreset = presets.first(where: { $0.id == defaultThumbID })
+            if let local = session.profile.thumbnailPromptPresets.first(where: { $0.id == defaultThumbID }) {
+                defaultThumbnailPreset = local
+            } else {
+                let legacy = (try? await store.loadThumbnailPresets()) ?? []
+                defaultThumbnailPreset = legacy.first(where: { $0.id == defaultThumbID })
+            }
         } else {
             defaultThumbnailPreset = nil
         }
@@ -449,7 +453,7 @@ public final class RecordingEngine: Sendable {
             sourceFilename: recordedFilename,
             durationSeconds: durationSeconds,
             fileSizeBytes: fileSize,
-            title: "",
+            title: session.profile.effectiveDefaultVideoTitle,
             description: session.profile.effectiveDefaultVideoDescription,
             tags: session.profile.effectiveDefaultVideoTags,
             // Explicit privacyStatus per Nov 2026 YouTube API rules (never rely on API default).
@@ -457,6 +461,7 @@ public final class RecordingEngine: Sendable {
             categoryID: session.profile.effectiveDefaultCategoryID,
             thumbnailPromptDescription: defaultThumbnailPreset?.promptDescription,
             thumbnailPromptImages: defaultThumbnailPreset.flatMap { $0.images.isEmpty ? nil : $0.images },
+            selectedVideoTitlePresetID: session.profile.defaultVideoTitlePresetID,
             selectedThumbnailPresetID: defaultThumbnailPreset?.id,
             selectedVideoDescriptionPresetID: session.profile.defaultVideoDescriptionPresetID,
             selectedVideoTagsPresetID: session.profile.defaultVideoTagsPresetID,

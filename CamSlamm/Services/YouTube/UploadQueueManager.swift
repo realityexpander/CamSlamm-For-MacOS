@@ -151,8 +151,12 @@ public final class UploadQueueManager {
 
         let defaultThumbnailPreset: ThumbnailPromptPreset?
         if let defaultThumbID = profile.defaultThumbnailPresetID {
-            let presets = (try? await store.loadThumbnailPresets()) ?? []
-            defaultThumbnailPreset = presets.first(where: { $0.id == defaultThumbID })
+            if let local = profile.thumbnailPromptPresets.first(where: { $0.id == defaultThumbID }) {
+                defaultThumbnailPreset = local
+            } else {
+                let legacy = (try? await store.loadThumbnailPresets()) ?? []
+                defaultThumbnailPreset = legacy.first(where: { $0.id == defaultThumbID })
+            }
         } else {
             defaultThumbnailPreset = nil
         }
@@ -164,13 +168,14 @@ public final class UploadQueueManager {
             sourceFilename: url.lastPathComponent,
             durationSeconds: durationSeconds,
             fileSizeBytes: fileSize,
-            title: "",
+            title: profile.effectiveDefaultVideoTitle,
             description: profile.effectiveDefaultVideoDescription,
             tags: profile.effectiveDefaultVideoTags,
             privacyStatus: profile.effectiveDefaultPrivacyStatus,
             categoryID: profile.effectiveDefaultCategoryID,
             thumbnailPromptDescription: defaultThumbnailPreset?.promptDescription,
             thumbnailPromptImages: defaultThumbnailPreset.flatMap { $0.images.isEmpty ? nil : $0.images },
+            selectedVideoTitlePresetID: profile.defaultVideoTitlePresetID,
             selectedThumbnailPresetID: defaultThumbnailPreset?.id,
             selectedVideoDescriptionPresetID: profile.defaultVideoDescriptionPresetID,
             selectedVideoTagsPresetID: profile.defaultVideoTagsPresetID,

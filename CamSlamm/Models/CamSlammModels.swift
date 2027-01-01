@@ -20,8 +20,11 @@ public struct Profile: Identifiable, Codable, Sendable {
     public var preferredAIProvider: AIImageProvider?
     public var defaultCategoryID: String?
     public var defaultPrivacyStatus: YouTubePrivacyStatus?
+    public var videoTitlePresets: [VideoTitlePreset]
+    public var defaultVideoTitlePresetID: UUID?
     public var videoDescriptionPresets: [VideoDescriptionPreset]
     public var defaultVideoDescriptionPresetID: UUID?
+    public var thumbnailPromptPresets: [ThumbnailPromptPreset]
     public var defaultThumbnailPresetID: UUID?
     public var videoTagsPresets: [VideoTagsPreset]
     public var defaultVideoTagsPresetID: UUID?
@@ -50,6 +53,14 @@ public struct Profile: Identifiable, Codable, Sendable {
             return explicit
         }
         return youtubeChannel?.defaultPrivacyStatus ?? .private
+    }
+
+    public var effectiveDefaultVideoTitle: String {
+        if let defaultID = defaultVideoTitlePresetID,
+           let preset = videoTitlePresets.first(where: { $0.id == defaultID }) {
+            return YouTubeTitleValidator.clamp(preset.titleText)
+        }
+        return ""
     }
 
     public var effectiveDefaultVideoDescription: String {
@@ -85,8 +96,11 @@ public struct Profile: Identifiable, Codable, Sendable {
         preferredAIProvider: AIImageProvider? = nil,
         defaultCategoryID: String? = nil,
         defaultPrivacyStatus: YouTubePrivacyStatus? = nil,
+        videoTitlePresets: [VideoTitlePreset] = [],
+        defaultVideoTitlePresetID: UUID? = nil,
         videoDescriptionPresets: [VideoDescriptionPreset] = [],
         defaultVideoDescriptionPresetID: UUID? = nil,
+        thumbnailPromptPresets: [ThumbnailPromptPreset] = [],
         defaultThumbnailPresetID: UUID? = nil,
         videoTagsPresets: [VideoTagsPreset] = [],
         defaultVideoTagsPresetID: UUID? = nil,
@@ -111,8 +125,11 @@ public struct Profile: Identifiable, Codable, Sendable {
         self.preferredAIProvider = preferredAIProvider
         self.defaultCategoryID = defaultCategoryID ?? youtubeChannel?.defaultCategoryID ?? "22"
         self.defaultPrivacyStatus = defaultPrivacyStatus ?? youtubeChannel?.defaultPrivacyStatus
+        self.videoTitlePresets = videoTitlePresets
+        self.defaultVideoTitlePresetID = defaultVideoTitlePresetID
         self.videoDescriptionPresets = videoDescriptionPresets
         self.defaultVideoDescriptionPresetID = defaultVideoDescriptionPresetID
+        self.thumbnailPromptPresets = thumbnailPromptPresets
         self.defaultThumbnailPresetID = defaultThumbnailPresetID
         self.videoTagsPresets = videoTagsPresets
         self.defaultVideoTagsPresetID = defaultVideoTagsPresetID
@@ -139,8 +156,11 @@ public struct Profile: Identifiable, Codable, Sendable {
         case preferredAIProvider
         case defaultCategoryID
         case defaultPrivacyStatus
+        case videoTitlePresets
+        case defaultVideoTitlePresetID
         case videoDescriptionPresets
         case defaultVideoDescriptionPresetID
+        case thumbnailPromptPresets
         case defaultThumbnailPresetID
         case videoTagsPresets
         case defaultVideoTagsPresetID
@@ -176,8 +196,11 @@ public struct Profile: Identifiable, Codable, Sendable {
         } else {
             defaultPrivacyStatus = youtubeChannel?.defaultPrivacyStatus
         }
+        videoTitlePresets = try c.decodeIfPresent([VideoTitlePreset].self, forKey: .videoTitlePresets) ?? []
+        defaultVideoTitlePresetID = try c.decodeIfPresent(UUID.self, forKey: .defaultVideoTitlePresetID)
         videoDescriptionPresets = try c.decodeIfPresent([VideoDescriptionPreset].self, forKey: .videoDescriptionPresets) ?? []
         defaultVideoDescriptionPresetID = try c.decodeIfPresent(UUID.self, forKey: .defaultVideoDescriptionPresetID)
+        thumbnailPromptPresets = try c.decodeIfPresent([ThumbnailPromptPreset].self, forKey: .thumbnailPromptPresets) ?? []
         defaultThumbnailPresetID = try c.decodeIfPresent(UUID.self, forKey: .defaultThumbnailPresetID)
         videoTagsPresets = try c.decodeIfPresent([VideoTagsPreset].self, forKey: .videoTagsPresets) ?? []
         defaultVideoTagsPresetID = try c.decodeIfPresent(UUID.self, forKey: .defaultVideoTagsPresetID)
@@ -2151,6 +2174,57 @@ public enum VideoTagsPresetError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
+public struct VideoTitlePreset: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var titleText: String
+    public var createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        titleText: String,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.titleText = YouTubeTitleValidator.clamp(titleText)
+        self.createdAt = createdAt
+    }
+}
+
+public enum VideoTitlePresetError: Error, LocalizedError, Equatable, Sendable {
+    case emptyName
+    case duplicateName(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyName:
+            return "Please enter a unique name for the video title preset."
+        case .duplicateName(let name):
+            return "A video title preset named \"\(name)\" already exists in this profile. Please enter a unique name."
+        }
+    }
+}
+
+/// Generates collision-free auto-incremented preset names (e.g., `"AI Thumbnail Prompt 1"`, `"Video Title 2"`).
+public enum QueuePresetNameGenerator {
+    public static func nextUniqueName(prefix: String, existingNames: [String]) -> String {
+        var index = 1
+        while true {
+            let candidate = "\(prefix) \(index)"
+            let conflicts = existingNames.contains { existing in
+                existing.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .caseInsensitiveCompare(candidate) == .orderedSame
+            }
+            if !conflicts {
+                return candidate
+            }
+            index += 1
+        }
+    }
+}
+
 public struct YouTubeDescriptionValidationResult: Equatable, Sendable {
     public let illegalRanges: [NSRange]
     public let warnings: [String]
@@ -2289,6 +2363,7 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
     public var thumbnailPromptConcept: String?
     public var thumbnailPromptDescription: String?
     public var thumbnailPromptImages: [ThumbnailPromptImageRef]?
+    public var selectedVideoTitlePresetID: UUID?
     public var selectedThumbnailPresetID: UUID?
     public var selectedVideoDescriptionPresetID: UUID?
     public var selectedVideoTagsPresetID: UUID?
@@ -2373,6 +2448,7 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         thumbnailPromptConcept: String? = nil,
         thumbnailPromptDescription: String? = nil,
         thumbnailPromptImages: [ThumbnailPromptImageRef]? = nil,
+        selectedVideoTitlePresetID: UUID? = nil,
         selectedThumbnailPresetID: UUID? = nil,
         selectedVideoDescriptionPresetID: UUID? = nil,
         selectedVideoTagsPresetID: UUID? = nil,
@@ -2409,6 +2485,7 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
         self.thumbnailPromptConcept = thumbnailPromptConcept
         self.thumbnailPromptDescription = thumbnailPromptDescription
         self.thumbnailPromptImages = thumbnailPromptImages
+        self.selectedVideoTitlePresetID = selectedVideoTitlePresetID
         self.selectedThumbnailPresetID = selectedThumbnailPresetID
         self.selectedVideoDescriptionPresetID = selectedVideoDescriptionPresetID
         self.selectedVideoTagsPresetID = selectedVideoTagsPresetID
@@ -2441,6 +2518,7 @@ public struct UploadQueueItem: Identifiable, Codable, Sendable {
                 guard let imgs = thumbnailPromptImages, !imgs.isEmpty else { return nil }
                 return Array(imgs.prefix(ThumbnailPromptImageRef.maxAllowedCount))
             }(),
+            selectedVideoTitlePresetID: selectedVideoTitlePresetID,
             selectedThumbnailPresetID: selectedThumbnailPresetID,
             selectedVideoDescriptionPresetID: selectedVideoDescriptionPresetID,
             selectedVideoTagsPresetID: selectedVideoTagsPresetID
@@ -2460,6 +2538,7 @@ public struct UploadQueueDraftSnapshot: Equatable, Sendable {
     public var categoryID: String
     public var thumbnailPromptDescription: String?
     public var thumbnailPromptImages: [ThumbnailPromptImageRef]?
+    public var selectedVideoTitlePresetID: UUID?
     public var selectedThumbnailPresetID: UUID?
     public var selectedVideoDescriptionPresetID: UUID?
     public var selectedVideoTagsPresetID: UUID?
@@ -2473,6 +2552,7 @@ public struct UploadQueueDraftSnapshot: Equatable, Sendable {
         categoryID: String,
         thumbnailPromptDescription: String?,
         thumbnailPromptImages: [ThumbnailPromptImageRef]?,
+        selectedVideoTitlePresetID: UUID? = nil,
         selectedThumbnailPresetID: UUID?,
         selectedVideoDescriptionPresetID: UUID?,
         selectedVideoTagsPresetID: UUID? = nil
@@ -2485,6 +2565,7 @@ public struct UploadQueueDraftSnapshot: Equatable, Sendable {
         self.categoryID = categoryID
         self.thumbnailPromptDescription = thumbnailPromptDescription
         self.thumbnailPromptImages = thumbnailPromptImages
+        self.selectedVideoTitlePresetID = selectedVideoTitlePresetID
         self.selectedThumbnailPresetID = selectedThumbnailPresetID
         self.selectedVideoDescriptionPresetID = selectedVideoDescriptionPresetID
         self.selectedVideoTagsPresetID = selectedVideoTagsPresetID

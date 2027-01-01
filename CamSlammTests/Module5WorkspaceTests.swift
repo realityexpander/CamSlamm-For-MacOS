@@ -3196,6 +3196,99 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertEqual(AppState.builtInHotkeyConflictDescription(keyCode: 30, modifierMask: shift | cmd), "Send Layer to Back")
         XCTAssertEqual(AppState.builtInHotkeyConflictDescription(keyCode: 4, modifierMask: shift | cmd), "Hide / Show Layer")
     }
+
+    @MainActor
+    func testBuild61QueuePerProfilePresetsRenameAndAutoNaming() throws {
+        // 1. Collision-free auto-naming per section
+        XCTAssertEqual(
+            QueuePresetNameGenerator.nextUniqueName(prefix: "AI Thumbnail Prompt", existingNames: []),
+            "AI Thumbnail Prompt 1"
+        )
+        XCTAssertEqual(
+            QueuePresetNameGenerator.nextUniqueName(
+                prefix: "AI Thumbnail Prompt",
+                existingNames: ["ai thumbnail prompt 1", "AI Thumbnail Prompt 2"]
+            ),
+            "AI Thumbnail Prompt 3"
+        )
+        XCTAssertEqual(
+            QueuePresetNameGenerator.nextUniqueName(
+                prefix: "Video Title",
+                existingNames: ["Video Title 1", "Video Title 3"]
+            ),
+            "Video Title 2"
+        )
+
+        // 2. Per-profile isolation for all 4 sections (Video Title, AI Thumbnail Prompt, Tags, Video Content Description)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CamSlammBuild61Tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        let profileA = state.activeProfile
+        let profileB = state.createProfile(name: "Second Channel")
+
+        // Save one preset per section in Profile A
+        let titleA = try state.saveVideoTitlePreset(name: "Video Title 1", titleText: "Episode Title", forProfileID: profileA.id)
+        let thumbA = try state.saveThumbnailPreset(name: "AI Thumbnail Prompt 1", promptDescription: "Bold text left", images: [], forProfileID: profileA.id)
+        let tagsA = try state.saveVideoTagsPreset(name: "Tags 1", tags: ["swift", "macos"], forProfileID: profileA.id)
+        let descA = try state.saveVideoDescriptionPreset(name: "Video Content Description 1", descriptionText: "Welcome back!", forProfileID: profileA.id)
+
+        // Profile B must remain completely isolated and allow saving the exact same names
+        let reloadedB = try XCTUnwrap(state.profiles.first(where: { $0.id == profileB.id }))
+        XCTAssertTrue(reloadedB.videoTitlePresets.isEmpty)
+        XCTAssertTrue(reloadedB.thumbnailPromptPresets.isEmpty)
+        XCTAssertTrue(reloadedB.videoTagsPresets.isEmpty)
+        XCTAssertTrue(reloadedB.videoDescriptionPresets.isEmpty)
+
+        _ = try state.saveVideoTitlePreset(name: "Video Title 1", titleText: "Channel B Title", forProfileID: profileB.id)
+        _ = try state.saveThumbnailPreset(name: "AI Thumbnail Prompt 1", promptDescription: "Channel B Thumb", images: [], forProfileID: profileB.id)
+        _ = try state.saveVideoTagsPreset(name: "Tags 1", tags: ["podcast"], forProfileID: profileB.id)
+        _ = try state.saveVideoDescriptionPreset(name: "Video Content Description 1", descriptionText: "Channel B Desc", forProfileID: profileB.id)
+
+        // 3. Rename presets & enforce case-insensitive uniqueness per section within the same profile
+        let titleA2 = try state.saveVideoTitlePreset(name: "Video Title 2", titleText: "Second", forProfileID: profileA.id)
+        XCTAssertThrowsError(
+            try state.renameVideoTitlePreset(id: titleA.id, newName: "  video title 2 ", forProfileID: profileA.id)
+        )
+        let renamedTitle = try state.renameVideoTitlePreset(id: titleA.id, newName: "Weekly Title", forProfileID: profileA.id)
+        XCTAssertEqual(renamedTitle.name, "Weekly Title")
+
+        let thumbA2 = try state.saveThumbnailPreset(name: "AI Thumbnail Prompt 2", promptDescription: "Alt", images: [], forProfileID: profileA.id)
+        XCTAssertThrowsError(
+            try state.renameThumbnailPreset(id: thumbA.id, newName: "ai thumbnail prompt 2", forProfileID: profileA.id)
+        )
+        let renamedThumb = try state.renameThumbnailPreset(id: thumbA.id, newName: "Hero Thumbnail", forProfileID: profileA.id)
+        XCTAssertEqual(renamedThumb.name, "Hero Thumbnail")
+
+        let tagsA2 = try state.saveVideoTagsPreset(name: "Tags 2", tags: ["dev"], forProfileID: profileA.id)
+        XCTAssertThrowsError(
+            try state.renameVideoTagsPreset(id: tagsA.id, newName: "TAGS 2", forProfileID: profileA.id)
+        )
+        let renamedTags = try state.renameVideoTagsPreset(id: tagsA.id, newName: "Dev Tags", forProfileID: profileA.id)
+        XCTAssertEqual(renamedTags.name, "Dev Tags")
+
+        let descA2 = try state.saveVideoDescriptionPreset(name: "Video Content Description 2", descriptionText: "Alt desc", forProfileID: profileA.id)
+        XCTAssertThrowsError(
+            try state.renameVideoDescriptionPreset(id: descA.id, newName: "video content description 2", forProfileID: profileA.id)
+        )
+        let renamedDesc = try state.renameVideoDescriptionPreset(id: descA.id, newName: "Main Desc", forProfileID: profileA.id)
+        XCTAssertEqual(renamedDesc.name, "Main Desc")
+
+        // 4. Default Video Title preset resolves via Profile.effectiveDefaultVideoTitle and clears on delete
+        state.setDefaultVideoTitlePresetID(titleA.id, forProfileID: profileA.id)
+        let updatedA = try XCTUnwrap(state.profiles.first(where: { $0.id == profileA.id }))
+        XCTAssertEqual(updatedA.effectiveDefaultVideoTitle, "Episode Title")
+        state.deleteVideoTitlePreset(id: titleA.id, forProfileID: profileA.id)
+        let afterDeleteA = try XCTUnwrap(state.profiles.first(where: { $0.id == profileA.id }))
+        XCTAssertNil(afterDeleteA.defaultVideoTitlePresetID)
+        XCTAssertEqual(afterDeleteA.effectiveDefaultVideoTitle, "")
+        XCTAssertEqual(afterDeleteA.videoTitlePresets.map(\.id), [titleA2.id])
+        XCTAssertEqual(afterDeleteA.thumbnailPromptPresets.map(\.id), [thumbA.id, thumbA2.id])
+        XCTAssertEqual(afterDeleteA.videoTagsPresets.map(\.id), [tagsA.id, tagsA2.id])
+        XCTAssertEqual(afterDeleteA.videoDescriptionPresets.map(\.id), [descA.id, descA2.id])
+    }
 }
 
 

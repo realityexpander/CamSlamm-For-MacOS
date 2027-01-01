@@ -142,7 +142,9 @@ public final class AppState {
     public var masterMixGain: Float = 1.0
     public var isMasterMixMuted: Bool = false
     public private(set) var configuredAIProviders: [AIImageProvider] = []
-    public private(set) var thumbnailPromptPresets: [ThumbnailPromptPreset] = []
+    public var thumbnailPromptPresets: [ThumbnailPromptPreset] {
+        activeProfile.thumbnailPromptPresets
+    }
     /// Globally persisted custom cubic-bezier transition curve presets (shared across all profiles).
     public private(set) var transitionCurvePresets: [TransitionCurvePreset] = []
 
@@ -349,7 +351,7 @@ public final class AppState {
                 }
             }
             try await uploadQueueManager.load()
-            thumbnailPromptPresets = (try? await store.loadThumbnailPresets()) ?? []
+            await loadThumbnailPresets()
             preloadActiveAssets()
             if startHardwareEnabled {
                 await refreshPermissionsAndDevices()
@@ -3139,20 +3141,37 @@ public final class AppState {
     }
 
     public func loadThumbnailPresets() async {
-        thumbnailPromptPresets = (try? await store.loadThumbnailPresets()) ?? []
+        let legacyPresets = (try? await store.loadThumbnailPresets()) ?? []
+        guard !legacyPresets.isEmpty else { return }
+        var didMigrate = false
+        for idx in profiles.indices where profiles[idx].thumbnailPromptPresets.isEmpty {
+            var updated = profiles[idx]
+            updated.thumbnailPromptPresets = legacyPresets
+            updateProfile(updated)
+            didMigrate = true
+        }
+        if didMigrate {
+            // Legacy presets are now stored per-profile.
+            try? await store.saveThumbnailPresets([])
+        }
     }
 
     @discardableResult
     public func saveThumbnailPreset(
         name: String,
         promptDescription: String,
-        images: [ThumbnailPromptImageRef]
+        images: [ThumbnailPromptImageRef],
+        forProfileID profileID: UUID? = nil
     ) throws -> ThumbnailPromptPreset {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else {
             throw ThumbnailPresetError.emptyName
         }
-        if thumbnailPromptPresets.contains(where: { $0.name.caseInsensitiveCompare(trimmedName) == .orderedSame }) {
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }) else {
+            throw ThumbnailPresetError.emptyName
+        }
+        if target.thumbnailPromptPresets.contains(where: { $0.name.caseInsensitiveCompare(trimmedName) == .orderedSame }) {
             throw ThumbnailPresetError.duplicateName(trimmedName)
         }
         if images.count > ThumbnailPromptImageRef.maxAllowedCount {
@@ -3172,19 +3191,45 @@ public final class AppState {
             promptDescription: promptDescription,
             images: images
         )
-        thumbnailPromptPresets.append(created)
-        persistThumbnailPresetsAsync()
+        target.thumbnailPromptPresets.append(created)
+        updateProfile(target)
         return created
     }
 
-    public func deleteThumbnailPreset(id: UUID) {
-        thumbnailPromptPresets.removeAll { $0.id == id }
-        for idx in profiles.indices where profiles[idx].defaultThumbnailPresetID == id {
-            var updated = profiles[idx]
-            updated.defaultThumbnailPresetID = nil
-            updateProfile(updated)
+    @discardableResult
+    public func renameThumbnailPreset(
+        id: UUID,
+        newName: String,
+        forProfileID profileID: UUID? = nil
+    ) throws -> ThumbnailPromptPreset {
+        let trimmedName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw ThumbnailPresetError.emptyName
         }
-        persistThumbnailPresetsAsync()
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }),
+              let idx = target.thumbnailPromptPresets.firstIndex(where: { $0.id == id }) else {
+            throw ThumbnailPresetError.emptyName
+        }
+        if target.thumbnailPromptPresets.contains(where: {
+            $0.id != id && $0.name.caseInsensitiveCompare(trimmedName) == .orderedSame
+        }) {
+            throw ThumbnailPresetError.duplicateName(trimmedName)
+        }
+        target.thumbnailPromptPresets[idx].name = trimmedName
+        let updated = target.thumbnailPromptPresets[idx]
+        updateProfile(target)
+        return updated
+    }
+
+    public func deleteThumbnailPreset(id: UUID, forProfileID profileID: UUID? = nil) {
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }) else { return }
+        target.thumbnailPromptPresets.removeAll { $0.id == id }
+        if target.defaultThumbnailPresetID == id {
+            target.defaultThumbnailPresetID = nil
+        }
+        updateProfile(target)
     }
 
     public func setDefaultThumbnailPresetID(_ presetID: UUID?, forProfileID profileID: UUID? = nil) {
@@ -3194,11 +3239,75 @@ public final class AppState {
         updateProfile(target)
     }
 
-    private func persistThumbnailPresetsAsync() {
-        let snapshot = thumbnailPromptPresets
-        Task {
-            try? await store.saveThumbnailPresets(snapshot)
+    // MARK: - Per-Profile Video Title Presets
+
+    @discardableResult
+    public func saveVideoTitlePreset(
+        name: String,
+        titleText: String,
+        forProfileID profileID: UUID? = nil
+    ) throws -> VideoTitlePreset {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw VideoTitlePresetError.emptyName
         }
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }) else {
+            throw VideoTitlePresetError.emptyName
+        }
+        if target.videoTitlePresets.contains(where: { $0.name.caseInsensitiveCompare(trimmedName) == .orderedSame }) {
+            throw VideoTitlePresetError.duplicateName(trimmedName)
+        }
+        let created = VideoTitlePreset(
+            name: trimmedName,
+            titleText: YouTubeTitleValidator.clamp(titleText)
+        )
+        target.videoTitlePresets.append(created)
+        updateProfile(target)
+        return created
+    }
+
+    @discardableResult
+    public func renameVideoTitlePreset(
+        id: UUID,
+        newName: String,
+        forProfileID profileID: UUID? = nil
+    ) throws -> VideoTitlePreset {
+        let trimmedName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw VideoTitlePresetError.emptyName
+        }
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }),
+              let idx = target.videoTitlePresets.firstIndex(where: { $0.id == id }) else {
+            throw VideoTitlePresetError.emptyName
+        }
+        if target.videoTitlePresets.contains(where: {
+            $0.id != id && $0.name.caseInsensitiveCompare(trimmedName) == .orderedSame
+        }) {
+            throw VideoTitlePresetError.duplicateName(trimmedName)
+        }
+        target.videoTitlePresets[idx].name = trimmedName
+        let updated = target.videoTitlePresets[idx]
+        updateProfile(target)
+        return updated
+    }
+
+    public func deleteVideoTitlePreset(id: UUID, forProfileID profileID: UUID? = nil) {
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }) else { return }
+        target.videoTitlePresets.removeAll { $0.id == id }
+        if target.defaultVideoTitlePresetID == id {
+            target.defaultVideoTitlePresetID = nil
+        }
+        updateProfile(target)
+    }
+
+    public func setDefaultVideoTitlePresetID(_ presetID: UUID?, forProfileID profileID: UUID? = nil) {
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }) else { return }
+        target.defaultVideoTitlePresetID = presetID
+        updateProfile(target)
     }
 
     // MARK: - Per-Profile Video Content Description Presets
@@ -3227,6 +3336,32 @@ public final class AppState {
         target.videoDescriptionPresets.append(created)
         updateProfile(target)
         return created
+    }
+
+    @discardableResult
+    public func renameVideoDescriptionPreset(
+        id: UUID,
+        newName: String,
+        forProfileID profileID: UUID? = nil
+    ) throws -> VideoDescriptionPreset {
+        let trimmedName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw VideoDescriptionPresetError.emptyName
+        }
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }),
+              let idx = target.videoDescriptionPresets.firstIndex(where: { $0.id == id }) else {
+            throw VideoDescriptionPresetError.emptyName
+        }
+        if target.videoDescriptionPresets.contains(where: {
+            $0.id != id && $0.name.caseInsensitiveCompare(trimmedName) == .orderedSame
+        }) {
+            throw VideoDescriptionPresetError.duplicateName(trimmedName)
+        }
+        target.videoDescriptionPresets[idx].name = trimmedName
+        let updated = target.videoDescriptionPresets[idx]
+        updateProfile(target)
+        return updated
     }
 
     public func deleteVideoDescriptionPreset(id: UUID, forProfileID profileID: UUID? = nil) {
@@ -3275,6 +3410,32 @@ public final class AppState {
         target.videoTagsPresets.append(created)
         updateProfile(target)
         return created
+    }
+
+    @discardableResult
+    public func renameVideoTagsPreset(
+        id: UUID,
+        newName: String,
+        forProfileID profileID: UUID? = nil
+    ) throws -> VideoTagsPreset {
+        let trimmedName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw VideoTagsPresetError.emptyName
+        }
+        let targetID = profileID ?? activeProfileID
+        guard var target = profiles.first(where: { $0.id == targetID }),
+              let idx = target.videoTagsPresets.firstIndex(where: { $0.id == id }) else {
+            throw VideoTagsPresetError.emptyName
+        }
+        if target.videoTagsPresets.contains(where: {
+            $0.id != id && $0.name.caseInsensitiveCompare(trimmedName) == .orderedSame
+        }) {
+            throw VideoTagsPresetError.duplicateName(trimmedName)
+        }
+        target.videoTagsPresets[idx].name = trimmedName
+        let updated = target.videoTagsPresets[idx]
+        updateProfile(target)
+        return updated
     }
 
     public func deleteVideoTagsPreset(id: UUID, forProfileID profileID: UUID? = nil) {
