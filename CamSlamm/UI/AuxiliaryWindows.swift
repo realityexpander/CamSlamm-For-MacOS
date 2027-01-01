@@ -1224,6 +1224,54 @@ private struct TransitionSecondsTextField: NSViewRepresentable {
     }
 }
 
+/// Zero-lag, scrubbable linear progress bar synced directly to display refresh rate (bypasses NSProgressIndicator smoothing).
+private struct TransitionScrubProgressBar: View {
+    let progress: Double
+    let onScrub: (Double) -> Void
+
+    var body: some View {
+        let clamped = max(0.0, min(1.0, progress))
+        GeometryReader { geo in
+            let width = max(1.0, geo.size.width)
+            let knobDiameter: CGFloat = 12.0
+            let usableWidth = max(1.0, width - knobDiameter)
+            let knobX = (knobDiameter * 0.5) + CGFloat(clamped) * usableWidth
+            let fillWidth = max(0.0, min(width, knobX))
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.secondary.opacity(0.24))
+                    .frame(height: 6)
+
+                Capsule()
+                    .fill(Color.accentColor)
+                    .frame(width: fillWidth, height: 6)
+
+                Circle()
+                    .fill(Color.white)
+                    .overlay(Circle().stroke(Color.accentColor, lineWidth: 1.5))
+                    .shadow(color: Color.black.opacity(0.25), radius: 1.5, y: 0.5)
+                    .frame(width: knobDiameter, height: knobDiameter)
+                    .position(x: knobX, y: geo.size.height * 0.5)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let raw = (value.location.x - knobDiameter * 0.5) / usableWidth
+                        let fraction = max(0.0, min(1.0, Double(raw)))
+                        onScrub(fraction)
+                    }
+            )
+            .transaction { tx in
+                tx.animation = nil
+            }
+        }
+        .frame(height: 18)
+    }
+}
+
 public struct SceneTransitionsSettingsWindowView: View {
     @Bindable var appState: AppState
 
@@ -1235,6 +1283,7 @@ public struct SceneTransitionsSettingsWindowView: View {
     @State private var previewPhase: SceneTransitionPhase = .in
     @State private var previewStartTime: TimeInterval = Date().timeIntervalSinceReferenceDate
     @State private var isPlayingPreview: Bool = false
+    @State private var previewProgress: Double = 1.0
     @State private var isPromptingUnapplied: Bool = false
 
     public init(appState: AppState) {
@@ -1393,10 +1442,15 @@ public struct SceneTransitionsSettingsWindowView: View {
                         let now = context.date.timeIntervalSinceReferenceDate
                         let cfg = activePreviewConfig
                         let duration = cfg.isActive ? cfg.durationSeconds : 0.0
-                        let elapsed = isPlayingPreview ? max(0.0, now - previewStartTime) : duration
-                        let rawProgress: Double = duration > 0 ? min(1.0, elapsed / duration) : 1.0
+                        let rawProgress: Double = {
+                            guard duration > 0 else { return 1.0 }
+                            if isPlayingPreview {
+                                return max(0.0, min(1.0, (now - previewStartTime) / duration))
+                            }
+                            return max(0.0, min(1.0, previewProgress))
+                        }()
                         let easedProgress = TransitionEasing.easeInOut.evaluate(rawProgress)
-                        let clampedElapsed = min(duration, elapsed)
+                        let clampedElapsed = rawProgress * duration
                         let transitionLabel = cfg.isActive
                             ? "\(cfg.kind.displayName(for: previewPhase)) • \(SceneTransitionConfig.formatDuration(cfg.durationSeconds))s"
                             : "Cut"
@@ -1436,6 +1490,9 @@ public struct SceneTransitionsSettingsWindowView: View {
                                     RoundedRectangle(cornerRadius: 8)
                                         .strokeBorder(Color.secondary.opacity(0.35), lineWidth: 1)
                                 )
+                                .transaction { tx in
+                                    tx.animation = nil
+                                }
                             }
                             .aspectRatio(16.0 / 9.0, contentMode: .fit)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1443,8 +1500,10 @@ public struct SceneTransitionsSettingsWindowView: View {
                             // Hide progress bar for Cut transitions
                             if cfg.isActive {
                                 HStack(spacing: 8) {
-                                    ProgressView(value: rawProgress, total: 1.0)
-                                        .progressViewStyle(.linear)
+                                    TransitionScrubProgressBar(progress: rawProgress) { scrubbed in
+                                        isPlayingPreview = false
+                                        previewProgress = scrubbed
+                                    }
 
                                     Text("\(String(format: "%.1f", clampedElapsed))s / \(SceneTransitionConfig.formatDuration(duration))s")
                                         .font(.caption.monospacedDigit())
@@ -1455,6 +1514,7 @@ public struct SceneTransitionsSettingsWindowView: View {
                         }
                         .onChange(of: rawProgress >= 1.0) { _, finished in
                             if finished && isPlayingPreview {
+                                previewProgress = 1.0
                                 isPlayingPreview = false
                             }
                         }
@@ -1661,6 +1721,7 @@ public struct SceneTransitionsSettingsWindowView: View {
         previewPhase = phase
         previewStartTime = Date().timeIntervalSinceReferenceDate
         let cfg = (phase == .in) ? draftIn : draftOut
+        previewProgress = cfg.isActive ? 0.0 : 1.0
         isPlayingPreview = cfg.isActive
     }
 }
@@ -9047,7 +9108,8 @@ private struct LayerTransitionSecondsTextField: NSViewRepresentable {
     }
 }
 
-/// Live stage preview showing an SF Symbols Car icon inside a blue rounded square on a black background.
+/// Live stage preview showing an SF Symbols Car icon inside a blue rounded square on a black background,
+/// with a zero-lag scrubbable progress bar synced directly to display refresh rate.
 private struct LayerTransitionCarPreviewView: View {
     let transition: LayerTransition
     let phase: LayerTransitionPhase
@@ -9055,13 +9117,20 @@ private struct LayerTransitionCarPreviewView: View {
     @Binding var isPlaying: Bool
     let onReplay: () -> Void
 
+    @State private var scrubProgress: Double = 1.0
+
     var body: some View {
         TimelineView(.animation(paused: !isPlaying)) { context in
             let now = context.date.timeIntervalSinceReferenceDate
             let duration = transition.isActive ? transition.effectiveDuration : 0.0
-            let elapsed = isPlaying ? max(0.0, now - startTime) : duration
-            let rawProgress: Double = duration > 0 ? min(1.0, elapsed / duration) : 1.0
-            let clampedElapsed = min(duration, elapsed)
+            let rawProgress: Double = {
+                guard duration > 0 else { return 1.0 }
+                if isPlaying {
+                    return max(0.0, min(1.0, (now - startTime) / duration))
+                }
+                return max(0.0, min(1.0, scrubProgress))
+            }()
+            let clampedElapsed = rawProgress * duration
             let evaluated = LayerAnimationState.previewTransform(
                 for: transition,
                 phase: phase,
@@ -9117,20 +9186,26 @@ private struct LayerTransitionCarPreviewView: View {
                         RoundedRectangle(cornerRadius: 8)
                             .strokeBorder(Color.secondary.opacity(0.35), lineWidth: 1)
                     )
+                    .transaction { tx in
+                        tx.animation = nil
+                    }
                 }
                 .frame(minHeight: 96, maxHeight: 136)
 
                 if transition.isActive {
                     HStack(spacing: 8) {
                         Button {
+                            scrubProgress = 0.0
                             onReplay()
                         } label: {
                             Label("Replay", systemImage: "arrow.counterclockwise")
                         }
                         .controlSize(.small)
 
-                        ProgressView(value: rawProgress, total: 1.0)
-                            .progressViewStyle(.linear)
+                        TransitionScrubProgressBar(progress: rawProgress) { scrubbed in
+                            isPlaying = false
+                            scrubProgress = scrubbed
+                        }
 
                         Text("\(LayerTransition.formatDuration(clampedElapsed))s / \(LayerTransition.formatDuration(duration))s")
                             .font(.caption.monospacedDigit())
@@ -9139,8 +9214,12 @@ private struct LayerTransitionCarPreviewView: View {
                     }
                 }
             }
+            .onChange(of: startTime) { _, _ in
+                scrubProgress = 0.0
+            }
             .onChange(of: rawProgress >= 1.0) { _, finished in
                 if finished && isPlaying {
+                    scrubProgress = 1.0
                     isPlaying = false
                 }
             }
@@ -9244,6 +9323,11 @@ public struct LayerTransitionsSettingsWindowView: View {
                             .lineLimit(1)
                     }
                     Spacer()
+                    if isDirty {
+                        Text("Unapplied edits")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Color.orange)
+                    }
                 }
 
                 Divider()
@@ -9487,6 +9571,24 @@ public struct LayerTransitionsSettingsWindowView: View {
         .onDisappear {
             FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.layerTransitions, handler: nil)
             FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.layerTransitions, handler: nil)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            guard let win = notification.object as? NSWindow,
+                  win.identifier?.rawValue == CamSlammWindowID.layerTransitions else { return }
+            installPanelHandlers()
+            if !isDirty {
+                if let current = activeSelectedLayer {
+                    if snapshotLayer?.id != current.layer.id || snapshotScope != current.scope {
+                        loadLayer(current.layer, scope: current.scope)
+                    } else {
+                        updatePanelTitle()
+                    }
+                } else {
+                    updatePanelTitle()
+                }
+            } else {
+                handleSelectionChange()
+            }
         }
         .onChange(of: appState.selectedLayerID) { _, _ in
             handleSelectionChange()
@@ -9937,22 +10039,40 @@ public struct LayerTransitionsSettingsWindowView: View {
         if snapshotLayer?.id == next.layer.id && snapshotScope == next.scope {
             return
         }
-        if isDirty {
-            resolveUnappliedEditsForCurrentLayer()
+        guard FloatingPanelManager.shared.isPanelVisible(CamSlammWindowID.layerTransitions) else {
+            if !isDirty {
+                loadLayer(next.layer, scope: next.scope)
+            }
+            return
         }
-        loadLayer(next.layer, scope: next.scope)
+        if isDirty {
+            guard !isPromptingUnapplied else { return }
+            isPromptingUnapplied = true
+            // Defer modal alert to next main-actor turn so AppKit finishes any DragGesture / mouse-tracking event cleanly.
+            Task { @MainActor in
+                await Task.yield()
+                resolveUnappliedEditsForCurrentLayer(alreadyClaimedPrompt: true)
+                if let latestTarget = activeSelectedLayer {
+                    loadLayer(latestTarget.layer, scope: latestTarget.scope)
+                }
+            }
+        } else {
+            loadLayer(next.layer, scope: next.scope)
+        }
     }
 
-    private func resolveUnappliedEditsForCurrentLayer() {
-        guard !isPromptingUnapplied, let snap = snapshotLayer else { return }
-        isPromptingUnapplied = true
+    private func resolveUnappliedEditsForCurrentLayer(alreadyClaimedPrompt: Bool = false) {
+        if !alreadyClaimedPrompt {
+            guard !isPromptingUnapplied else { return }
+            isPromptingUnapplied = true
+        }
         defer { isPromptingUnapplied = false }
+        guard snapshotLayer != nil else { return }
 
-        let layerName = lockedLayer?.name ?? snap.name
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Unapplied Transition Edits"
-        alert.informativeText = "There are unapplied transition edits for layer \(layerName). Do you want to Discard or Apply them?"
+        alert.messageText = "Unapplied Layer Transition Edits"
+        alert.informativeText = "There are unapplied Layer Transition edits. Do you want to apply them?"
         alert.addButton(withTitle: "Apply")
         alert.addButton(withTitle: "Discard")
         let response = alert.runModal()
@@ -10730,6 +10850,11 @@ public struct LayerActionsSettingsWindowView: View {
                             .lineLimit(1)
                     }
                     Spacer()
+                    if isDirty {
+                        Text("Unapplied edits")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Color.orange)
+                    }
                 }
 
                 Divider()
@@ -10990,6 +11115,24 @@ public struct LayerActionsSettingsWindowView: View {
             FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.layerActions, handler: nil)
             FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.layerActions, handler: nil)
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            guard let win = notification.object as? NSWindow,
+                  win.identifier?.rawValue == CamSlammWindowID.layerActions else { return }
+            installPanelHandlers()
+            if !isDirty {
+                if let current = activeSelectedLayer {
+                    if snapshotLayer?.id != current.layer.id || snapshotScope != current.scope {
+                        loadLayer(current.layer, scope: current.scope)
+                    } else {
+                        updatePanelTitle()
+                    }
+                } else {
+                    updatePanelTitle()
+                }
+            } else {
+                handleSelectionChange()
+            }
+        }
         .onChange(of: appState.selectedLayerID) { _, _ in
             handleSelectionChange()
         }
@@ -11062,22 +11205,40 @@ public struct LayerActionsSettingsWindowView: View {
         if snapshotLayer?.id == next.layer.id && snapshotScope == next.scope {
             return
         }
-        if isDirty {
-            resolveUnappliedEditsForCurrentLayer()
+        guard FloatingPanelManager.shared.isPanelVisible(CamSlammWindowID.layerActions) else {
+            if !isDirty {
+                loadLayer(next.layer, scope: next.scope)
+            }
+            return
         }
-        loadLayer(next.layer, scope: next.scope)
+        if isDirty {
+            guard !isPromptingUnapplied else { return }
+            isPromptingUnapplied = true
+            // Defer modal alert to next main-actor turn so AppKit finishes any DragGesture / mouse-tracking event cleanly.
+            Task { @MainActor in
+                await Task.yield()
+                resolveUnappliedEditsForCurrentLayer(alreadyClaimedPrompt: true)
+                if let latestTarget = activeSelectedLayer {
+                    loadLayer(latestTarget.layer, scope: latestTarget.scope)
+                }
+            }
+        } else {
+            loadLayer(next.layer, scope: next.scope)
+        }
     }
 
-    private func resolveUnappliedEditsForCurrentLayer() {
-        guard !isPromptingUnapplied, let snap = snapshotLayer else { return }
-        isPromptingUnapplied = true
+    private func resolveUnappliedEditsForCurrentLayer(alreadyClaimedPrompt: Bool = false) {
+        if !alreadyClaimedPrompt {
+            guard !isPromptingUnapplied else { return }
+            isPromptingUnapplied = true
+        }
         defer { isPromptingUnapplied = false }
+        guard snapshotLayer != nil else { return }
 
-        let layerName = lockedLayer?.name ?? snap.name
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Unapplied Layer Action Edits"
-        alert.informativeText = "There are unapplied action edits for layer \(layerName). Do you want to Discard or Apply them?"
+        alert.informativeText = "There are unapplied Layer Action edits. Do you want to apply them?"
         alert.addButton(withTitle: "Apply")
         alert.addButton(withTitle: "Discard")
         let response = alert.runModal()

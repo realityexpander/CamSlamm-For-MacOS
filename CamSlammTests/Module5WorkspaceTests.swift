@@ -2898,7 +2898,37 @@ final class Module5WorkspaceTests: XCTestCase {
         // 6. Sticky Layer Actions panel registered in FloatingPanelManager
         XCTAssertTrue(FloatingPanelManager.shared.isFloatingPanel(CamSlammWindowID.layerActions))
     }
+
+    @MainActor
+    func testBuild58ScrubbableTransitionPreviewAndPanelVisibility() {
+        // 1. Scrubbing LayerTransition previewTransform across 0.0 -> 1.0 (both In and Out, Fade and Slide)
+        let fadeIn = LayerTransition.fade(duration: 1.0, easing: .linear)
+        XCTAssertEqual(LayerAnimationState.previewTransform(for: fadeIn, phase: .in, rawProgress: 0.0).alphaMultiplier, 0.0, accuracy: 1e-6)
+        XCTAssertEqual(LayerAnimationState.previewTransform(for: fadeIn, phase: .in, rawProgress: 0.25).alphaMultiplier, 0.25, accuracy: 1e-6)
+        XCTAssertEqual(LayerAnimationState.previewTransform(for: fadeIn, phase: .in, rawProgress: 0.50).alphaMultiplier, 0.50, accuracy: 1e-6)
+        XCTAssertEqual(LayerAnimationState.previewTransform(for: fadeIn, phase: .in, rawProgress: 1.0).alphaMultiplier, 1.0, accuracy: 1e-6)
+
+        let slideOutRight = LayerTransition.slide(edge: .right, duration: 1.0, easing: .linear)
+        XCTAssertEqual(LayerAnimationState.previewTransform(for: slideOutRight, phase: .out, rawProgress: 0.0).normalizedTranslation.dx, 0.0, accuracy: 1e-6)
+        XCTAssertEqual(LayerAnimationState.previewTransform(for: slideOutRight, phase: .out, rawProgress: 0.5).normalizedTranslation.dx, 0.5, accuracy: 1e-6)
+        XCTAssertEqual(LayerAnimationState.previewTransform(for: slideOutRight, phase: .out, rawProgress: 1.0).normalizedTranslation.dx, 1.0, accuracy: 1e-6)
+
+        // 2. Scrubbing SceneTransitionTransform across 0.0 -> 1.0
+        let size = CGSize(width: 320, height: 180)
+        let sceneStart = SceneTransitionTransform.evaluate(kind: .slideLeft, phase: .in, progress: 0.0, size: size, yAxisPointsUp: false)
+        let sceneMid = SceneTransitionTransform.evaluate(kind: .slideLeft, phase: .in, progress: 0.5, size: size, yAxisPointsUp: false)
+        let sceneEnd = SceneTransitionTransform.evaluate(kind: .slideLeft, phase: .in, progress: 1.0, size: size, yAxisPointsUp: false)
+        XCTAssertEqual(sceneStart.offsetX, 320, accuracy: 1e-6)
+        XCTAssertEqual(sceneMid.offsetX, 160, accuracy: 1e-6)
+        XCTAssertEqual(sceneEnd.offsetX, 0, accuracy: 1e-6)
+
+        // 3. FloatingPanelManager.isPanelVisible returns false for unopened panels
+        XCTAssertFalse(FloatingPanelManager.shared.isPanelVisible(CamSlammWindowID.layerTransitions))
+        XCTAssertFalse(FloatingPanelManager.shared.isPanelVisible(CamSlammWindowID.layerActions))
+        XCTAssertFalse(FloatingPanelManager.shared.isPanelVisible(CamSlammWindowID.sceneTransitions))
+    }
 }
+
 
 
 

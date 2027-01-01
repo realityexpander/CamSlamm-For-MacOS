@@ -70,6 +70,10 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
         Self.floatingWindowIDs.contains(id)
     }
 
+    public func isPanelVisible(_ id: String) -> Bool {
+        panels[id]?.isVisible ?? false
+    }
+
     public func setPanelTitle(_ title: String, for id: String) {
         panels[id]?.title = title
     }
