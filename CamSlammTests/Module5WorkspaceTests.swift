@@ -1166,7 +1166,7 @@ final class Module5WorkspaceTests: XCTestCase {
         let assignedDisplays = state.activeProfile.scenes.map { $0.hotkey?.displayString }
         XCTAssertEqual(
             assignedDisplays,
-            ["⌥⌘1", "⌥⌘2", "⌥⌘3", "⌥⌘4", "⌥⌘5", "⌥⌘6", "⌥⌘7", "⌥⌘8", "⌥⌘9", "⌥⌘0", nil]
+            ["⌘⌥1", "⌘⌥2", "⌘⌥3", "⌘⌥4", "⌘⌥5", "⌘⌥6", "⌘⌥7", "⌘⌥8", "⌘⌥9", "⌘⌥0", nil]
         )
 
         // 2. Folder CRUD, drag/drop move into & out of folder, reorder, and Option-drag copy
