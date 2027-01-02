@@ -367,6 +367,8 @@ public struct Scene: Identifiable, Codable, Sendable {
     public var primaryVideoBookmark: Data?
     public var layers: [VideoLayer]
     public var audioMix: [AudioSourceMixConfig]
+    /// Designated primary microphone `AVCaptureDevice.uniqueID` (falls back to first enabled mic in `audioMix`).
+    public var primaryMicrophoneDeviceID: String?
     public var includeSystemAudio: Bool
     public var systemAudioGain: Float
     public var inTransition: SceneTransitionConfig
@@ -375,6 +377,21 @@ public struct Scene: Identifiable, Codable, Sendable {
     public var cameraEffects: [String: CameraEffectConfig]
     /// Opaque `#RRGGBB` fill color used when `sourceMode == .blank` (default `#000000`).
     public var blankColorHex: String
+
+    public var effectivePrimaryMicrophoneID: String? {
+        if let id = primaryMicrophoneDeviceID, audioMix.contains(where: { $0.id == id }) {
+            return id
+        }
+        return audioMix.first?.id
+    }
+
+    public var isPrimaryMicrophoneMuted: Bool {
+        guard let id = effectivePrimaryMicrophoneID,
+              let cfg = audioMix.first(where: { $0.id == id }) else {
+            return false
+        }
+        return cfg.isMuted
+    }
 
     public var hasTransition: Bool {
         inTransition.isActive || outTransition.isActive
@@ -391,6 +408,7 @@ public struct Scene: Identifiable, Codable, Sendable {
         primaryVideoBookmark: Data? = nil,
         layers: [VideoLayer] = [],
         audioMix: [AudioSourceMixConfig] = [],
+        primaryMicrophoneDeviceID: String? = nil,
         includeSystemAudio: Bool = false,
         systemAudioGain: Float = 1.0,
         inTransition: SceneTransitionConfig = .none,
@@ -408,6 +426,7 @@ public struct Scene: Identifiable, Codable, Sendable {
         self.primaryVideoBookmark = primaryVideoBookmark
         self.layers = layers
         self.audioMix = audioMix
+        self.primaryMicrophoneDeviceID = primaryMicrophoneDeviceID
         self.includeSystemAudio = includeSystemAudio
         self.systemAudioGain = systemAudioGain
         self.inTransition = inTransition
@@ -419,7 +438,7 @@ public struct Scene: Identifiable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, name, isLocked, folderID, hotkey, sourceMode
         case primaryCameraDeviceIDs, primaryVideoBookmark, layers
-        case audioMix, includeSystemAudio, systemAudioGain
+        case audioMix, primaryMicrophoneDeviceID, includeSystemAudio, systemAudioGain
         case inTransition, outTransition, cameraEffects, blankColorHex
     }
 
@@ -435,6 +454,7 @@ public struct Scene: Identifiable, Codable, Sendable {
         primaryVideoBookmark = try c.decodeIfPresent(Data.self, forKey: .primaryVideoBookmark)
         layers = try c.decodeIfPresent([VideoLayer].self, forKey: .layers) ?? []
         audioMix = try c.decodeIfPresent([AudioSourceMixConfig].self, forKey: .audioMix) ?? []
+        primaryMicrophoneDeviceID = try c.decodeIfPresent(String.self, forKey: .primaryMicrophoneDeviceID)
         includeSystemAudio = try c.decodeIfPresent(Bool.self, forKey: .includeSystemAudio) ?? false
         systemAudioGain = try c.decodeIfPresent(Float.self, forKey: .systemAudioGain) ?? 1.0
         inTransition = try c.decodeIfPresent(SceneTransitionConfig.self, forKey: .inTransition) ?? .none

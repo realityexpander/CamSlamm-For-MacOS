@@ -62,13 +62,33 @@ public struct MainStudioWindowView: View {
                         appState.selectScene(scene)
                     } label: {
                         HStack {
-                            Text(scene.name)
+                            if let hotkey = scene.hotkey {
+                                Text("\(scene.name)  (\(hotkey.displayString))")
+                            } else {
+                                Text(scene.name)
+                            }
                             if scene.id == appState.editableScene.id {
                                 Image(systemName: "checkmark")
                             }
                         }
                     }
                 }
+                Divider()
+                Button("Previous Scene") {
+                    appState.selectPreviousScene()
+                }
+                .keyboardShortcut(.leftArrow, modifiers: [.command])
+
+                Button("Next Scene") {
+                    appState.selectNextScene()
+                }
+                .keyboardShortcut(.rightArrow, modifiers: [.command])
+
+                Button("Last Scene Used") {
+                    appState.selectLastUsedScene()
+                }
+                .keyboardShortcut(.delete, modifiers: [.command])
+
                 Divider()
                 Button("New Empty Scene (⌘B)") {
                     appState.createEmptyScene()
@@ -86,20 +106,16 @@ public struct MainStudioWindowView: View {
 
             Spacer()
 
-            // Top Center: Primary Source Mode segmented switcher
-            Picker("Source Mode", selection: Binding(
-                get: { appState.editableScene.sourceMode },
-                set: { appState.setSourceMode($0) }
-            )) {
-                Text("Blank").tag(SceneSourceMode.blank)
-                Label("Camera", systemImage: "video.fill").tag(SceneSourceMode.camera)
-                Label("Screen", systemImage: "display").tag(SceneSourceMode.screenShare)
-                Text("Composite").tag(SceneSourceMode.videoFile)
+            // Top Center: Primary Source Mode segmented switcher with per-tab shortcut tooltips
+            HStack(spacing: 2) {
+                sourceModeTabButton(title: "Blank", icon: nil, mode: .blank, help: "Blank Mode (⌘⇧B)")
+                sourceModeTabButton(title: "Camera", icon: "video.fill", mode: .camera, help: "Camera Mode (⌘L)")
+                sourceModeTabButton(title: "Screen", icon: "display", mode: .screenShare, help: "Screen Share Mode (⌘S)")
+                sourceModeTabButton(title: "Composite", icon: nil, mode: .videoFile, help: "Composite Mode")
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            .padding(2)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color.secondary.opacity(0.16)))
             .frame(maxWidth: 380)
-            .focusEffectDisabled()
 
             Spacer()
 
@@ -118,6 +134,39 @@ public struct MainStudioWindowView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.bar)
+    }
+
+    private func sourceModeTabButton(
+        title: String,
+        icon: String?,
+        mode: SceneSourceMode,
+        help: String
+    ) -> some View {
+        let isSelected = appState.editableScene.sourceMode == mode
+        return Button {
+            appState.setSourceMode(mode)
+        } label: {
+            HStack(spacing: 4) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.caption)
+                }
+                Text(title)
+                    .font(.callout.weight(isSelected ? .semibold : .regular))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(isSelected ? Color.accentColor : Color.clear)
+            )
+            .foregroundStyle(isSelected ? Color.white : Color.primary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .help(help)
     }
 
     private func toolbarPanelButton(icon: String, help: String, id: String) -> some View {
@@ -202,6 +251,13 @@ public struct MainStudioWindowView: View {
                 .font(.system(.body, design: .monospaced).weight(.semibold))
                 .foregroundStyle(appState.recordingSnapshot.state == .recording ? .red : .secondary)
 
+            if appState.isPrimaryMicMuted {
+                Text("⚠️ Primary Mic Muted")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+            }
+
             if let message = appState.statusBannerMessage {
                 Text(message)
                     .font(.caption)
@@ -270,7 +326,7 @@ public struct MainStudioWindowView: View {
                 Image(systemName: "tv")
             }
             .buttonStyle(.bordered)
-            .help("Show Live Monitor (Published / Live recording feed)")
+            .help("Show Live Monitor (⌘⇧E)")
 
             // Upload Queue badge button
             Button {

@@ -58,7 +58,9 @@ public final class KeyboardShortcutMonitor {
             let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
             let isEscapeKey = event.keyCode == 53 || event.charactersIgnoringModifiers == "\u{1b}"
             if isEscapeKey && cleanMods == .command && NSApp.keyWindow?.attachedSheet == nil {
-                self.onAction?(.cancelPreviewMode)
+                Task { @MainActor [weak self] in
+                    self?.onAction?(.cancelPreviewMode)
+                }
                 return nil
             }
             if event.keyCode == 47 && cleanMods == .command && NSApp.keyWindow?.attachedSheet == nil {

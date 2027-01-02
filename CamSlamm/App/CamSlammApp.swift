@@ -81,12 +81,11 @@ private struct CamSlammCommands: Commands {
             }
             .keyboardShortcut(.return, modifiers: [.command])
 
-            if appState.presentation.isPreviewMode {
-                Button("Cancel Preview Edits") {
-                    appState.cancelPreviewMode()
-                }
-                .keyboardShortcut(.escape, modifiers: [.command])
+            Button("Cancel Preview Edits") {
+                appState.cancelPreviewMode()
             }
+            .keyboardShortcut(.escape, modifiers: [.command])
+            .disabled(!appState.presentation.isPreviewMode)
 
             Button("Save Still Photo Frame...") {
                 appState.saveStillPhotoFrame()
@@ -476,6 +475,7 @@ private struct CamSlammCommands: Commands {
             Button("Live Monitor") {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.liveMonitor, appState: appState)
             }
+                .keyboardShortcut("e", modifiers: [.shift, .command])
 
             Button("Hide / Show Window Controls") {
                 appState.isChromeHiddenByToggle.toggle()

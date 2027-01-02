@@ -3657,6 +3657,58 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertEqual(VideoResolution.youtubeShort1080x1920p30.titleDisplayString, "1080×1920 30fps")
         XCTAssertEqual(VideoResolution.youtubeShort1080x1920p60.titleDisplayString, "1080×1920 60fps")
     }
+
+    @MainActor
+    func testBuild69PrimaryMicDesignationMutedFlagAndLiveMonitorShortcut() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("camslamm_build69_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+
+        // Configure 2 enabled microphones in the active scene
+        state.presentation.updateEditableScene(ignoreLock: true) { scene in
+            scene.audioMix = [
+                AudioSourceMixConfig(id: "mic-a", gain: 1.0, isMuted: false),
+                AudioSourceMixConfig(id: "mic-b", gain: 1.0, isMuted: false)
+            ]
+        }
+
+        // Default primary mic falls back to first enabled mic ("mic-a")
+        XCTAssertTrue(state.isPrimaryMicrophone(deviceID: "mic-a"))
+        XCTAssertFalse(state.isPrimaryMicrophone(deviceID: "mic-b"))
+        XCTAssertFalse(state.isPrimaryMicMuted)
+
+        // Designate "mic-b" as the sole Primary microphone
+        state.setPrimaryMicrophone(deviceID: "mic-b")
+        XCTAssertFalse(state.isPrimaryMicrophone(deviceID: "mic-a"))
+        XCTAssertTrue(state.isPrimaryMicrophone(deviceID: "mic-b"))
+
+        // toggleMutePrimaryMic toggles "mic-b" (not "mic-a") and raises isPrimaryMicMuted / isLivePrimaryMicMuted
+        state.toggleMutePrimaryMic()
+        XCTAssertTrue(state.isPrimaryMicMuted)
+        XCTAssertTrue(state.isLivePrimaryMicMuted)
+        XCTAssertFalse(state.editableScene.audioMix.first(where: { $0.id == "mic-a" })!.isMuted)
+        XCTAssertTrue(state.editableScene.audioMix.first(where: { $0.id == "mic-b" })!.isMuted)
+
+        // Unmuting clears the warning flag
+        state.toggleMutePrimaryMic()
+        XCTAssertFalse(state.isPrimaryMicMuted)
+        XCTAssertFalse(state.isLivePrimaryMicMuted)
+
+        // Verify Scene primaryMicrophoneDeviceID Codable round-trip
+        let encoded = try JSONEncoder().encode(state.editableScene)
+        let decoded = try JSONDecoder().decode(Scene.self, from: encoded)
+        XCTAssertEqual(decoded.primaryMicrophoneDeviceID, "mic-b")
+
+        // Verify Live Monitor built-in shortcut (⌘⇧E, keyCode 14)
+        let cmd = SoundEffectHotkey.commandBit
+        let shift = SoundEffectHotkey.shiftBit
+        XCTAssertEqual(
+            AppState.builtInHotkeyConflictDescription(keyCode: 14, modifierMask: shift | cmd),
+            "Live Monitor"
+        )
+    }
 }
 
 

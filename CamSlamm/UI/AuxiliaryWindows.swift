@@ -948,6 +948,8 @@ private struct SceneHotkeySheet: View {
 
     @State private var isRecording: Bool = false
     @State private var captureMonitor = SceneHotkeyCaptureMonitor()
+    @State private var initialHotkey: SoundEffectHotkey? = nil
+    @State private var didCaptureInitialHotkey: Bool = false
     @State private var pendingConflictHotkey: SoundEffectHotkey?
     @State private var pendingConflict: HotkeyConflict?
     @State private var showOverrideConfirmation: Bool = false
@@ -1051,15 +1053,32 @@ private struct SceneHotkeySheet: View {
 
             HStack {
                 Spacer()
+                Button("Cancel", role: .cancel) {
+                    stopRecording()
+                    clearConflict()
+                    if didCaptureInitialHotkey {
+                        _ = appState.setSceneHotkey(id: sceneID, hotkey: initialHotkey, overrideConflict: true)
+                    }
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
                 Button("Done") {
                     stopRecording()
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
             }
         }
         .padding(18)
         .frame(width: 440)
+        .onAppear {
+            if !didCaptureInitialHotkey {
+                initialHotkey = scene?.hotkey
+                didCaptureInitialHotkey = true
+            }
+        }
         .onDisappear {
             stopRecording()
         }
@@ -7293,12 +7312,32 @@ public struct SoundLevelsWindowView: View {
                     let aecMode = appState.audioCaptureManager.echoCancellationModes[mic.id] ?? .off
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Toggle(mic.name, isOn: Binding(
-                            get: { isEnabled },
-                            set: { enabled in
-                                toggleMic(mic.id, enabled: enabled)
+                        HStack(spacing: 8) {
+                            Toggle(mic.name, isOn: Binding(
+                                get: { isEnabled },
+                                set: { enabled in
+                                    toggleMic(mic.id, enabled: enabled)
+                                }
+                            ))
+                            Spacer(minLength: 4)
+                            if isEnabled {
+                                let isPrimary = appState.isPrimaryMicrophone(deviceID: mic.id)
+                                Button {
+                                    appState.setPrimaryMicrophone(deviceID: mic.id)
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: isPrimary ? "star.fill" : "star")
+                                            .font(.caption2)
+                                        Text("Primary")
+                                            .font(.caption2.weight(.semibold))
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(isPrimary ? Color.accentColor : Color.secondary)
+                                .controlSize(.small)
+                                .help(isPrimary ? "Primary microphone (used for ⌘⇧M mute & muted warnings)" : "Set as the sole Primary microphone")
                             }
-                        ))
+                        }
 
                         if isEnabled {
                             AudioMeterBar(level: meter)
@@ -11687,6 +11726,29 @@ public struct LiveMonitorWindowView: View {
                 LivePreviewLayerView(controller: appState.liveMonitorSurfaceController)
                     .opacity(appState.hasLiveMonitorFrame ? 1 : 0)
                     .allowsHitTesting(false)
+
+                if appState.isLivePrimaryMicMuted {
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 6) {
+                            Text("⚠️ Primary Mic Muted")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.yellow)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule()
+                                .fill(Color.black.opacity(0.84))
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(Color.yellow.opacity(0.45), lineWidth: 1)
+                                )
+                        )
+                        .padding(.bottom, 10)
+                    }
+                    .allowsHitTesting(false)
+                }
             }
             .aspectRatio(aspect, contentMode: .fit)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

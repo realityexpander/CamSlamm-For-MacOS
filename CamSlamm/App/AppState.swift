@@ -1042,6 +1042,7 @@ public final class AppState {
             BuiltInEntry(keyCode: 39, mask: cmd, description: "Sound Levels Window"),
             BuiltInEntry(keyCode: 24, mask: cmd, description: "Sound Effects Window"),
             BuiltInEntry(keyCode: 17, mask: cmd, description: "Text Settings Window"),
+            BuiltInEntry(keyCode: 14, mask: shift | cmd, description: "Live Monitor"),
             BuiltInEntry(keyCode: 4,  mask: ctrl | opt, description: "Hide / Show Window Controls"),
             // Upload Queue shortcuts
             BuiltInEntry(keyCode: 17, mask: shift | cmd, description: "Transcribe & Draft Metadata"),
@@ -2710,10 +2711,32 @@ public final class AppState {
 
     // MARK: - Audio & Camera Effects
 
+    public var isPrimaryMicMuted: Bool {
+        editableScene.isPrimaryMicrophoneMuted
+    }
+
+    public var isLivePrimaryMicMuted: Bool {
+        presentation.liveScene.isPrimaryMicrophoneMuted
+    }
+
+    public func isPrimaryMicrophone(deviceID: String) -> Bool {
+        editableScene.effectivePrimaryMicrophoneID == deviceID
+    }
+
+    public func setPrimaryMicrophone(deviceID: String) {
+        let updated = presentation.updateEditableScene(ignoreLock: true) { scene in
+            guard scene.audioMix.contains(where: { $0.id == deviceID }) else { return }
+            scene.primaryMicrophoneDeviceID = deviceID
+        }
+        guard updated else { return }
+        commitEditableSceneIntoProfileIfLive()
+    }
+
     public func toggleMutePrimaryMic() {
         let updated = presentation.updateEditableScene(ignoreLock: true) { scene in
-            if !scene.audioMix.isEmpty {
-                scene.audioMix[0].isMuted.toggle()
+            if let primaryID = scene.effectivePrimaryMicrophoneID,
+               let idx = scene.audioMix.firstIndex(where: { $0.id == primaryID }) {
+                scene.audioMix[idx].isMuted.toggle()
             }
         }
         guard updated else { return }
