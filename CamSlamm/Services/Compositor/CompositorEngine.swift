@@ -101,6 +101,11 @@ public final class CompositorEngine: Sendable {
         var reusedStaticLiveFrameCount: UInt64 = 0
         var skippedIdleTickCount: UInt64 = 0
         var lastRenderDurationMs: Double = 0
+
+        // Live Chat overlay & highlighted comment state
+        var liveChatMessages: [LiveChatMessage] = []
+        var liveChatRevision: UInt64 = 0
+        var highlightedChatMessage: LiveChatMessage?
     }
 
     public let sharedContext: SharedCompositorContext
@@ -132,14 +137,17 @@ public final class CompositorEngine: Sendable {
         self.imageLoader = imageLoader
         self.videoLoader = videoLoader
         let shared = SharedCompositorContext()
+        let chatRenderer = LiveChatOverlayRenderer()
         self.sharedContext = shared
         self.liveCompositor = SceneCompositor(
             textRenderer: textRenderer,
+            liveChatRenderer: chatRenderer,
             animationTracker: LayerAnimationTracker(),
             sharedContext: shared
         )
         self.previewCompositor = SceneCompositor(
             textRenderer: textRenderer,
+            liveChatRenderer: chatRenderer,
             animationTracker: LayerAnimationTracker(),
             sharedContext: shared
         )
@@ -173,6 +181,18 @@ public final class CompositorEngine: Sendable {
     public func markDirty() {
         state.withLock { st in
             st.planRevision &+= 1
+        }
+    }
+
+    /// Updates the live chat feed and optional Click-to-Highlight lower-third comment card for GPU compositing.
+    public func updateLiveChatOverlay(messages: [LiveChatMessage], highlightedMessage: LiveChatMessage?) {
+        state.withLock { st in
+            st.liveChatMessages = messages
+            st.highlightedChatMessage = highlightedMessage
+            st.liveChatRevision &+= 1
+            st.planRevision &+= 1
+            st.lastLiveSignature = nil
+            st.lastPreviewSignature = nil
         }
     }
 
@@ -458,7 +478,7 @@ public final class CompositorEngine: Sendable {
                 return false
             }
             return imageLoader.gifPlaybackStatus(for: layer.id) == .playing
-        case .text, .shape:
+        case .text, .shape, .liveChat:
             return false
         }
     }
@@ -548,7 +568,7 @@ public final class CompositorEngine: Sendable {
                 if videoLayerFrames[layer.id] == nil, let frame = videoLoader.currentFrame(for: layer.id) {
                     videoLayerFrames[layer.id] = frame
                 }
-            case .text, .shape:
+            case .text, .shape, .liveChat:
                 break
             }
         }
@@ -556,6 +576,7 @@ public final class CompositorEngine: Sendable {
         let screenFrame = screenFrameStore.frame(for: ScreenCaptureManager.screenFrameKey)
         let primaryVideoFrame = videoLoader.currentFrame(for: scene.id)
             ?? outgoingScene.flatMap { videoLoader.currentFrame(for: $0.id) }
+        let (chatMsgs, chatRev, highlightedMsg) = state.withLock { ($0.liveChatMessages, $0.liveChatRevision, $0.highlightedChatMessage) }
 
         return CompositorFrameInput(
             cameraFrames: cameraFrames,
@@ -566,7 +587,10 @@ public final class CompositorEngine: Sendable {
             imageAssets: imageAssets,
             cameraEffects: cameraEffects,
             elapsedTime: elapsedTime,
-            currentTime: currentTime
+            currentTime: currentTime,
+            liveChatMessages: chatMsgs,
+            liveChatRevision: chatRev,
+            highlightedChatMessage: highlightedMsg
         )
     }
 }

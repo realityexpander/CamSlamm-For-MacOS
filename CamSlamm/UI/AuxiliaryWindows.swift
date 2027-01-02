@@ -2156,6 +2156,22 @@ public struct OverlaysWindowView: View {
                         .help("Add Rectangle or Circle / Oval Shape Layer")
 
                         Menu {
+                            Button("Add Live Chat (Current Scene)") {
+                                appState.addLiveChatOverlay(scope: .scene)
+                            }
+                            Button("Add Live Chat (All Scenes)") {
+                                appState.addLiveChatOverlay(scope: .global)
+                            }
+                            Divider()
+                            Button("Open Live Comments Panel…") {
+                                FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.liveComments, appState: appState)
+                            }
+                        } label: {
+                            Image(systemName: "bubble.left.and.text.bubble.right")
+                        }
+                        .help("Add Scrolling Live Chat Layer or Open Live Comments")
+
+                        Menu {
                             if appState.cameraManager.availableCameras.isEmpty {
                                 Text("No Cameras Detected")
                                 Button("Refresh Cameras") {
@@ -2446,6 +2462,9 @@ public struct OverlaysWindowView: View {
         }
         Button("Add Rectangle Shape") {
             appState.addShapeOverlay(scope: scope)
+        }
+        Button("Add Live Chat Layer") {
+            appState.addLiveChatOverlay(scope: scope)
         }
         Divider()
         if appState.cameraManager.availableCameras.isEmpty {
@@ -3089,12 +3108,13 @@ public struct OverlaysWindowView: View {
         case .video: return "film"
         case .text: return "textformat"
         case .shape: return "rectangle"
+        case .liveChat: return "bubble.left.and.text.bubble.right"
         }
     }
 
     private func hasObjectSettings(for source: SourceType) -> Bool {
         switch source {
-        case .camera, .video, .screenShare, .text:
+        case .camera, .video, .screenShare, .text, .liveChat:
             return true
         case .image, .shape:
             return false
@@ -3115,6 +3135,8 @@ public struct OverlaysWindowView: View {
             FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.movieSettings, appState: appState)
         case .text:
             presentTextStyleDialog(for: layer, scope: scope)
+        case .liveChat:
+            FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.liveComments, appState: appState)
         case .image, .shape:
             break
         }
@@ -3382,6 +3404,19 @@ public struct OverlaysWindowView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 3)
                     .strokeBorder(Color.primary.opacity(0.2), lineWidth: 0.5)
+            )
+
+        case .liveChat:
+            ZStack {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color.blue.opacity(0.22))
+                Image(systemName: "bubble.left.and.text.bubble.right.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(Color.blue)
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 3)
+                    .strokeBorder(Color.blue.opacity(0.45), lineWidth: 0.5)
             )
         }
     }

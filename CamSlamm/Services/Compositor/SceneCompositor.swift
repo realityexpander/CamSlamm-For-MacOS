@@ -41,6 +41,9 @@ public struct CompositorFrameInput: Sendable {
     public var elapsedTime: TimeInterval
     /// Absolute reference timestamp used to evaluate scene switch transitions (`nil` falls back to `elapsedTime`).
     public var currentTime: TimeInterval?
+    public var liveChatMessages: [LiveChatMessage]
+    public var liveChatRevision: UInt64
+    public var highlightedChatMessage: LiveChatMessage?
 
     public init(
         cameraFrames: [String: SendablePixelBuffer] = [:],
@@ -51,7 +54,10 @@ public struct CompositorFrameInput: Sendable {
         imageAssets: [UUID: MediaImageAsset] = [:],
         cameraEffects: [String: CameraEffectConfig] = [:],
         elapsedTime: TimeInterval = 0,
-        currentTime: TimeInterval? = nil
+        currentTime: TimeInterval? = nil,
+        liveChatMessages: [LiveChatMessage] = [],
+        liveChatRevision: UInt64 = 0,
+        highlightedChatMessage: LiveChatMessage? = nil
     ) {
         self.cameraFrames = cameraFrames
         self.screenFrame = screenFrame
@@ -62,6 +68,9 @@ public struct CompositorFrameInput: Sendable {
         self.cameraEffects = cameraEffects
         self.elapsedTime = elapsedTime
         self.currentTime = currentTime
+        self.liveChatMessages = liveChatMessages
+        self.liveChatRevision = liveChatRevision
+        self.highlightedChatMessage = highlightedChatMessage
     }
 }
 
@@ -181,14 +190,17 @@ public final class SceneCompositor: Sendable {
     private let poolState = OSAllocatedUnfairLock(initialState: PoolState())
     private let staticLayerCache = OSAllocatedUnfairLock(initialState: StaticLayerCacheStorage())
     private let textRenderer: TextLayerRenderer
+    private let liveChatRenderer: LiveChatOverlayRenderer
     public let animationTracker: LayerAnimationTracker
 
     public init(
         textRenderer: TextLayerRenderer = TextLayerRenderer(),
+        liveChatRenderer: LiveChatOverlayRenderer = LiveChatOverlayRenderer(),
         animationTracker: LayerAnimationTracker = LayerAnimationTracker(),
         sharedContext: SharedCompositorContext? = nil
     ) {
         self.textRenderer = textRenderer
+        self.liveChatRenderer = liveChatRenderer
         self.animationTracker = animationTracker
         self.sharedContext = sharedContext ?? SharedCompositorContext()
     }
@@ -330,6 +342,12 @@ public final class SceneCompositor: Sendable {
                     canvas = renderedLayer.composited(over: canvas)
                 }
             }
+        }
+
+        // 4. Click-to-Highlight Live Comment Card (lower-third, visible across all source modes)
+        if let highlighted = input.highlightedChatMessage,
+           let cardImage = liveChatRenderer.renderHighlightCard(message: highlighted, canvasSize: canvasSize) {
+            canvas = cardImage.composited(over: canvas)
         }
 
         return canvas.cropped(to: canvasRect)
@@ -480,7 +498,7 @@ public final class SceneCompositor: Sendable {
                 return nil
             }
             sourceObjectID = ObjectIdentifier(wrapped.image)
-        case .camera, .screenShare, .video:
+        case .camera, .screenShare, .video, .liveChat:
             return nil
         }
 
@@ -553,7 +571,7 @@ public final class SceneCompositor: Sendable {
         canvasSize: CGSize,
         input: CompositorFrameInput
     ) -> CIImage? {
-        guard let sourceImage = resolveLayerImage(layer, input: input) else { return nil }
+        guard let sourceImage = resolveLayerImage(layer, canvasSize: canvasSize, input: input) else { return nil }
 
         // Convert normalized top-left UI rect -> Core Image bottom-left pixel rect.
         let targetW = max(2, layer.frame.width * canvasSize.width)
@@ -571,7 +589,7 @@ public final class SceneCompositor: Sendable {
             rendered = scaleAspectFill(sourceImage, into: uncroppedLocalRect)
         case .shape:
             rendered = sourceImage.cropped(to: uncroppedLocalRect)
-        case .screenShare, .image, .video, .text:
+        case .screenShare, .image, .video, .text, .liveChat:
             rendered = scaleAspectFit(sourceImage, into: uncroppedLocalRect)
         }
 
@@ -642,7 +660,7 @@ public final class SceneCompositor: Sendable {
         return rendered
     }
 
-    private func resolveLayerImage(_ layer: VideoLayer, input: CompositorFrameInput) -> CIImage? {
+    private func resolveLayerImage(_ layer: VideoLayer, canvasSize: CGSize, input: CompositorFrameInput) -> CIImage? {
         let base: CIImage?
         switch layer.sourceType {
         case .camera(let deviceID):
@@ -669,6 +687,18 @@ public final class SceneCompositor: Sendable {
 
         case .text(let content, let style):
             return textRenderer.render(content: content, style: style)?.image
+
+        case .liveChat(let config):
+            let targetSize = CGSize(
+                width: max(120, layer.frame.width * canvasSize.width),
+                height: max(120, layer.frame.height * canvasSize.height)
+            )
+            return liveChatRenderer.renderScrollingFeed(
+                messages: input.liveChatMessages,
+                revision: input.liveChatRevision,
+                config: config,
+                pixelSize: targetSize
+            )
 
         case .shape(let fillColorHex):
             let nsColor = TextLayerRenderer.parseHexColor(fillColorHex) ?? NSColor.systemBlue

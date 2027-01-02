@@ -20,6 +20,7 @@ public enum CamSlammWindowID {
     public static let layerActions = "layer-actions-panel"
     public static let sceneTransitions = "scene-transitions-panel"
     public static let liveMonitor = "live-monitor-panel"
+    public static let liveComments = "live-comments-panel"
     public static let uploadQueue = "upload-queue-panel"
     public static let preferences = "preferences-panel"
     public static let profileInfo = "profile-info-panel"

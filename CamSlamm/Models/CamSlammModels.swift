@@ -1190,6 +1190,45 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
     }
 }
 
+public struct LiveChatLayerConfig: Codable, Hashable, Sendable {
+    public var maxVisibleMessages: Int
+    public var fontSize: CGFloat
+    public var showTimestamps: Bool
+    public var showBadges: Bool
+    public var backgroundOpacity: Double
+    public var cornerRadius: CGFloat
+
+    public init(
+        maxVisibleMessages: Int = 6,
+        fontSize: CGFloat = 24,
+        showTimestamps: Bool = false,
+        showBadges: Bool = true,
+        backgroundOpacity: Double = 0.65,
+        cornerRadius: CGFloat = 14
+    ) {
+        self.maxVisibleMessages = max(1, min(15, maxVisibleMessages))
+        self.fontSize = max(12, min(48, fontSize))
+        self.showTimestamps = showTimestamps
+        self.showBadges = showBadges
+        self.backgroundOpacity = max(0, min(1, backgroundOpacity))
+        self.cornerRadius = max(0, min(32, cornerRadius))
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case maxVisibleMessages, fontSize, showTimestamps, showBadges, backgroundOpacity, cornerRadius
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        maxVisibleMessages = max(1, min(15, try c.decodeIfPresent(Int.self, forKey: .maxVisibleMessages) ?? 6))
+        fontSize = max(12, min(48, try c.decodeIfPresent(CGFloat.self, forKey: .fontSize) ?? 24))
+        showTimestamps = try c.decodeIfPresent(Bool.self, forKey: .showTimestamps) ?? false
+        showBadges = try c.decodeIfPresent(Bool.self, forKey: .showBadges) ?? true
+        backgroundOpacity = max(0, min(1, try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 0.65))
+        cornerRadius = max(0, min(32, try c.decodeIfPresent(CGFloat.self, forKey: .cornerRadius) ?? 14))
+    }
+}
+
 public enum SourceType: Codable, Hashable, Sendable {
     case camera(deviceID: String)
     case screenShare(displayHint: String?)
@@ -1197,13 +1236,14 @@ public enum SourceType: Codable, Hashable, Sendable {
     case video(bookmark: Data, options: VideoPlaybackOptions)
     case text(content: String, style: TextOverlayStyle)
     case shape(fillColorHex: String)
+    case liveChat(LiveChatLayerConfig)
 
     /// Returns `true` for media/video sources that support Green Screen (Chroma Key) transparency & background blur.
     public var supportsChromaKey: Bool {
         switch self {
         case .camera, .screenShare, .image, .video:
             return true
-        case .text, .shape:
+        case .text, .shape, .liveChat:
             return false
         }
     }

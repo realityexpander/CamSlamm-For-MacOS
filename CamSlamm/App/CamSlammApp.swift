@@ -481,6 +481,11 @@ private struct CamSlammCommands: Commands {
             }
                 .keyboardShortcut("e", modifiers: [.command])
 
+            Button("Live Comments Window") {
+                FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.liveComments, appState: appState)
+            }
+                .keyboardShortcut("c", modifiers: [.option, .command])
+
             Button("Hide / Show Window Controls") {
                 appState.isChromeHiddenByToggle.toggle()
             }
@@ -539,6 +544,12 @@ private struct CamSlammStreamCommands: Commands {
             }
             .keyboardShortcut("t", modifiers: [.option, .command])
             .disabled(appState.streamSnapshot.state.isActive)
+
+            Divider()
+
+            Button("Show Live Comments") {
+                FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.liveComments, appState: appState)
+            }
         }
     }
 }

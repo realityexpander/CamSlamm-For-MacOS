@@ -273,6 +273,10 @@ public final class YouTubeLiveService: Sendable {
 
     // MARK: - HTTP Helpers
 
+    internal func performLiveChatGET(path: String, accessToken: String) async throws -> [String: Any] {
+        try await getJSON(path: path, accessToken: accessToken)
+    }
+
     private func getJSON(path: String, accessToken: String) async throws -> [String: Any] {
         guard let url = URL(string: baseURL + path) else {
             throw YouTubeLiveError.invalidResponse("Bad URL path: \(path)")

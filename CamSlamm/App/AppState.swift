@@ -139,6 +139,11 @@ public final class AppState {
     public var streamSpeedTestError: String?
     public private(set) var activeYouTubeLiveSession: YouTubeLiveBroadcastSession?
     public private(set) var liveConcurrentViewers: Int?
+    public private(set) var liveChatMessages: [LiveChatMessage] = []
+    public private(set) var highlightedChatMessage: LiveChatMessage?
+    public private(set) var activeLiveChatID: String?
+    public private(set) var isPollingLiveChat: Bool = false
+    public var liveChatStatusMessage: String?
     public var isChromeHiddenByToggle: Bool = false
     public var isFnHeld: Bool = false
     public var showPaywallSheet: Bool = false
@@ -233,6 +238,10 @@ public final class AppState {
     @ObservationIgnored private var inMemoryStreamKeys: [UUID: String] = [:]
     @ObservationIgnored private var streamSpeedTestTask: Task<Void, Never>?
     @ObservationIgnored private var liveViewerPollingTask: Task<Void, Never>?
+    @ObservationIgnored private var liveChatPollingTask: Task<Void, Never>?
+    @ObservationIgnored private var seenLiveChatMessageIDs: Set<String> = []
+    @ObservationIgnored private var liveChatNextPageToken: String?
+    @ObservationIgnored private var sampleChatCounter: Int = 0
     @ObservationIgnored private nonisolated let previewBusy = OSAllocatedUnfairLock<Bool>(initialState: false)
     @ObservationIgnored private nonisolated let liveMonitorBusy = OSAllocatedUnfairLock<Bool>(initialState: false)
     @ObservationIgnored private nonisolated let isLiveMonitorActive = OSAllocatedUnfairLock<Bool>(initialState: false)
@@ -484,6 +493,8 @@ public final class AppState {
         streamSpeedTestTask = nil
         liveViewerPollingTask?.cancel()
         liveViewerPollingTask = nil
+        liveChatPollingTask?.cancel()
+        liveChatPollingTask = nil
         liveStreamingEngine.stopStream()
         hotkeyMonitor.stop()
         soundEffectsEngine.stopAll()
@@ -1042,6 +1053,7 @@ public final class AppState {
             BuiltInEntry(keyCode: 37, mask: opt | shift | cmd, description: "Go Live"),
             BuiltInEntry(keyCode: 37, mask: opt | cmd, description: "End Stream"),
             BuiltInEntry(keyCode: 17, mask: opt | cmd, description: "Test Stream Connection"),
+            BuiltInEntry(keyCode: 8,  mask: opt | cmd, description: "Live Comments Window"),
             BuiltInEntry(keyCode: 36, mask: cmd, description: "Enter / Publish Preview Mode"),
             BuiltInEntry(keyCode: 53, mask: cmd, description: "Cancel Preview Edits"),
             BuiltInEntry(keyCode: 5,  mask: shift | cmd, description: "Save Still Photo Frame"),
@@ -1905,6 +1917,26 @@ public final class AppState {
             shapeKind: shapeKind
         )
         appendLayer(layer, scope: scope)
+    }
+
+    @discardableResult
+    public func addLiveChatOverlay(
+        scope: OverlayScope = .scene,
+        config: LiveChatLayerConfig = LiveChatLayerConfig()
+    ) -> VideoLayer {
+        recordUndoSnapshot()
+        let layer = VideoLayer(
+            name: nextNumberedLayerName(baseName: "Live Chat"),
+            sourceType: .liveChat(config),
+            frame: CGRect(x: 0.66, y: 0.14, width: 0.31, height: 0.72),
+            zIndex: nextZIndex(in: scope),
+            opacity: 1.0,
+            cornerRadius: 0,
+            borderWidth: 0,
+            borderColorHex: "#FFFFFFFF"
+        )
+        appendLayer(layer, scope: scope)
+        return layer
     }
 
     public func addDesktopOverlay(source: ShareableDesktopSource, scope: OverlayScope = .scene) {
@@ -2865,7 +2897,7 @@ public final class AppState {
             _ = try? imageLoader.loadImage(for: layer.id, bookmark: bookmark)
         case .video(let bookmark, let options):
             _ = try? videoLoader.loadVideo(for: layer.id, bookmark: bookmark, options: options)
-        case .camera, .screenShare, .text, .shape:
+        case .camera, .screenShare, .text, .shape, .liveChat:
             break
         }
     }
@@ -3228,6 +3260,7 @@ public final class AppState {
         liveViewerPollingTask?.cancel()
         liveViewerPollingTask = nil
         liveConcurrentViewers = nil
+        stopLiveChatPolling()
 
         let sessionToComplete = activeYouTubeLiveSession
         let profileIDForComplete = activeProfileID
@@ -3326,6 +3359,9 @@ public final class AppState {
         }
 
         startLiveViewerPolling(broadcastID: session.broadcastID, profileID: profileID)
+        if let chatID = session.liveChatID, !chatID.isEmpty {
+            startLiveChatPolling(liveChatID: chatID, profileID: profileID)
+        }
         statusBannerMessage = "Going live on YouTube: \(session.title)"
         return true
     }
@@ -3343,9 +3379,167 @@ public final class AppState {
                     if let viewers = stats.concurrentViewers {
                         self.liveConcurrentViewers = viewers
                     }
+                    if self.activeLiveChatID == nil,
+                       let discoveredChatID = stats.activeLiveChatID,
+                       !discoveredChatID.isEmpty {
+                        self.startLiveChatPolling(liveChatID: discoveredChatID, profileID: profileID)
+                    }
                 }
             }
         }
+    }
+
+    // MARK: - Live Comments & YouTube Chat Overlay
+
+    public func startLiveChatPolling(liveChatID: String, profileID: UUID? = nil) {
+        let trimmedChatID = liveChatID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedChatID.isEmpty else { return }
+
+        liveChatPollingTask?.cancel()
+        activeLiveChatID = trimmedChatID
+        isPollingLiveChat = true
+        liveChatNextPageToken = nil
+        liveChatStatusMessage = "Connected to YouTube Live Chat"
+
+        let targetProfileID = profileID ?? activeProfileID
+        let oauth = oauthManager
+        let ytLive = youtubeLiveService
+
+        liveChatPollingTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { break }
+                var nextDelayMs = 4_000
+                do {
+                    let token = try await oauth.validAccessToken(forProfileID: targetProfileID)
+                    let poll: LiveChatPollResponse
+                    do {
+                        poll = try await ytLive.fetchLiveChatMessages(
+                            accessToken: token,
+                            liveChatID: trimmedChatID,
+                            pageToken: self.liveChatNextPageToken
+                        )
+                    } catch YouTubeLiveError.unauthorized {
+                        let refreshed = try await oauth.validAccessToken(forProfileID: targetProfileID, forceRefresh: true)
+                        poll = try await ytLive.fetchLiveChatMessages(
+                            accessToken: refreshed,
+                            liveChatID: trimmedChatID,
+                            pageToken: self.liveChatNextPageToken
+                        )
+                    }
+                    guard !Task.isCancelled else { break }
+                    self.liveChatNextPageToken = poll.nextPageToken ?? self.liveChatNextPageToken
+                    nextDelayMs = poll.pollingIntervalMillis
+                    self.appendLiveChatMessages(poll.messages)
+                    self.liveChatStatusMessage = "Live Chat connected (\(self.liveChatMessages.count) messages)"
+                } catch {
+                    guard !Task.isCancelled else { break }
+                    self.liveChatStatusMessage = error.localizedDescription
+                    nextDelayMs = 8_000
+                }
+                try? await Task.sleep(for: .milliseconds(nextDelayMs))
+            }
+        }
+    }
+
+    public func connectLiveChat(videoURLOrID: String) async throws {
+        guard activeProfile.youtubeChannel != nil else {
+            throw YouTubeLiveError.notConnectedToYouTube
+        }
+        guard let videoID = YouTubeLiveService.extractVideoID(from: videoURLOrID) else {
+            throw YouTubeLiveError.invalidResponse("Could not find a YouTube Video ID in \"\(videoURLOrID)\".")
+        }
+        let profileID = activeProfileID
+        let stats: YouTubeLiveBroadcastStats
+        do {
+            let token = try await oauthManager.validAccessToken(forProfileID: profileID)
+            stats = try await youtubeLiveService.fetchLiveBroadcastStats(accessToken: token, broadcastID: videoID)
+        } catch YouTubeLiveError.unauthorized {
+            let refreshed = try await oauthManager.validAccessToken(forProfileID: profileID, forceRefresh: true)
+            stats = try await youtubeLiveService.fetchLiveBroadcastStats(accessToken: refreshed, broadcastID: videoID)
+        }
+        guard let chatID = stats.activeLiveChatID, !chatID.isEmpty else {
+            throw YouTubeLiveError.invalidResponse("That YouTube video does not have an active Live Chat right now.")
+        }
+        startLiveChatPolling(liveChatID: chatID, profileID: profileID)
+    }
+
+    public func stopLiveChatPolling() {
+        liveChatPollingTask?.cancel()
+        liveChatPollingTask = nil
+        isPollingLiveChat = false
+        activeLiveChatID = nil
+        liveChatNextPageToken = nil
+    }
+
+    public func appendLiveChatMessages(_ incoming: [LiveChatMessage]) {
+        guard !incoming.isEmpty else { return }
+        var added = false
+        for msg in incoming {
+            if seenLiveChatMessageIDs.insert(msg.id).inserted {
+                liveChatMessages.append(msg)
+                added = true
+            }
+        }
+        if liveChatMessages.count > 250 {
+            liveChatMessages.removeFirst(liveChatMessages.count - 250)
+        }
+        if added {
+            compositorEngine.updateLiveChatOverlay(messages: liveChatMessages, highlightedMessage: highlightedChatMessage)
+        }
+    }
+
+    public func toggleHighlightChatMessage(_ message: LiveChatMessage) {
+        if highlightedChatMessage?.id == message.id {
+            highlightedChatMessage = nil
+        } else {
+            highlightedChatMessage = message
+        }
+        compositorEngine.updateLiveChatOverlay(messages: liveChatMessages, highlightedMessage: highlightedChatMessage)
+    }
+
+    public func clearHighlightedChatMessage() {
+        guard highlightedChatMessage != nil else { return }
+        highlightedChatMessage = nil
+        compositorEngine.updateLiveChatOverlay(messages: liveChatMessages, highlightedMessage: nil)
+    }
+
+    public func clearLiveChatMessages() {
+        liveChatMessages.removeAll()
+        seenLiveChatMessageIDs.removeAll()
+        highlightedChatMessage = nil
+        compositorEngine.updateLiveChatOverlay(messages: [], highlightedMessage: nil)
+    }
+
+    /// Injects a realistic sample comment or Super Chat so creators can preview and position their chat overlay before going live.
+    @discardableResult
+    public func injectSampleLiveChatMessage(isSuperChat: Bool = false) -> LiveChatMessage {
+        sampleChatCounter += 1
+        let sampleAuthors = ["Alex Rivera", "Maya Chen", "Jordan Taylor", "Samira Patel", "Chris Morgan"]
+        let sampleTexts = [
+            "Audio and video look crystal clear today!",
+            "Can you show how you set up your green screen lighting?",
+            "Love the new scene transitions in CamSlamm!",
+            "Hello from Seattle! Excited for today's live Q&A.",
+            "That picture-in-picture layout looks super clean."
+        ]
+        let author = sampleAuthors[(sampleChatCounter - 1) % sampleAuthors.count]
+        let text = isSuperChat
+            ? "Thanks for the awesome live walkthrough — keep up the great work!"
+            : sampleTexts[(sampleChatCounter - 1) % sampleTexts.count]
+        let msg = LiveChatMessage(
+            id: "sample-\(sampleChatCounter)-\(UUID().uuidString.prefix(6))",
+            authorName: author,
+            messageText: text,
+            publishedAt: Date(),
+            isOwner: false,
+            isModerator: !isSuperChat && sampleChatCounter % 3 == 0,
+            isSponsor: sampleChatCounter % 2 == 0,
+            isSuperChat: isSuperChat,
+            superChatAmountDisplay: isSuperChat ? "$10.00" : nil,
+            superChatAccentHex: isSuperChat ? "#FFB300" : nil
+        )
+        appendLiveChatMessages([msg])
+        return msg
     }
 
     // MARK: - Pre-Stream Connection Speed Test
@@ -4197,7 +4391,7 @@ public final class AppState {
                 return true
             }
             return false
-        case .camera, .screenShare, .text, .shape:
+        case .camera, .screenShare, .text, .shape, .liveChat:
             return false
         }
     }
@@ -4659,7 +4853,7 @@ public final class AppState {
                 _ = try? imageLoader.loadImage(for: layer.id, bookmark: bookmark)
             case .video(let bookmark, let options):
                 _ = try? videoLoader.loadVideo(for: layer.id, bookmark: bookmark, options: options)
-            case .camera, .screenShare, .text, .shape:
+            case .camera, .screenShare, .text, .shape, .liveChat:
                 break
             }
         }

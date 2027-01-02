@@ -4223,7 +4223,176 @@ final class Module5WorkspaceTests: XCTestCase {
             "Test Stream Connection"
         )
     }
+
+    // MARK: - Build 74: Live Comments Panel & YouTube Chat Overlay Layer
+
+    func testBuild74YouTubeLiveChatPollingAndVideoIDExtraction() async throws {
+        // Video ID extraction across YouTube URL variants
+        XCTAssertEqual(YouTubeLiveService.extractVideoID(from: "dQw4w9WgXcQ"), "dQw4w9WgXcQ")
+        XCTAssertEqual(YouTubeLiveService.extractVideoID(from: "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s"), "dQw4w9WgXcQ")
+        XCTAssertEqual(YouTubeLiveService.extractVideoID(from: "https://youtu.be/dQw4w9WgXcQ"), "dQw4w9WgXcQ")
+        XCTAssertEqual(YouTubeLiveService.extractVideoID(from: "https://www.youtube.com/live/dQw4w9WgXcQ?si=abc"), "dQw4w9WgXcQ")
+        XCTAssertEqual(YouTubeLiveService.extractVideoID(from: "https://studio.youtube.com/video/dQw4w9WgXcQ/livestreaming"), "dQw4w9WgXcQ")
+        XCTAssertNil(YouTubeLiveService.extractVideoID(from: "   "))
+
+        final class MockChatTransport: YouTubeLiveHTTPTransport, @unchecked Sendable {
+            func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                let url = request.url!
+                let json: [String: Any] = [
+                    "nextPageToken": "page_2",
+                    "pollingIntervalMillis": 500, // Should clamp to >= 2000 ms
+                    "items": [
+                        [
+                            "id": "msg_1",
+                            "snippet": [
+                                "type": "textMessageEvent",
+                                "displayMessage": "Hello from chat!",
+                                "publishedAt": "2027-01-02T04:00:00Z"
+                            ],
+                            "authorDetails": [
+                                "displayName": "Mod Alex",
+                                "isChatOwner": false,
+                                "isChatModerator": true,
+                                "isChatSponsor": true
+                            ]
+                        ],
+                        [
+                            "id": "msg_2",
+                            "snippet": [
+                                "type": "superChatEvent",
+                                "publishedAt": "2027-01-02T04:00:05.500Z",
+                                "superChatDetails": [
+                                    "amountDisplayString": "$25.00",
+                                    "userComment": "Awesome stream!",
+                                    "tier": 4
+                                ]
+                            ],
+                            "authorDetails": [
+                                "displayName": "Super Fan",
+                                "isChatOwner": false,
+                                "isChatModerator": false,
+                                "isChatSponsor": true
+                            ]
+                        ]
+                    ]
+                ]
+                let data = try JSONSerialization.data(withJSONObject: json)
+                let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (data, response)
+            }
+        }
+
+        let service = YouTubeLiveService(transport: MockChatTransport())
+        let poll = try await service.fetchLiveChatMessages(
+            accessToken: "token",
+            liveChatID: "chat_123",
+            pageToken: "page_1"
+        )
+        XCTAssertEqual(poll.nextPageToken, "page_2")
+        XCTAssertEqual(poll.pollingIntervalMillis, 2_000)
+        XCTAssertEqual(poll.messages.count, 2)
+
+        XCTAssertEqual(poll.messages[0].authorName, "Mod Alex")
+        XCTAssertTrue(poll.messages[0].isModerator)
+        XCTAssertEqual(poll.messages[0].roleBadgeLabel, "MOD")
+        XCTAssertFalse(poll.messages[0].isSuperChat)
+
+        XCTAssertEqual(poll.messages[1].authorName, "Super Fan")
+        XCTAssertTrue(poll.messages[1].isSuperChat)
+        XCTAssertEqual(poll.messages[1].superChatAmountDisplay, "$25.00")
+        XCTAssertEqual(poll.messages[1].messageText, "Awesome stream!")
+        XCTAssertEqual(poll.messages[1].superChatAccentHex, "#FFB300")
+    }
+
+    func testBuild74LiveChatOverlayRendererAndSceneCompositor() throws {
+        let renderer = LiveChatOverlayRenderer()
+        let config = LiveChatLayerConfig(maxVisibleMessages: 5, fontSize: 22, showTimestamps: true, showBadges: true)
+        let size = CGSize(width: 480, height: 640)
+
+        let emptyFeed = renderer.renderScrollingFeed(messages: [], revision: 1, config: config, pixelSize: size)
+        XCTAssertNotNil(emptyFeed)
+        XCTAssertGreaterThan(emptyFeed?.extent.width ?? 0, 0)
+
+        let sampleMessages = [
+            LiveChatMessage(id: "m1", authorName: "Host", messageText: "Welcome everyone!", isOwner: true),
+            LiveChatMessage(id: "m2", authorName: "VIP", messageText: "Great show!", isSuperChat: true, superChatAmountDisplay: "$5.00", superChatAccentHex: "#FFB300")
+        ]
+        let feedA = try XCTUnwrap(renderer.renderScrollingFeed(messages: sampleMessages, revision: 2, config: config, pixelSize: size))
+        let feedB = try XCTUnwrap(renderer.renderScrollingFeed(messages: sampleMessages, revision: 2, config: config, pixelSize: size))
+        XCTAssertTrue(feedA === feedB, "Scrolling chat feed should return cached CIImage for unchanged revision & size")
+
+        let card = try XCTUnwrap(renderer.renderHighlightCard(message: sampleMessages[1], canvasSize: CGSize(width: 1920, height: 1080)))
+        XCTAssertGreaterThan(card.extent.width, 100)
+        XCTAssertGreaterThan(card.extent.height, 40)
+
+        // End-to-end GPU SceneCompositor render with both a .liveChat layer and a highlighted lower-third comment
+        let chatLayer = VideoLayer(
+            name: "Live Chat",
+            sourceType: .liveChat(config),
+            frame: CGRect(x: 0.66, y: 0.14, width: 0.31, height: 0.72),
+            zIndex: 1
+        )
+        let scene = Scene(name: "Live Stream", sourceMode: .videoFile, layers: [chatLayer])
+        let compositor = SceneCompositor()
+        let frameInput = CompositorFrameInput(
+            liveChatMessages: sampleMessages,
+            liveChatRevision: 2,
+            highlightedChatMessage: sampleMessages[1]
+        )
+        let renderedBuffer = try compositor.render(
+            scene: scene,
+            globalLayers: [],
+            resolution: .fhd1080p30,
+            input: frameInput
+        )
+        XCTAssertEqual(CVPixelBufferGetWidth(renderedBuffer.pixelBuffer), 1920)
+        XCTAssertEqual(CVPixelBufferGetHeight(renderedBuffer.pixelBuffer), 1080)
+    }
+
+    @MainActor
+    func testBuild74AppStateLiveCommentsToggleDedupeAndShortcuts() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("CamSlamm_Build74_\(UUID().uuidString)")
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+
+        // Add Live Chat layer and verify Codable round-trip
+        let chatLayer = state.addLiveChatOverlay(scope: .scene)
+        let encoded = try JSONEncoder().encode(chatLayer)
+        let decoded = try JSONDecoder().decode(VideoLayer.self, from: encoded)
+        XCTAssertEqual(decoded.sourceType, chatLayer.sourceType)
+        XCTAssertTrue(FloatingPanelManager.hasObjectSettings(for: decoded.sourceType))
+        XCTAssertTrue(FloatingPanelManager.floatingWindowIDs.contains(CamSlammWindowID.liveComments))
+
+        // Message deduplication & sample injection
+        let sample1 = state.injectSampleLiveChatMessage(isSuperChat: false)
+        let sample2 = state.injectSampleLiveChatMessage(isSuperChat: true)
+        XCTAssertEqual(state.liveChatMessages.count, 2)
+        XCTAssertTrue(sample2.isSuperChat)
+        state.appendLiveChatMessages([sample1, sample2])
+        XCTAssertEqual(state.liveChatMessages.count, 2, "Duplicate message IDs must be ignored")
+
+        // Click-to-highlight toggles ON then OFF on second click
+        XCTAssertNil(state.highlightedChatMessage)
+        state.toggleHighlightChatMessage(sample2)
+        XCTAssertEqual(state.highlightedChatMessage?.id, sample2.id)
+        state.toggleHighlightChatMessage(sample2)
+        XCTAssertNil(state.highlightedChatMessage)
+
+        state.toggleHighlightChatMessage(sample1)
+        XCTAssertEqual(state.highlightedChatMessage?.id, sample1.id)
+        state.clearLiveChatMessages()
+        XCTAssertTrue(state.liveChatMessages.isEmpty)
+        XCTAssertNil(state.highlightedChatMessage)
+
+        // Built-in Live Comments Window shortcut (⌘⌥C)
+        let cmd = SoundEffectHotkey.commandBit
+        let opt = SoundEffectHotkey.optionBit
+        XCTAssertEqual(
+            AppState.builtInHotkeyConflictDescription(keyCode: 8, modifierMask: opt | cmd),
+            "Live Comments Window"
+        )
+    }
 }
+
 
 
 
