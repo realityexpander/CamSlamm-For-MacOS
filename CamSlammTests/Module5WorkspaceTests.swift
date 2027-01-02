@@ -4339,7 +4339,7 @@ final class Module5WorkspaceTests: XCTestCase {
             liveChatRevision: 2,
             highlightedChatMessage: sampleMessages[1]
         )
-        let renderedBuffer = try compositor.render(
+        let renderedBuffer = try compositor.renderFrame(
             scene: scene,
             globalLayers: [],
             resolution: .fhd1080p30,
