@@ -3786,6 +3786,7 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertTrue(state.selectedLayerIDs.isEmpty)
     }
 
+    @MainActor
     func testBuild71AppMenuCompositeAndLiveMonitorShortcuts() {
         let cmd = SoundEffectHotkey.commandBit
         let shift = SoundEffectHotkey.shiftBit
