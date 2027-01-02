@@ -71,6 +71,11 @@ public final class KeyboardShortcutMonitor {
                 self.onAction?(.togglePauseRecentSoundEffect)
                 return nil
             }
+            // Give the front-most floating editor panel first priority for panel shortcuts (Esc Discard, Shift-Return Apply, ⌘R Revert, etc.)
+            // before menu performKeyEquivalent, text field editors, or unmodified canvas hotkeys (such as Esc -> deselectAllLayers) can steal them.
+            if FloatingPanelManager.shared.handleKeyDownEvent(event, in: NSApp.keyWindow) {
+                return nil
+            }
             if !Self.shouldIgnoreCustomSoundHotkeys(in: NSApp.keyWindow) {
                 let mask = Self.modifierMask(from: event.modifierFlags)
                 if self.onCustomKeyDown?(event.keyCode, mask, event.isARepeat) == true {

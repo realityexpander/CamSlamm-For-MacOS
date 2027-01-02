@@ -595,8 +595,7 @@ public struct MainStudioWindowView: View {
 
 private struct LiveCanvasView: View {
     @Bindable var appState: AppState
-    @State private var snapCenterX: Bool = false
-    @State private var snapCenterY: Bool = false
+    @State private var alignmentGuides: [AlignmentGuideLine] = []
     @State private var isDropTargeted: Bool = false
     @State private var showBlankColorSheet: Bool = false
 
@@ -675,20 +674,6 @@ private struct LiveCanvasView: View {
                         .padding(10)
                 }
 
-                // Snap alignment guides while dragging
-                if snapCenterX && isCompositeMode {
-                    Rectangle()
-                        .fill(Color.yellow.opacity(0.85))
-                        .frame(width: 1, height: fitted.height)
-                        .offset(x: fitted.width * 0.5)
-                }
-                if snapCenterY && isCompositeMode {
-                    Rectangle()
-                        .fill(Color.yellow.opacity(0.85))
-                        .frame(width: fitted.width, height: 1)
-                        .offset(y: fitted.height * 0.5)
-                }
-
                 // Interactive overlay selection boxes (only in Composite mode; never included in GPU-recorded frames)
                 let showOverlayBoxes = isCompositeMode && !appState.isChromeHidden
 
@@ -730,14 +715,17 @@ private struct LiveCanvasView: View {
                                 clearMainWindowFocus()
                                 appState.recordUndoSnapshot()
                             },
-                            onUpdateFrames: { framesByID, scopesByID, snappedX, snappedY in
-                                snapCenterX = snappedX
-                                snapCenterY = snappedY
+                            onUpdateFrames: { framesByID, scopesByID in
                                 appState.updateScopedLayerFrames(framesByID, scopesByID: scopesByID, persist: false)
+                                alignmentGuides = computeAlignmentGuides(
+                                    activeIDs: Set(framesByID.keys),
+                                    overrideFrames: framesByID,
+                                    overrideCrops: [:],
+                                    mode: .drag
+                                )
                             },
                             onDragEnded: {
-                                snapCenterX = false
-                                snapCenterY = false
+                                alignmentGuides = []
                                 appState.finishLayerDrag()
                             }
                         )
@@ -772,15 +760,36 @@ private struct LiveCanvasView: View {
                             },
                             onUpdateFrames: { framesByID, scopesByID in
                                 appState.updateScopedLayerFrames(framesByID, scopesByID: scopesByID, persist: false)
+                                alignmentGuides = computeAlignmentGuides(
+                                    activeIDs: Set(framesByID.keys),
+                                    overrideFrames: framesByID,
+                                    overrideCrops: [:],
+                                    mode: .resizeOrCrop
+                                )
                             },
                             onUpdateCrops: { cropsByID, scopesByID in
                                 appState.updateScopedLayerCrops(cropsByID, scopesByID: scopesByID, persist: false)
+                                alignmentGuides = computeAlignmentGuides(
+                                    activeIDs: Set(cropsByID.keys),
+                                    overrideFrames: [:],
+                                    overrideCrops: cropsByID,
+                                    mode: .resizeOrCrop
+                                )
                             },
                             onDragEnded: {
+                                alignmentGuides = []
                                 appState.finishLayerDrag()
                             }
                         )
                     }
+                }
+
+                // Alignment-indicator hint lines (solid yellow for canvas center; 50% transparent dashed for peer objects)
+                if !alignmentGuides.isEmpty && isCompositeMode {
+                    ForEach(alignmentGuides, id: \.self) { guide in
+                        alignmentGuideShape(for: guide, in: fitted.size)
+                    }
+                    .allowsHitTesting(false)
                 }
                 }
                 .coordinateSpace(name: "liveCanvas")
@@ -855,6 +864,73 @@ private struct LiveCanvasView: View {
         let w = min(container.width, container.height * aspect)
         let h = w / aspect
         return CGRect(x: 0, y: 0, width: w, height: h)
+    }
+
+    private func computeAlignmentGuides(
+        activeIDs: Set<UUID>,
+        overrideFrames: [UUID: CGRect],
+        overrideCrops: [UUID: LayerCropInsets],
+        mode: AlignmentGuideInteractionMode
+    ) -> [AlignmentGuideLine] {
+        let visibleLayers =
+            appState.activeProfile.globalLayers.filter(\.isVisible) +
+            appState.editableScene.layers.filter(\.isVisible)
+
+        var activeRects: [CGRect] = []
+        var peerRects: [CGRect] = []
+        for item in visibleLayers {
+            let frame = overrideFrames[item.id] ?? item.frame
+            let crop = overrideCrops[item.id] ?? item.cropInsets
+            let visible = crop.visibleCanvasFrame(for: frame)
+            if activeIDs.contains(item.id) {
+                activeRects.append(visible)
+            } else {
+                peerRects.append(visible)
+            }
+        }
+        return LayerAlignmentGuideCalculator.guides(
+            activeRects: activeRects,
+            peerRects: peerRects,
+            mode: mode
+        )
+    }
+
+    @ViewBuilder
+    private func alignmentGuideShape(for guide: AlignmentGuideLine, in canvasSize: CGSize) -> some View {
+        let isVertical = guide.axis == .vertical
+        let pos = isVertical
+            ? guide.normalizedPosition * canvasSize.width
+            : guide.normalizedPosition * canvasSize.height
+
+        switch guide.style {
+        case .canvasCenterSolid:
+            if isVertical {
+                Rectangle()
+                    .fill(Color.yellow.opacity(0.85))
+                    .frame(width: 1, height: canvasSize.height)
+                    .offset(x: pos)
+            } else {
+                Rectangle()
+                    .fill(Color.yellow.opacity(0.85))
+                    .frame(width: canvasSize.width, height: 1)
+                    .offset(y: pos)
+            }
+        case .peerDashed:
+            Path { path in
+                if isVertical {
+                    path.move(to: CGPoint(x: pos, y: 0))
+                    path.addLine(to: CGPoint(x: pos, y: canvasSize.height))
+                } else {
+                    path.move(to: CGPoint(x: 0, y: pos))
+                    path.addLine(to: CGPoint(x: canvasSize.width, y: pos))
+                }
+            }
+            .stroke(
+                Color.yellow.opacity(0.5),
+                style: StrokeStyle(lineWidth: 1, dash: [6, 4])
+            )
+            .frame(width: canvasSize.width, height: canvasSize.height)
+        }
     }
 
     private func clearMainWindowFocus() {
@@ -1158,38 +1234,13 @@ public enum LayerResizeMath {
             }
         }
 
-        // Clamp within canvas bounds [0, canvasW] x [0, canvasH]
-        if newX < 0 {
-            if !lockAspectRatio {
-                newW = max(minW, newW + newX)
-            }
-            newX = 0
-        }
-        if newY < 0 {
-            if !lockAspectRatio {
-                newH = max(minH, newH + newY)
-            }
-            newY = 0
-        }
-        if newX + newW > canvasW {
-            if lockAspectRatio {
-                newX = max(0, canvasW - newW)
-            }
-            newW = min(newW, canvasW - newX)
-        }
-        if newY + newH > canvasH {
-            if lockAspectRatio {
-                newY = max(0, canvasH - newH)
-            }
-            newH = min(newH, canvasH - newY)
-        }
+        let maxNorm = CGFloat(LayerGeometryMath.maxCanvasExtentMultiplier)
+        let normW = max(minimumNormalizedSize, min(maxNorm, newW / canvasW))
+        let normH = max(minimumNormalizedSize, min(maxNorm, newH / canvasH))
+        let normX = max(-maxNorm, min(maxNorm, newX / canvasW))
+        let normY = max(-maxNorm, min(maxNorm, newY / canvasH))
 
-        return CGRect(
-            x: max(0, min(1.0 - minimumNormalizedSize, newX / canvasW)),
-            y: max(0, min(1.0 - minimumNormalizedSize, newY / canvasH)),
-            width: max(minimumNormalizedSize, min(1.0, newW / canvasW)),
-            height: max(minimumNormalizedSize, min(1.0, newH / canvasH))
-        )
+        return CGRect(x: normX, y: normY, width: normW, height: normH)
     }
 
     /// Applies the same canvas-space handle/edge drag translation to every selected layer frame.
@@ -1214,6 +1265,133 @@ public enum LayerResizeMath {
             )
         }
         return result
+    }
+}
+
+// MARK: - Alignment-Indicator Hint Lines (Canvas Center Solid + Peer Center/Edge 50% Dashed)
+
+public enum AlignmentGuideAxis: String, Sendable, Hashable {
+    case vertical
+    case horizontal
+}
+
+public enum AlignmentGuideStyle: String, Sendable, Hashable {
+    case canvasCenterSolid
+    case peerDashed
+}
+
+public struct AlignmentGuideLine: Equatable, Hashable, Sendable {
+    public let axis: AlignmentGuideAxis
+    public let normalizedPosition: CGFloat
+    public let style: AlignmentGuideStyle
+
+    public init(axis: AlignmentGuideAxis, normalizedPosition: CGFloat, style: AlignmentGuideStyle) {
+        self.axis = axis
+        self.normalizedPosition = normalizedPosition
+        self.style = style
+    }
+}
+
+public enum AlignmentGuideInteractionMode: Sendable {
+    case drag
+    case resizeOrCrop
+}
+
+public enum LayerAlignmentGuideCalculator {
+    public static let defaultMatchThreshold: CGFloat = 0.008
+    private static let deduplicationTolerance: CGFloat = 0.002
+
+    /// Computes alignment-indicator hint lines for one or more active (cropped) layer rects
+    /// against both the recordable canvas center (`0.5`, solid) and all visible peer layers'
+    /// cropped rects (50% transparent dashed):
+    /// - `.drag`: solid canvas-center lines + dashed peer center matches.
+    /// - `.resizeOrCrop`: solid canvas-center lines + dashed peer center AND peer edge matches
+    ///   across all actively resized/cropped objects.
+    public static func guides(
+        activeRects: [CGRect],
+        peerRects: [CGRect],
+        mode: AlignmentGuideInteractionMode,
+        threshold: CGFloat = defaultMatchThreshold
+    ) -> [AlignmentGuideLine] {
+        var solidLines: [AlignmentGuideLine] = []
+        var dashedLines: [AlignmentGuideLine] = []
+
+        func appendUnique(_ candidate: AlignmentGuideLine, to list: inout [AlignmentGuideLine]) {
+            guard candidate.normalizedPosition >= 0.0, candidate.normalizedPosition <= 1.0 else { return }
+            if !list.contains(where: {
+                $0.axis == candidate.axis &&
+                abs($0.normalizedPosition - candidate.normalizedPosition) <= deduplicationTolerance
+            }) {
+                list.append(candidate)
+            }
+        }
+
+        for active in activeRects {
+            // 1. Canvas center alignment (solid line at 0.5)
+            if abs(active.midX - 0.5) <= threshold {
+                appendUnique(
+                    AlignmentGuideLine(axis: .vertical, normalizedPosition: 0.5, style: .canvasCenterSolid),
+                    to: &solidLines
+                )
+            }
+            if abs(active.midY - 0.5) <= threshold {
+                appendUnique(
+                    AlignmentGuideLine(axis: .horizontal, normalizedPosition: 0.5, style: .canvasCenterSolid),
+                    to: &solidLines
+                )
+            }
+
+            // 2. Peer object alignments (50% transparent dashed lines)
+            for peer in peerRects {
+                // Matched centers (both drag and resize/crop)
+                if abs(active.midX - peer.midX) <= threshold {
+                    appendUnique(
+                        AlignmentGuideLine(axis: .vertical, normalizedPosition: peer.midX, style: .peerDashed),
+                        to: &dashedLines
+                    )
+                }
+                if abs(active.midY - peer.midY) <= threshold {
+                    appendUnique(
+                        AlignmentGuideLine(axis: .horizontal, normalizedPosition: peer.midY, style: .peerDashed),
+                        to: &dashedLines
+                    )
+                }
+
+                // Matched edges (and edge-to-center / center-to-edge) while resizing or cropping
+                if mode == .resizeOrCrop {
+                    let activeVerticalTargets = [active.minX, active.maxX]
+                    let peerVerticalTargets = [peer.minX, peer.midX, peer.maxX]
+                    for aX in activeVerticalTargets {
+                        for pX in peerVerticalTargets where abs(aX - pX) <= threshold {
+                            appendUnique(
+                                AlignmentGuideLine(axis: .vertical, normalizedPosition: pX, style: .peerDashed),
+                                to: &dashedLines
+                            )
+                        }
+                    }
+
+                    let activeHorizontalTargets = [active.minY, active.maxY]
+                    let peerHorizontalTargets = [peer.minY, peer.midY, peer.maxY]
+                    for aY in activeHorizontalTargets {
+                        for pY in peerHorizontalTargets where abs(aY - pY) <= threshold {
+                            appendUnique(
+                                AlignmentGuideLine(axis: .horizontal, normalizedPosition: pY, style: .peerDashed),
+                                to: &dashedLines
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Avoid stacking a dashed peer line directly on top of an active solid canvas-center line
+        let filteredDashed = dashedLines.filter { dashed in
+            !solidLines.contains(where: {
+                $0.axis == dashed.axis &&
+                abs($0.normalizedPosition - dashed.normalizedPosition) <= deduplicationTolerance
+            })
+        }
+        return solidLines + filteredDashed
     }
 }
 
@@ -1289,7 +1467,7 @@ private struct OverlayBodyBox: View {
     let onSelect: () -> Void
     let onSelectForDrag: () -> Void
     let onDragBegan: () -> Void
-    let onUpdateFrames: ([UUID: CGRect], [UUID: OverlayScope], Bool, Bool) -> Void
+    let onUpdateFrames: ([UUID: CGRect], [UUID: OverlayScope]) -> Void
     let onDragEnded: () -> Void
 
     @State private var dragStartFramesByID: [UUID: CGRect]? = nil
@@ -1357,22 +1535,21 @@ private struct OverlayBodyBox: View {
                             guard let startFrames = dragStartFramesByID,
                                   let primaryStart = startFrames[layer.id] else { return }
 
+                            let maxNorm = CGFloat(LayerGeometryMath.maxCanvasExtentMultiplier)
                             let dx = value.translation.width / max(1, canvasSize.width)
                             let dy = value.translation.height / max(1, canvasSize.height)
-                            var newX = max(0, min(1.0 - primaryStart.width, primaryStart.origin.x + dx))
-                            var newY = max(0, min(1.0 - primaryStart.height, primaryStart.origin.y + dy))
+                            var newX = max(-maxNorm, min(maxNorm, primaryStart.origin.x + dx))
+                            var newY = max(-maxNorm, min(maxNorm, primaryStart.origin.y + dy))
 
-                            // Snap primary layer to canvas center within 1.5% threshold
+                            // Snap primary layer's visible (cropped) center to canvas center within 1.5% threshold
                             let snapThreshold: CGFloat = 0.015
-                            var snappedX = false
-                            var snappedY = false
-                            if abs((newX + primaryStart.width * 0.5) - 0.5) < snapThreshold {
-                                newX = 0.5 - primaryStart.width * 0.5
-                                snappedX = true
+                            let candidateFrame = CGRect(x: newX, y: newY, width: primaryStart.width, height: primaryStart.height)
+                            let visibleCandidate = layer.cropInsets.visibleCanvasFrame(for: candidateFrame)
+                            if abs(visibleCandidate.midX - 0.5) < snapThreshold {
+                                newX += (0.5 - visibleCandidate.midX)
                             }
-                            if abs((newY + primaryStart.height * 0.5) - 0.5) < snapThreshold {
-                                newY = 0.5 - primaryStart.height * 0.5
-                                snappedY = true
+                            if abs(visibleCandidate.midY - 0.5) < snapThreshold {
+                                newY += (0.5 - visibleCandidate.midY)
                             }
 
                             let appliedDX = newX - primaryStart.origin.x
@@ -1381,11 +1558,11 @@ private struct OverlayBodyBox: View {
                             var updatedFrames: [UUID: CGRect] = [:]
                             updatedFrames.reserveCapacity(startFrames.count)
                             for (id, start) in startFrames {
-                                let clampedX = max(0, min(1.0 - start.width, start.origin.x + appliedDX))
-                                let clampedY = max(0, min(1.0 - start.height, start.origin.y + appliedDY))
-                                updatedFrames[id] = CGRect(x: clampedX, y: clampedY, width: start.width, height: start.height)
+                                let movedX = max(-maxNorm, min(maxNorm, start.origin.x + appliedDX))
+                                let movedY = max(-maxNorm, min(maxNorm, start.origin.y + appliedDY))
+                                updatedFrames[id] = CGRect(x: movedX, y: movedY, width: start.width, height: start.height)
                             }
-                            onUpdateFrames(updatedFrames, dragStartScopesByID, snappedX, snappedY)
+                            onUpdateFrames(updatedFrames, dragStartScopesByID)
                         }
                         .onEnded { _ in
                             guard dragStartFramesByID != nil, !layer.isLocked else { return }

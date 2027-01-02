@@ -806,18 +806,19 @@ public struct LayerPixelBox: Equatable, Sendable {
 /// and the live numeric `Crop...` and `Size...` dialogs.
 public enum LayerGeometryMath {
     public static let minNormalizedSize: CGFloat = 0.05
+    public static let maxCanvasExtentMultiplier: Int = 4
 
     // MARK: - Size & Position (canvas pixels)
 
     public static func sizePixels(for frame: CGRect, canvasSize: CGSize) -> LayerPixelBox {
         let cw = max(1, Int(canvasSize.width.rounded()))
         let ch = max(1, Int(canvasSize.height.rounded()))
-        let left = max(0, min(cw, Int((frame.minX * CGFloat(cw)).rounded())))
-        let top = max(0, min(ch, Int((frame.minY * CGFloat(ch)).rounded())))
-        let width = max(1, min(cw, Int((frame.width * CGFloat(cw)).rounded())))
-        let height = max(1, min(ch, Int((frame.height * CGFloat(ch)).rounded())))
-        let right = min(cw, left + width)
-        let bottom = min(ch, top + height)
+        let left = Int((frame.minX * CGFloat(cw)).rounded())
+        let top = Int((frame.minY * CGFloat(ch)).rounded())
+        let width = max(1, Int((frame.width * CGFloat(cw)).rounded()))
+        let height = max(1, Int((frame.height * CGFloat(ch)).rounded()))
+        let right = left + width
+        let bottom = top + height
         return LayerPixelBox(top: top, left: left, right: right, bottom: bottom, width: width, height: height)
     }
 
@@ -832,11 +833,17 @@ public enum LayerGeometryMath {
         let ch = max(1, Int(canvasSize.height.rounded()))
         let minW = max(1, Int((CGFloat(cw) * minNormalizedSize).rounded()))
         let minH = max(1, Int((CGFloat(ch) * minNormalizedSize).rounded()))
+        let maxW = cw * maxCanvasExtentMultiplier
+        let maxH = ch * maxCanvasExtentMultiplier
+        let minX = -cw * maxCanvasExtentMultiplier
+        let maxX = cw * maxCanvasExtentMultiplier
+        let minY = -ch * maxCanvasExtentMultiplier
+        let maxY = ch * maxCanvasExtentMultiplier
 
-        let clampedW = max(minW, min(cw, width))
-        let clampedH = max(minH, min(ch, height))
-        let clampedX = max(0, min(cw - clampedW, x))
-        let clampedY = max(0, min(ch - clampedH, y))
+        let clampedW = max(minW, min(maxW, width))
+        let clampedH = max(minH, min(maxH, height))
+        let clampedX = max(minX, min(maxX, x))
+        let clampedY = max(minY, min(maxY, y))
 
         return CGRect(
             x: CGFloat(clampedX) / CGFloat(cw),
@@ -846,24 +853,21 @@ public enum LayerGeometryMath {
         )
     }
 
-    /// Translates the layer's upper-left corner to `(x, y)` in canvas pixels while preserving its width and height.
+    /// Translates the layer's top-left corner to `(x, y)` in canvas pixels while preserving its width and height.
+    /// Allows negative and off-canvas coordinates.
     public static func translatingLocation(
         frame current: CGRect,
         canvasSize: CGSize,
         x: Int? = nil,
         y: Int? = nil
     ) -> CGRect {
-        let cw = max(1, Int(canvasSize.width.rounded()))
-        let ch = max(1, Int(canvasSize.height.rounded()))
         let box = sizePixels(for: current, canvasSize: canvasSize)
-        let maxX = max(0, cw - box.width)
-        let maxY = max(0, ch - box.height)
-        let newX = max(0, min(maxX, x ?? box.left))
-        let newY = max(0, min(maxY, y ?? box.top))
+        let newX = x ?? box.left
+        let newY = y ?? box.top
         return frame(fromSizeX: newX, y: newY, width: box.width, height: box.height, canvasSize: canvasSize)
     }
 
-    /// Nudges the layer's upper-left corner by `(dxPixels, dyPixels)` while preserving its width and height.
+    /// Nudges the layer's top-left corner by `(dxPixels, dyPixels)` while preserving its width and height.
     public static func nudgingLocation(
         frame current: CGRect,
         canvasSize: CGSize,
@@ -876,6 +880,16 @@ public enum LayerGeometryMath {
             canvasSize: canvasSize,
             x: box.left + dxPixels,
             y: box.top + dyPixels
+        )
+    }
+
+    /// Centers the layer in the middle of the recordable canvas while preserving its current width and height.
+    public static func centeringFrame(frame current: CGRect) -> CGRect {
+        CGRect(
+            x: 0.5 - current.width * 0.5,
+            y: 0.5 - current.height * 0.5,
+            width: current.width,
+            height: current.height
         )
     }
 
@@ -895,6 +909,8 @@ public enum LayerGeometryMath {
         let ch = max(1, Int(canvasSize.height.rounded()))
         let minW = max(1, Int((CGFloat(cw) * minNormalizedSize).rounded()))
         let minH = max(1, Int((CGFloat(ch) * minNormalizedSize).rounded()))
+        let maxW = cw * maxCanvasExtentMultiplier
+        let maxH = ch * maxCanvasExtentMultiplier
         let box = sizePixels(for: current, canvasSize: canvasSize)
         let ratio = max(0.05, aspectRatio ?? (CGFloat(box.width) / CGFloat(max(1, box.height))))
 
@@ -904,42 +920,98 @@ public enum LayerGeometryMath {
         var newHeight = box.height
 
         if let l = left {
-            newLeft = max(0, min(cw - minW, l))
-            if newLeft + newWidth > cw {
-                newWidth = max(minW, cw - newLeft)
+            let fixedRight = box.right
+            var candidateW = max(minW, min(maxW, fixedRight - l))
+            if lockAspectRatio {
+                var candidateH = Int((CGFloat(candidateW) / ratio).rounded())
+                if candidateH < minH {
+                    candidateH = minH
+                    candidateW = max(minW, min(maxW, Int((CGFloat(candidateH) * ratio).rounded())))
+                } else if candidateH > maxH {
+                    candidateH = maxH
+                    candidateW = max(minW, min(maxW, Int((CGFloat(candidateH) * ratio).rounded())))
+                }
+                newHeight = candidateH
             }
+            newWidth = candidateW
+            newLeft = fixedRight - newWidth
         }
         if let t = top {
-            newTop = max(0, min(ch - minH, t))
-            if newTop + newHeight > ch {
-                newHeight = max(minH, ch - newTop)
+            let fixedBottom = box.bottom
+            var candidateH = max(minH, min(maxH, fixedBottom - t))
+            if lockAspectRatio {
+                var candidateW = Int((CGFloat(candidateH) * ratio).rounded())
+                if candidateW < minW {
+                    candidateW = minW
+                    candidateH = max(minH, min(maxH, Int((CGFloat(candidateW) / ratio).rounded())))
+                } else if candidateW > maxW {
+                    candidateW = maxW
+                    candidateH = max(minH, min(maxH, Int((CGFloat(candidateW) / ratio).rounded())))
+                }
+                newWidth = candidateW
             }
+            newHeight = candidateH
+            newTop = fixedBottom - newHeight
         }
         if let r = right {
-            let clampedR = max(newLeft + minW, min(cw, r))
-            newWidth = max(minW, clampedR - newLeft)
+            var candidateW = max(minW, min(maxW, r - newLeft))
             if lockAspectRatio {
-                newHeight = max(minH, min(ch - newTop, Int((CGFloat(newWidth) / ratio).rounded())))
+                var candidateH = Int((CGFloat(candidateW) / ratio).rounded())
+                if candidateH < minH {
+                    candidateH = minH
+                    candidateW = max(minW, min(maxW, Int((CGFloat(candidateH) * ratio).rounded())))
+                } else if candidateH > maxH {
+                    candidateH = maxH
+                    candidateW = max(minW, min(maxW, Int((CGFloat(candidateH) * ratio).rounded())))
+                }
+                newHeight = candidateH
             }
+            newWidth = candidateW
         }
         if let b = bottom {
-            let clampedB = max(newTop + minH, min(ch, b))
-            newHeight = max(minH, clampedB - newTop)
+            var candidateH = max(minH, min(maxH, b - newTop))
             if lockAspectRatio {
-                newWidth = max(minW, min(cw - newLeft, Int((CGFloat(newHeight) * ratio).rounded())))
+                var candidateW = Int((CGFloat(candidateH) * ratio).rounded())
+                if candidateW < minW {
+                    candidateW = minW
+                    candidateH = max(minH, min(maxH, Int((CGFloat(candidateW) / ratio).rounded())))
+                } else if candidateW > maxW {
+                    candidateW = maxW
+                    candidateH = max(minH, min(maxH, Int((CGFloat(candidateW) / ratio).rounded())))
+                }
+                newWidth = candidateW
             }
+            newHeight = candidateH
         }
         if let w = width {
-            newWidth = max(minW, min(cw, w))
+            var candidateW = max(minW, min(maxW, w))
             if lockAspectRatio {
-                newHeight = max(minH, min(ch, Int((CGFloat(newWidth) / ratio).rounded())))
+                var candidateH = Int((CGFloat(candidateW) / ratio).rounded())
+                if candidateH < minH {
+                    candidateH = minH
+                    candidateW = max(minW, min(maxW, Int((CGFloat(candidateH) * ratio).rounded())))
+                } else if candidateH > maxH {
+                    candidateH = maxH
+                    candidateW = max(minW, min(maxW, Int((CGFloat(candidateH) * ratio).rounded())))
+                }
+                newHeight = candidateH
             }
+            newWidth = candidateW
         }
         if let h = height {
-            newHeight = max(minH, min(ch, h))
+            var candidateH = max(minH, min(maxH, h))
             if lockAspectRatio {
-                newWidth = max(minW, min(cw, Int((CGFloat(newHeight) * ratio).rounded())))
+                var candidateW = Int((CGFloat(candidateH) * ratio).rounded())
+                if candidateW < minW {
+                    candidateW = minW
+                    candidateH = max(minH, min(maxH, Int((CGFloat(candidateW) / ratio).rounded())))
+                } else if candidateW > maxW {
+                    candidateW = maxW
+                    candidateH = max(minH, min(maxH, Int((CGFloat(candidateW) / ratio).rounded())))
+                }
+                newWidth = candidateW
             }
+            newHeight = candidateH
         }
 
         return frame(fromSizeX: newLeft, y: newTop, width: newWidth, height: newHeight, canvasSize: canvasSize)

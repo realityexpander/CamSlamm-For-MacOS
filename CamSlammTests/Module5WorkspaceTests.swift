@@ -3501,12 +3501,12 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertEqual(cropped[layer1.id]!.right, 20.0 / 200.0, accuracy: 0.001)
         XCTAssertEqual(cropped[layer2.id]!.right, 20.0 / 300.0, accuracy: 0.001)
 
-        // 5. Size Panel Location translation & 1 px / 10 px nudging preserves size and clamps to canvas
+        // 5. Size Panel Location translation & 1 px / 10 px nudging preserves size and allows off-canvas coordinates (Build 77)
         let baseFrame = LayerGeometryMath.frame(fromSizeX: 100, y: 200, width: 400, height: 300, canvasSize: canvas)
         let moved = LayerGeometryMath.translatingLocation(frame: baseFrame, canvasSize: canvas, x: 1800, y: 900)
         let movedBox = LayerGeometryMath.sizePixels(for: moved, canvasSize: canvas)
-        XCTAssertEqual(movedBox.left, 1920 - 400) // clamped without shrinking width
-        XCTAssertEqual(movedBox.top, 1080 - 300)  // clamped without shrinking height
+        XCTAssertEqual(movedBox.left, 1800)
+        XCTAssertEqual(movedBox.top, 900)
         XCTAssertEqual(movedBox.width, 400)
         XCTAssertEqual(movedBox.height, 300)
 
@@ -4532,6 +4532,150 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertNotNil(swiftUIShortcut)
         XCTAssertEqual(swiftUIShortcut?.key, "0")
         XCTAssertEqual(swiftUIShortcut?.modifiers, [.command, .option])
+    }
+
+    // MARK: - Build 77 (v0.3): Off-Canvas Layer Bounds, Alignment Hints, Size Window Overhaul & Floating Panel Esc/Shift-Return
+
+    @MainActor
+    func testBuild77OffCanvasBoundsAlignmentGuidesAspectLockAndPanelShortcuts() {
+        let canvas = CGSize(width: 1920, height: 1080)
+
+        // 1. Negative & off-canvas pixel coordinates round-trip cleanly + Put Center rescues offscreen layers
+        let offscreenFrame = LayerGeometryMath.frame(fromSizeX: -240, y: -120, width: 640, height: 360, canvasSize: canvas)
+        let offscreenBox = LayerGeometryMath.sizePixels(for: offscreenFrame, canvasSize: canvas)
+        XCTAssertEqual(offscreenBox.left, -240)
+        XCTAssertEqual(offscreenBox.top, -120)
+        XCTAssertEqual(offscreenBox.right, 400)
+        XCTAssertEqual(offscreenBox.bottom, 240)
+        XCTAssertEqual(offscreenBox.width, 640)
+        XCTAssertEqual(offscreenBox.height, 360)
+
+        let nudgedFurtherOff = LayerGeometryMath.nudgingLocation(frame: offscreenFrame, canvasSize: canvas, dxPixels: -10, dyPixels: -10)
+        let nudgedBox = LayerGeometryMath.sizePixels(for: nudgedFurtherOff, canvasSize: canvas)
+        XCTAssertEqual(nudgedBox.left, -250)
+        XCTAssertEqual(nudgedBox.top, -130)
+
+        let centered = LayerGeometryMath.centeringFrame(frame: nudgedFurtherOff)
+        let centeredBox = LayerGeometryMath.sizePixels(for: centered, canvasSize: canvas)
+        XCTAssertEqual(centeredBox.left, (1920 - 640) / 2)
+        XCTAssertEqual(centeredBox.top, (1080 - 360) / 2)
+        XCTAssertEqual(centeredBox.width, 640)
+        XCTAssertEqual(centeredBox.height, 360)
+
+        // 2. Locked aspect ratio (16:9) enforced across ALL 6 size fields (top, left, bottom, right, width, height)
+        let ratio16x9: CGFloat = 16.0 / 9.0
+        let base = LayerGeometryMath.frame(fromSizeX: 200, y: 100, width: 640, height: 360, canvasSize: canvas)
+
+        let byLeft = LayerGeometryMath.updatingSize(frame: base, canvasSize: canvas, left: 40, lockAspectRatio: true, aspectRatio: ratio16x9)
+        let byLeftBox = LayerGeometryMath.sizePixels(for: byLeft, canvasSize: canvas)
+        XCTAssertEqual(byLeftBox.right, 840) // right edge anchored
+        XCTAssertEqual(byLeftBox.width, 800)
+        XCTAssertEqual(byLeftBox.height, 450)
+
+        let byTop = LayerGeometryMath.updatingSize(frame: base, canvasSize: canvas, top: -80, lockAspectRatio: true, aspectRatio: ratio16x9)
+        let byTopBox = LayerGeometryMath.sizePixels(for: byTop, canvasSize: canvas)
+        XCTAssertEqual(byTopBox.bottom, 460) // bottom edge anchored, top extends negative off-canvas
+        XCTAssertEqual(byTopBox.height, 540)
+        XCTAssertEqual(byTopBox.width, 960)
+
+        let byBottom = LayerGeometryMath.updatingSize(frame: base, canvasSize: canvas, bottom: 820, lockAspectRatio: true, aspectRatio: ratio16x9)
+        let byBottomBox = LayerGeometryMath.sizePixels(for: byBottom, canvasSize: canvas)
+        XCTAssertEqual(byBottomBox.height, 720)
+        XCTAssertEqual(byBottomBox.width, 1280)
+
+        let byRight = LayerGeometryMath.updatingSize(frame: base, canvasSize: canvas, right: 1480, lockAspectRatio: true, aspectRatio: ratio16x9)
+        let byRightBox = LayerGeometryMath.sizePixels(for: byRight, canvasSize: canvas)
+        XCTAssertEqual(byRightBox.width, 1280)
+        XCTAssertEqual(byRightBox.height, 720)
+
+        // 3. Canvas resize & AppState nudge allow edges outside 0...1
+        let resizedPastLeft = LayerResizeMath.resizedFrame(
+            startFrame: CGRect(x: 0.05, y: 0.1, width: 0.3, height: 0.3),
+            translation: CGSize(width: -200, height: 0),
+            canvasSize: canvas,
+            anchor: .left,
+            lockAspectRatio: false,
+            fromCenter: false
+        )
+        XCTAssertLessThan(resizedPastLeft.minX, 0.0)
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("CamSlamm_Build77_\(UUID().uuidString)")
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        state.addTextOverlay(text: "OffCanvas", scope: .scene)
+        let layerID = state.editableScene.layers.last!.id
+        state.setLayerSelection(ids: [layerID], primaryID: layerID, anchorID: layerID, scope: .scene)
+        var layer = state.layer(withID: layerID, scope: .scene)!
+        layer.frame = CGRect(x: 0.01, y: 0.01, width: 0.3, height: 0.2)
+        state.updateLayer(layer, scope: .scene, persist: false)
+        state.nudgeSelectedOverlay(dx: -0.1, dy: -0.1)
+        let nudgedLayer = state.layer(withID: layerID, scope: .scene)!
+        XCTAssertLessThan(nudgedLayer.frame.minX, 0.0)
+        XCTAssertLessThan(nudgedLayer.frame.minY, 0.0)
+
+        // 4. Alignment-Indicator Hint Lines: solid canvas center + 50% dashed peer centers & edges (cropped + multi-select)
+        let peerUncropped = CGRect(x: 0.10, y: 0.10, width: 0.40, height: 0.40) // full center (0.30, 0.30)
+        let peerCrop = LayerCropInsets(top: 0.0, left: 0.5, bottom: 0.0, right: 0.0) // cropped visible x: 0.30...0.50, midX: 0.40
+        let peerVisible = peerCrop.visibleCanvasFrame(for: peerUncropped)
+        XCTAssertEqual(peerVisible.minX, 0.30, accuracy: 0.0001)
+        XCTAssertEqual(peerVisible.midX, 0.40, accuracy: 0.0001)
+
+        // Drag mode: active centered vertically at canvas 0.5 AND aligned horizontally with peer's cropped midX (0.40)
+        let draggedActive = CGRect(x: 0.30, y: 0.40, width: 0.20, height: 0.20) // midX=0.40, midY=0.50
+        let dragGuides = LayerAlignmentGuideCalculator.guides(
+            activeRects: [draggedActive],
+            peerRects: [peerVisible],
+            mode: .drag
+        )
+        XCTAssertTrue(dragGuides.contains(AlignmentGuideLine(axis: .horizontal, normalizedPosition: 0.5, style: .canvasCenterSolid)))
+        XCTAssertTrue(dragGuides.contains(where: { $0.axis == .vertical && $0.style == .peerDashed && abs($0.normalizedPosition - 0.40) < 0.001 }))
+
+        // Resize/Crop mode with multi-select: matches cropped peer edges AND centers across all active objects
+        let activeA = CGRect(x: 0.30, y: 0.60, width: 0.15, height: 0.15) // minX matches peerVisible.minX (0.30)
+        let activeB = CGRect(x: 0.50, y: 0.20, width: 0.20, height: 0.20) // minX matches peerVisible.maxX (0.50), midY matches peerVisible.midY (0.30)
+        let resizeGuides = LayerAlignmentGuideCalculator.guides(
+            activeRects: [activeA, activeB],
+            peerRects: [peerVisible],
+            mode: .resizeOrCrop
+        )
+        XCTAssertTrue(resizeGuides.contains(where: { $0.axis == .vertical && $0.style == .peerDashed && abs($0.normalizedPosition - 0.30) < 0.001 }))
+        XCTAssertTrue(resizeGuides.contains(where: { $0.axis == .vertical && $0.style == .peerDashed && abs($0.normalizedPosition - 0.50) < 0.001 }))
+        XCTAssertTrue(resizeGuides.contains(where: { $0.axis == .horizontal && $0.style == .peerDashed && abs($0.normalizedPosition - 0.30) < 0.001 }))
+
+        // 5. FloatingPanelManager keyDown handler registration persists & routes Esc/Shift-Return cleanly
+        let testPanelID = "camslamm.test.panel.\(UUID().uuidString)"
+        var handledKeyCodes: [UInt16] = []
+        FloatingPanelManager.shared.setKeyDownHandler(for: testPanelID) { event in
+            handledKeyCodes.append(event.keyCode)
+            return true
+        }
+        defer { FloatingPanelManager.shared.setKeyDownHandler(for: testPanelID, handler: nil) }
+        XCTAssertTrue(FloatingPanelManager.shared.hasKeyDownHandler(for: testPanelID))
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.identifier = NSUserInterfaceItemIdentifier(testPanelID)
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+
+        if let escEvent = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}",
+            isARepeat: false,
+            keyCode: 53
+        ) {
+            XCTAssertTrue(FloatingPanelManager.shared.handleKeyDownEvent(escEvent, in: window))
+            XCTAssertEqual(handledKeyCodes, [53])
+        }
     }
 }
 

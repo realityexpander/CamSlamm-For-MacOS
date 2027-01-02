@@ -167,7 +167,7 @@ public struct WebWidgetSettingsWindowView: View {
 
                         Divider()
 
-                        HStack {
+                        HStack(spacing: 8) {
                             Button {
                                 appState.webWidgetLoader.reload(layerID: layer.id)
                             } label: {
@@ -177,17 +177,21 @@ public struct WebWidgetSettingsWindowView: View {
 
                             Spacer()
 
-                            Button("Apply") {
-                                applyChanges(to: layer)
+                            Button("Discard - esc") {
+                                discardAndClose()
+                            }
+
+                            Button("Apply ⇧⏎") {
+                                applyAndClose()
                             }
                             .buttonStyle(.borderedProminent)
-                            .keyboardShortcut(.defaultAction)
                         }
                     }
                     .padding(16)
                 }
                 .onAppear {
                     syncFromLayer(layer)
+                    installPanelHandlers()
                 }
                 .onChange(of: layer.id) { _, _ in
                     syncFromLayer(layer)
@@ -209,6 +213,46 @@ public struct WebWidgetSettingsWindowView: View {
             }
         }
         .frame(minWidth: 460, minHeight: 430)
+        .onAppear {
+            installPanelHandlers()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            guard let win = notification.object as? NSWindow,
+                  win.identifier?.rawValue == CamSlammWindowID.webWidgetSettings else { return }
+            installPanelHandlers()
+        }
+    }
+
+    private func installPanelHandlers() {
+        FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.webWidgetSettings) { event in
+            let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
+                discardAndClose()
+                return true
+            }
+            if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
+                applyAndClose()
+                return true
+            }
+            return false
+        }
+    }
+
+    private func discardAndClose() {
+        NSApp.keyWindow?.endEditing(for: nil)
+        if let layer = activeWebWidgetLayer {
+            syncFromLayer(layer)
+        }
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.webWidgetSettings)
+    }
+
+    private func applyAndClose() {
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        if let layer = activeWebWidgetLayer {
+            applyChanges(to: layer)
+            guard validationMessage == nil else { return }
+        }
+        FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.webWidgetSettings)
     }
 
     private func syncFromLayer(_ layer: VideoLayer) {

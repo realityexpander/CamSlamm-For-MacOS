@@ -1590,9 +1590,10 @@ public struct SceneTransitionsSettingsWindowView: View {
             loadScene(id: initialID)
             installPanelHandlers()
         }
-        .onDisappear {
-            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.sceneTransitions, handler: nil)
-            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.sceneTransitions, handler: nil)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            guard let win = notification.object as? NSWindow,
+                  win.identifier?.rawValue == CamSlammWindowID.sceneTransitions else { return }
+            installPanelHandlers()
         }
         .onChange(of: appState.sceneTransitionsPanelSceneID) { _, newID in
             guard let newID else { return }
@@ -4044,22 +4045,24 @@ private struct OverlayInspectorSection: View {
                     }
 
                     HStack(spacing: 5) {
-                        inlinePixelField(label: "X", value: sizeBox.left, range: 0...canvasW) { newVal in
+                        let maxExtentX = canvasW * LayerGeometryMath.maxCanvasExtentMultiplier
+                        let maxExtentY = canvasH * LayerGeometryMath.maxCanvasExtentMultiplier
+                        inlinePixelField(label: "X", value: sizeBox.left, range: -maxExtentX...maxExtentX) { newVal in
                             var copy = layer
-                            copy.frame = LayerGeometryMath.updatingSize(frame: layer.frame, canvasSize: canvasPixelSize, left: newVal)
+                            copy.frame = LayerGeometryMath.translatingLocation(frame: layer.frame, canvasSize: canvasPixelSize, x: newVal)
                             onUpdate(copy)
                         }
-                        inlinePixelField(label: "Y", value: sizeBox.top, range: 0...canvasH) { newVal in
+                        inlinePixelField(label: "Y", value: sizeBox.top, range: -maxExtentY...maxExtentY) { newVal in
                             var copy = layer
-                            copy.frame = LayerGeometryMath.updatingSize(frame: layer.frame, canvasSize: canvasPixelSize, top: newVal)
+                            copy.frame = LayerGeometryMath.translatingLocation(frame: layer.frame, canvasSize: canvasPixelSize, y: newVal)
                             onUpdate(copy)
                         }
-                        inlinePixelField(label: "W", value: sizeBox.width, range: 1...canvasW) { newVal in
+                        inlinePixelField(label: "W", value: sizeBox.width, range: 1...maxExtentX) { newVal in
                             var copy = layer
                             copy.frame = LayerGeometryMath.updatingSize(frame: layer.frame, canvasSize: canvasPixelSize, width: newVal)
                             onUpdate(copy)
                         }
-                        inlinePixelField(label: "H", value: sizeBox.height, range: 1...canvasH) { newVal in
+                        inlinePixelField(label: "H", value: sizeBox.height, range: 1...maxExtentY) { newVal in
                             var copy = layer
                             copy.frame = LayerGeometryMath.updatingSize(frame: layer.frame, canvasSize: canvasPixelSize, height: newVal)
                             onUpdate(copy)
@@ -5261,34 +5264,12 @@ public struct TextSettingsWindowView: View {
         .onAppear {
             loadCurrentSelection(promptIfDirty: false)
             updatePanelTitle()
-            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.textSettings) {
-                resolveUnsavedChangesIfNeeded()
-                return true
-            }
-            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.textSettings) { event in
-                let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-                if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
-                    discardAndClose()
-                    return true
-                }
-                if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
-                    applyAndClose()
-                    return true
-                }
-                if event.keyCode == 6 && cleanMods == .command { // ⌘Z -> Synchronized Undo
-                    performSynchronizedUndo()
-                    return true
-                }
-                return false
-            }
-        }
-        .onDisappear {
-            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.textSettings, handler: nil)
-            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.textSettings, handler: nil)
+            installPanelHandlers()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             guard let win = notification.object as? NSWindow,
                   win.identifier?.rawValue == CamSlammWindowID.textSettings else { return }
+            installPanelHandlers()
             if !hasUnsavedChanges {
                 loadCurrentSelection(promptIfDirty: false, forceReloadSameLayer: true)
             }
@@ -5307,6 +5288,29 @@ public struct TextSettingsWindowView: View {
         }
         .onChange(of: appState.undoRevision) { _, _ in
             reloadAfterGlobalUndo()
+        }
+    }
+
+    private func installPanelHandlers() {
+        FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.textSettings) {
+            resolveUnsavedChangesIfNeeded()
+            return true
+        }
+        FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.textSettings) { event in
+            let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
+                discardAndClose()
+                return true
+            }
+            if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
+                applyAndClose()
+                return true
+            }
+            if event.keyCode == 6 && cleanMods == .command { // ⌘Z -> Synchronized Undo
+                performSynchronizedUndo()
+                return true
+            }
+            return false
         }
     }
 
@@ -6027,30 +6031,12 @@ public struct LayerCropSettingsWindowView: View {
         .onAppear {
             loadCurrentSelection(promptIfDirty: false)
             updatePanelTitle()
-            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.cropSettings) {
-                resolveUnsavedChangesIfNeeded()
-                return true
-            }
-            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.cropSettings) { event in
-                let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-                if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
-                    discardAndClose()
-                    return true
-                }
-                if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
-                    applyAndClose()
-                    return true
-                }
-                return false
-            }
-        }
-        .onDisappear {
-            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.cropSettings, handler: nil)
-            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.cropSettings, handler: nil)
+            installPanelHandlers()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             guard let win = notification.object as? NSWindow,
                   win.identifier?.rawValue == CamSlammWindowID.cropSettings else { return }
+            installPanelHandlers()
             if !hasUnsavedChanges {
                 loadCurrentSelection(promptIfDirty: false, forceReloadSameLayer: true)
             }
@@ -6069,6 +6055,25 @@ public struct LayerCropSettingsWindowView: View {
         }
         .onChange(of: appState.undoRevision) { _, _ in
             reloadAfterGlobalUndo()
+        }
+    }
+
+    private func installPanelHandlers() {
+        FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.cropSettings) {
+            resolveUnsavedChangesIfNeeded()
+            return true
+        }
+        FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.cropSettings) { event in
+            let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
+                discardAndClose()
+                return true
+            }
+            if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
+                applyAndClose()
+                return true
+            }
+            return false
         }
     }
 
@@ -6282,11 +6287,13 @@ public struct LayerCropSettingsWindowView: View {
     }
 
     private func applyAndClose() {
+        NSApp.keyWindow?.makeFirstResponder(nil)
         applyChanges()
         FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.cropSettings)
     }
 
     private func discardAndClose() {
+        NSApp.keyWindow?.endEditing(for: nil)
         revertChanges()
         FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.cropSettings)
     }
@@ -6328,10 +6335,12 @@ public struct LayerSizeSettingsWindowView: View {
     @State private var snapshotLayer: VideoLayer? = nil
     @State private var snapshotScope: OverlayScope = .scene
     @State private var draftFrame: CGRect = .zero
-    @State private var lockAspectRatio: Bool = false
+    @State private var lockAspectRatio: Bool = true
     @State private var lockedRatio: CGFloat = 16.0 / 9.0
     @State private var hasUnsavedChanges: Bool = false
     @State private var isLoadingLayer: Bool = false
+    @State private var isShiftPressed: Bool = false
+    @State private var shiftMonitorToken: Any? = nil
 
     public init(appState: AppState) {
         self.appState = appState
@@ -6367,50 +6376,44 @@ public struct LayerSizeSettingsWindowView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 460, minHeight: 510)
+        .frame(minWidth: 470, minHeight: 580)
         .onAppear {
             loadCurrentSelection(promptIfDirty: false)
             updatePanelTitle()
             appState.isInSizeMode = true
             appState.finishSizeModeHandler = { applyAndClose() }
-            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.sizeSettings) {
-                resolveUnsavedChangesIfNeeded()
-                return true
-            }
-            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.sizeSettings) { event in
-                let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-                if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
-                    discardAndClose()
-                    return true
-                }
-                if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
-                    applyAndClose()
-                    return true
-                }
-                return false
-            }
+            installPanelHandlers()
+            startShiftMonitor()
         }
         .onDisappear {
             appState.isInSizeMode = false
             appState.finishSizeModeHandler = nil
-            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.sizeSettings, handler: nil)
-            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.sizeSettings, handler: nil)
+            stopShiftMonitor()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             guard let win = notification.object as? NSWindow,
                   win.identifier?.rawValue == CamSlammWindowID.sizeSettings else { return }
             appState.isInSizeMode = true
             appState.finishSizeModeHandler = { applyAndClose() }
+            installPanelHandlers()
+            startShiftMonitor()
+            isShiftPressed = NSEvent.modifierFlags.contains(.shift)
             if !hasUnsavedChanges {
                 loadCurrentSelection(promptIfDirty: false, forceReloadSameLayer: true)
             }
             updatePanelTitle()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { notification in
+            guard let win = notification.object as? NSWindow,
+                  win.identifier?.rawValue == CamSlammWindowID.sizeSettings else { return }
+            isShiftPressed = false
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
             guard let win = notification.object as? NSWindow,
                   win.identifier?.rawValue == CamSlammWindowID.sizeSettings else { return }
             appState.isInSizeMode = false
             appState.finishSizeModeHandler = nil
+            stopShiftMonitor()
         }
         .onChange(of: appState.selectedLayerID) { _, _ in
             loadCurrentSelection(promptIfDirty: true)
@@ -6428,13 +6431,58 @@ public struct LayerSizeSettingsWindowView: View {
         }
     }
 
+    private func installPanelHandlers() {
+        FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.sizeSettings) {
+            resolveUnsavedChangesIfNeeded()
+            return true
+        }
+        FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.sizeSettings) { event in
+            let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
+                discardAndClose()
+                return true
+            }
+            if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
+                applyAndClose()
+                return true
+            }
+            if cleanMods == .command && event.charactersIgnoringModifiers?.lowercased() == "r" {
+                revertChanges()
+                return true
+            }
+            return false
+        }
+    }
+
+    private func startShiftMonitor() {
+        isShiftPressed = NSEvent.modifierFlags.contains(.shift)
+        guard shiftMonitorToken == nil else { return }
+        shiftMonitorToken = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+            let shifted = event.modifierFlags.contains(.shift)
+            MainActor.assumeIsolated {
+                isShiftPressed = shifted
+            }
+            return event
+        }
+    }
+
+    private func stopShiftMonitor() {
+        if let token = shiftMonitorToken {
+            NSEvent.removeMonitor(token)
+            shiftMonitorToken = nil
+        }
+        isShiftPressed = false
+    }
+
     private func editorBody(for layer: VideoLayer) -> some View {
         let cw = max(1, Int(canvasSize.width.rounded()))
         let ch = max(1, Int(canvasSize.height.rounded()))
+        let maxExtentX = cw * LayerGeometryMath.maxCanvasExtentMultiplier
+        let maxExtentY = ch * LayerGeometryMath.maxCanvasExtentMultiplier
         let box = LayerGeometryMath.sizePixels(for: draftFrame, canvasSize: canvasSize)
         let canvasAspect = CGFloat(cw) / CGFloat(ch)
 
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 12) {
             GeometryReader { geo in
                 let maxW = max(40, geo.size.width)
                 let maxH = max(40, geo.size.height)
@@ -6468,10 +6516,11 @@ public struct LayerSizeSettingsWindowView: View {
                             .offset(x: rectX, y: rectY)
                     }
                     .frame(width: previewW, height: previewH)
+                    .clipped()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(height: 165)
+            .frame(height: 155)
 
             HStack {
                 Text("Canvas: \(cw) × \(ch) px")
@@ -6487,104 +6536,137 @@ public struct LayerSizeSettingsWindowView: View {
                     .font(.caption.monospacedDigit().weight(.medium))
             }
 
-            // Location (upper-left corner X & Y) + 4-way Nudge Cluster (1 px, Shift-click ×10)
-            HStack(alignment: .center, spacing: 14) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Location (Upper-Left)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 12) {
-                        labeledField("X", value: box.left, range: 0...max(0, cw - box.width)) { val in
+            // Location (Top-Left): stacked X/Y on the left, 4-way nudge cluster + Put Center on the right
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Location (Top-Left)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                HStack(alignment: .top, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        labeledField("X", value: box.left, range: -maxExtentX...maxExtentX) { val in
                             updateDraftFrame(LayerGeometryMath.translatingLocation(frame: draftFrame, canvasSize: canvasSize, x: val))
                         }
-                        labeledField("Y", value: box.top, range: 0...max(0, ch - box.height)) { val in
+                        labeledField("Y", value: box.top, range: -maxExtentY...maxExtentY) { val in
                             updateDraftFrame(LayerGeometryMath.translatingLocation(frame: draftFrame, canvasSize: canvasSize, y: val))
                         }
                     }
-                }
 
-                Spacer(minLength: 8)
+                    Spacer(minLength: 8)
 
-                VStack(spacing: 2) {
-                    nudgeButton(systemImage: "chevron.up", dx: 0, dy: -1, help: "Nudge up 1 px (Shift-click: 10 px)")
-                    HStack(spacing: 2) {
-                        nudgeButton(systemImage: "chevron.left", dx: -1, dy: 0, help: "Nudge left 1 px (Shift-click: 10 px)")
-                        Text("1px")
-                            .font(.system(size: 9, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(width: 24, height: 22)
-                        nudgeButton(systemImage: "chevron.right", dx: 1, dy: 0, help: "Nudge right 1 px (Shift-click: 10 px)")
+                    VStack(alignment: .trailing, spacing: 8) {
+                        VStack(spacing: 2) {
+                            nudgeButton(systemImage: "chevron.up", dx: 0, dy: -1, help: "Nudge up 1 px (Shift-click: 10 px)")
+                            HStack(spacing: 2) {
+                                nudgeButton(systemImage: "chevron.left", dx: -1, dy: 0, help: "Nudge left 1 px (Shift-click: 10 px)")
+                                Text(isShiftPressed ? "10px" : "1px")
+                                    .font(.system(size: 9, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(isShiftPressed ? Color.accentColor : Color.secondary)
+                                    .frame(width: 28, height: 22)
+                                nudgeButton(systemImage: "chevron.right", dx: 1, dy: 0, help: "Nudge right 1 px (Shift-click: 10 px)")
+                            }
+                            nudgeButton(systemImage: "chevron.down", dx: 0, dy: 1, help: "Nudge down 1 px (Shift-click: 10 px)")
+                        }
+                        .help("Nudge 1 px (Shift-click moves 10 px)")
+
+                        Button("Put Center") {
+                            updateDraftFrame(LayerGeometryMath.centeringFrame(frame: draftFrame))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Center the layer in the middle of the recordable canvas")
                     }
-                    nudgeButton(systemImage: "chevron.down", dx: 0, dy: 1, help: "Nudge down 1 px (Shift-click: 10 px)")
                 }
-                .help("Nudge 1 px (Shift-click moves 10 px)")
             }
-            .padding(8)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
 
-            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
-                GridRow {
-                    labeledField("Top", value: box.top, range: 0...ch) { val in
-                        updateDraftFrame(LayerGeometryMath.updatingSize(frame: draftFrame, canvasSize: canvasSize, top: val))
-                    }
-                    labeledField("Left", value: box.left, range: 0...cw) { val in
-                        updateDraftFrame(LayerGeometryMath.updatingSize(frame: draftFrame, canvasSize: canvasSize, left: val))
-                    }
-                }
-                GridRow {
-                    labeledField("Bottom", value: box.bottom, range: 1...ch) { val in
-                        updateDraftFrame(LayerGeometryMath.updatingSize(
-                            frame: draftFrame,
-                            canvasSize: canvasSize,
-                            bottom: val,
-                            lockAspectRatio: lockAspectRatio,
-                            aspectRatio: lockedRatio
-                        ))
-                    }
-                    labeledField("Right", value: box.right, range: 1...cw) { val in
-                        updateDraftFrame(LayerGeometryMath.updatingSize(
-                            frame: draftFrame,
-                            canvasSize: canvasSize,
-                            right: val,
-                            lockAspectRatio: lockAspectRatio,
-                            aspectRatio: lockedRatio
-                        ))
-                    }
-                }
-                GridRow {
-                    labeledField("Width", value: box.width, range: 1...cw) { val in
-                        updateDraftFrame(LayerGeometryMath.updatingSize(
-                            frame: draftFrame,
-                            canvasSize: canvasSize,
-                            width: val,
-                            lockAspectRatio: lockAspectRatio,
-                            aspectRatio: lockedRatio
-                        ))
-                    }
-                    labeledField("Height", value: box.height, range: 1...ch) { val in
-                        updateDraftFrame(LayerGeometryMath.updatingSize(
-                            frame: draftFrame,
-                            canvasSize: canvasSize,
-                            height: val,
-                            lockAspectRatio: lockAspectRatio,
-                            aspectRatio: lockedRatio
-                        ))
-                    }
-                }
-            }
+            // Size section wrapped in matching light-colored rounded container with Lock Aspect Ratio inside
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Size")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
 
-            Toggle("Lock Aspect Ratio", isOn: Binding(
-                get: { lockAspectRatio },
-                set: { enabled in
-                    lockAspectRatio = enabled
-                    if enabled {
-                        let currentBox = LayerGeometryMath.sizePixels(for: draftFrame, canvasSize: canvasSize)
-                        lockedRatio = max(0.05, CGFloat(currentBox.width) / CGFloat(max(1, currentBox.height)))
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
+                    GridRow {
+                        labeledField("Top", value: box.top, range: -maxExtentY...maxExtentY) { val in
+                            updateDraftFrame(LayerGeometryMath.updatingSize(
+                                frame: draftFrame,
+                                canvasSize: canvasSize,
+                                top: val,
+                                lockAspectRatio: lockAspectRatio,
+                                aspectRatio: lockedRatio
+                            ))
+                        }
+                        labeledField("Left", value: box.left, range: -maxExtentX...maxExtentX) { val in
+                            updateDraftFrame(LayerGeometryMath.updatingSize(
+                                frame: draftFrame,
+                                canvasSize: canvasSize,
+                                left: val,
+                                lockAspectRatio: lockAspectRatio,
+                                aspectRatio: lockedRatio
+                            ))
+                        }
+                    }
+                    GridRow {
+                        labeledField("Bottom", value: box.bottom, range: -maxExtentY...maxExtentY) { val in
+                            updateDraftFrame(LayerGeometryMath.updatingSize(
+                                frame: draftFrame,
+                                canvasSize: canvasSize,
+                                bottom: val,
+                                lockAspectRatio: lockAspectRatio,
+                                aspectRatio: lockedRatio
+                            ))
+                        }
+                        labeledField("Right", value: box.right, range: -maxExtentX...maxExtentX) { val in
+                            updateDraftFrame(LayerGeometryMath.updatingSize(
+                                frame: draftFrame,
+                                canvasSize: canvasSize,
+                                right: val,
+                                lockAspectRatio: lockAspectRatio,
+                                aspectRatio: lockedRatio
+                            ))
+                        }
+                    }
+                    GridRow {
+                        labeledField("Width", value: box.width, range: 1...maxExtentX) { val in
+                            updateDraftFrame(LayerGeometryMath.updatingSize(
+                                frame: draftFrame,
+                                canvasSize: canvasSize,
+                                width: val,
+                                lockAspectRatio: lockAspectRatio,
+                                aspectRatio: lockedRatio
+                            ))
+                        }
+                        labeledField("Height", value: box.height, range: 1...maxExtentY) { val in
+                            updateDraftFrame(LayerGeometryMath.updatingSize(
+                                frame: draftFrame,
+                                canvasSize: canvasSize,
+                                height: val,
+                                lockAspectRatio: lockAspectRatio,
+                                aspectRatio: lockedRatio
+                            ))
+                        }
                     }
                 }
-            ))
-            .toggleStyle(.checkbox)
-            .font(.callout)
+
+                Toggle("Lock Aspect Ratio", isOn: Binding(
+                    get: { lockAspectRatio },
+                    set: { enabled in
+                        lockAspectRatio = enabled
+                        if enabled {
+                            let currentBox = LayerGeometryMath.sizePixels(for: draftFrame, canvasSize: canvasSize)
+                            lockedRatio = max(0.05, CGFloat(currentBox.width) / CGFloat(max(1, currentBox.height)))
+                        }
+                    }
+                ))
+                .toggleStyle(.checkbox)
+                .font(.callout)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
 
             Divider()
 
@@ -6665,6 +6747,8 @@ public struct LayerSizeSettingsWindowView: View {
         isLoadingLayer = true
         snapshotLayer = live
         draftFrame = live.frame
+        let box = LayerGeometryMath.sizePixels(for: live.frame, canvasSize: canvasSize)
+        lockedRatio = max(0.05, CGFloat(box.width) / CGFloat(max(1, box.height)))
         hasUnsavedChanges = false
         isLoadingLayer = false
         updatePanelTitle()
@@ -6707,11 +6791,15 @@ public struct LayerSizeSettingsWindowView: View {
     }
 
     private func applyAndClose() {
+        // Flush any active pixel text field so pending typed numbers commit before saving.
+        NSApp.keyWindow?.makeFirstResponder(nil)
         applyChanges()
         FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.sizeSettings)
     }
 
     private func discardAndClose() {
+        // Abort any active pixel text field editing without committing before reverting.
+        NSApp.keyWindow?.endEditing(for: nil)
         revertChanges()
         FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.sizeSettings)
     }
@@ -6732,7 +6820,7 @@ public struct LayerSizeSettingsWindowView: View {
 
     private func nudgeButton(systemImage: String, dx: Int, dy: Int, help: String) -> some View {
         Button {
-            let multiplier = NSEvent.modifierFlags.contains(.shift) ? 10 : 1
+            let multiplier = (isShiftPressed || NSEvent.modifierFlags.contains(.shift)) ? 10 : 1
             updateDraftFrame(
                 LayerGeometryMath.nudgingLocation(
                     frame: draftFrame,
@@ -6824,30 +6912,12 @@ public struct MovieLayerSettingsWindowView: View {
         .onAppear {
             loadCurrentSelection(promptIfDirty: false)
             updatePanelTitle()
-            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.movieSettings) {
-                resolveUnsavedChangesIfNeeded()
-                return true
-            }
-            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.movieSettings) { event in
-                let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-                if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
-                    discardAndClose()
-                    return true
-                }
-                if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
-                    applyAndClose()
-                    return true
-                }
-                return false
-            }
-        }
-        .onDisappear {
-            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.movieSettings, handler: nil)
-            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.movieSettings, handler: nil)
+            installPanelHandlers()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             guard let win = notification.object as? NSWindow,
                   win.identifier?.rawValue == CamSlammWindowID.movieSettings else { return }
+            installPanelHandlers()
             if !hasUnsavedChanges {
                 loadCurrentSelection(promptIfDirty: false, forceReloadSameLayer: true)
             }
@@ -6866,6 +6936,25 @@ public struct MovieLayerSettingsWindowView: View {
         }
         .onChange(of: appState.undoRevision) { _, _ in
             reloadAfterGlobalUndo()
+        }
+    }
+
+    private func installPanelHandlers() {
+        FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.movieSettings) {
+            resolveUnsavedChangesIfNeeded()
+            return true
+        }
+        FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.movieSettings) { event in
+            let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
+                discardAndClose()
+                return true
+            }
+            if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
+                applyAndClose()
+                return true
+            }
+            return false
         }
     }
 
@@ -7901,14 +7990,7 @@ public struct CameraEffectsWindowView: View {
                 appState.selectedCameraEffectsDeviceID = effectiveCameraID
             }
             loadSnapshotsFromCommitted(force: true)
-            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.cameraEffects) { event in
-                let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-                if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply
-                    applyDraftPermanently()
-                    return true
-                }
-                return false
-            }
+            installPanelHandlers()
             Task { await appState.syncHardwareForActiveScene() }
         }
         .onDisappear {
@@ -7916,9 +7998,14 @@ public struct CameraEffectsWindowView: View {
             if hasUnappliedChanges && zoomApplyMode == .immediate && !effectiveCameraID.isEmpty {
                 appState.updateCameraEffect(openedEffect, for: effectiveCameraID, recordUndo: false)
             }
-            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.cameraEffects, handler: nil)
             appState.isCameraEffectsVisible = false
             Task { await appState.syncHardwareForActiveScene() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            guard let win = notification.object as? NSWindow,
+                  win.identifier?.rawValue == CamSlammWindowID.cameraEffects else { return }
+            appState.isCameraEffectsVisible = true
+            installPanelHandlers()
         }
         .onChange(of: effectiveCameraID) { oldID, newID in
             if hasUnappliedChanges && zoomApplyMode == .immediate && !oldID.isEmpty {
@@ -8433,6 +8520,25 @@ public struct CameraEffectsWindowView: View {
         }
     }
 
+    private func installPanelHandlers() {
+        FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.cameraEffects) { event in
+            let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
+                NSApp.keyWindow?.endEditing(for: nil)
+                revertToOpened()
+                FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.cameraEffects)
+                return true
+            }
+            if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
+                NSApp.keyWindow?.makeFirstResponder(nil)
+                applyDraftPermanently()
+                FloatingPanelManager.shared.closePanel(id: CamSlammWindowID.cameraEffects)
+                return true
+            }
+            return false
+        }
+    }
+
     private func refreshLivePreview() {
         let camID = effectiveCameraID
         guard !camID.isEmpty,
@@ -8670,30 +8776,12 @@ public struct GreenScreenSettingsWindowView: View {
         .onAppear {
             loadCurrentTarget(promptIfDirty: false)
             updatePanelTitle()
-            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.greenScreen) {
-                resolveUnsavedChangesIfNeeded()
-                return true
-            }
-            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.greenScreen) { event in
-                let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-                if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
-                    discardAndClose()
-                    return true
-                }
-                if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
-                    applyAndClose()
-                    return true
-                }
-                return false
-            }
-        }
-        .onDisappear {
-            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.greenScreen, handler: nil)
-            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.greenScreen, handler: nil)
+            installPanelHandlers()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             guard let win = notification.object as? NSWindow,
                   win.identifier?.rawValue == CamSlammWindowID.greenScreen else { return }
+            installPanelHandlers()
             if !hasUnsavedChanges {
                 loadCurrentTarget(promptIfDirty: false, forceReloadSameTarget: true)
             }
@@ -8720,6 +8808,25 @@ public struct GreenScreenSettingsWindowView: View {
         }
         .onChange(of: appState.undoRevision) { _, _ in
             reloadAfterGlobalUndo()
+        }
+    }
+
+    private func installPanelHandlers() {
+        FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.greenScreen) {
+            resolveUnsavedChangesIfNeeded()
+            return true
+        }
+        FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.greenScreen) { event in
+            let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 53 && cleanMods.isEmpty { // Esc -> Discard & close
+                discardAndClose()
+                return true
+            }
+            if (event.keyCode == 36 || event.keyCode == 76) && cleanMods == .shift { // Shift-Return -> Apply & close
+                applyAndClose()
+                return true
+            }
+            return false
         }
     }
 
@@ -9211,9 +9318,10 @@ public struct LayerDropShadowSettingsWindowView: View {
             }
             installPanelHandlers()
         }
-        .onDisappear {
-            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.dropShadowSettings, handler: nil)
-            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.dropShadowSettings, handler: nil)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            guard let win = notification.object as? NSWindow,
+                  win.identifier?.rawValue == CamSlammWindowID.dropShadowSettings else { return }
+            installPanelHandlers()
         }
         .onChange(of: appState.selectedLayerID) { _, _ in
             handleSelectionChange()
@@ -9915,10 +10023,6 @@ public struct LayerTransitionsSettingsWindowView: View {
                 updatePanelTitle()
             }
             installPanelHandlers()
-        }
-        .onDisappear {
-            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.layerTransitions, handler: nil)
-            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.layerTransitions, handler: nil)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             guard let win = notification.object as? NSWindow,
@@ -11458,10 +11562,6 @@ public struct LayerActionsSettingsWindowView: View {
                 updatePanelTitle()
             }
             installPanelHandlers()
-        }
-        .onDisappear {
-            FloatingPanelManager.shared.setShouldCloseHandler(for: CamSlammWindowID.layerActions, handler: nil)
-            FloatingPanelManager.shared.setKeyDownHandler(for: CamSlammWindowID.layerActions, handler: nil)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             guard let win = notification.object as? NSWindow,

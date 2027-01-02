@@ -19,14 +19,28 @@ private final class NonEscClosablePanel: NSPanel {
     var onKeyDown: (@MainActor (NSEvent) -> Bool)?
 
     override func cancelOperation(_ sender: Any?) {
-        // Intentionally ignored: only ⌘W or clicking the close button should close panels.
+        // Intentionally ignored: only ⌘W, explicit panel Esc Discard handlers, or clicking the close button should close panels.
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown,
+           isKeyWindow,
+           attachedSheet == nil,
+           let onKeyDown,
+           onKeyDown(event) {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .rightMouseDown {
             makeKeyAndOrderFront(nil)
         }
-        if event.type == .keyDown, let onKeyDown, onKeyDown(event) {
+        if event.type == .keyDown,
+           attachedSheet == nil,
+           let onKeyDown,
+           onKeyDown(event) {
             return
         }
         super.sendEvent(event)
@@ -97,6 +111,24 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
             keyDownHandlers.removeValue(forKey: id)
         }
         panels[id]?.onKeyDown = handler
+    }
+
+    public func hasKeyDownHandler(for id: String) -> Bool {
+        keyDownHandlers[id] != nil
+    }
+
+    /// Dispatches a keyDown event directly to the front-most floating panel's registered key handler
+    /// (for example `Esc` to Discard or `Shift-Return` to Apply) before menus, field editors, or
+    /// canvas hotkeys can consume it.
+    public func handleKeyDownEvent(_ event: NSEvent, in keyWindow: NSWindow?) -> Bool {
+        guard let window = keyWindow,
+              window.isVisible,
+              window.attachedSheet == nil,
+              let id = window.identifier?.rawValue,
+              let handler = keyDownHandlers[id] else {
+            return false
+        }
+        return handler(event)
     }
 
     public func closePanel(id: String) {
@@ -173,6 +205,7 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
             appState.setLiveMonitorActive(true)
         }
         if let existing = panels[id] {
+            existing.onKeyDown = keyDownHandlers[id]
             existing.makeKeyAndOrderFront(nil)
             return
         }
@@ -283,7 +316,7 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
         case CamSlammWindowID.sizeSettings:
             return PanelDescriptor(
                 title: "Size & Position",
-                defaultSize: NSSize(width: 480, height: 450),
+                defaultSize: NSSize(width: 480, height: 600),
                 rootView: AnyView(LayerSizeSettingsWindowView(appState: appState))
             )
         case CamSlammWindowID.movieSettings:

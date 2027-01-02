@@ -2852,11 +2852,12 @@ public final class AppState {
         recordUndoSnapshot()
         let cx = layer.frame.midX
         let cy = layer.frame.midY
-        let newW = max(0.05, min(1.0, layer.frame.width * scaleFactor))
-        let newH = max(0.05, min(1.0, layer.frame.height * scaleFactor))
+        let maxNorm = CGFloat(LayerGeometryMath.maxCanvasExtentMultiplier)
+        let newW = max(0.05, min(maxNorm, layer.frame.width * scaleFactor))
+        let newH = max(0.05, min(maxNorm, layer.frame.height * scaleFactor))
         layer.frame = CGRect(
-            x: max(0, min(1.0 - newW, cx - newW * 0.5)),
-            y: max(0, min(1.0 - newH, cy - newH * 0.5)),
+            x: max(-maxNorm, min(maxNorm, cx - newW * 0.5)),
+            y: max(-maxNorm, min(maxNorm, cy - newH * 0.5)),
             width: newW,
             height: newH
         )
@@ -2866,10 +2867,11 @@ public final class AppState {
     public func nudgeSelectedOverlay(dx: CGFloat, dy: CGFloat) {
         let targets = selectedScopedLayersInDisplayOrder.filter { !$0.layer.isLocked }
         guard !targets.isEmpty else { return }
+        let maxNorm = CGFloat(LayerGeometryMath.maxCanvasExtentMultiplier)
         for (idx, item) in targets.enumerated() {
             var copy = item.layer
-            let newX = max(0, min(1.0 - copy.frame.width, copy.frame.origin.x + dx))
-            let newY = max(0, min(1.0 - copy.frame.height, copy.frame.origin.y + dy))
+            let newX = max(-maxNorm, min(maxNorm, copy.frame.origin.x + dx))
+            let newY = max(-maxNorm, min(maxNorm, copy.frame.origin.y + dy))
             copy.frame.origin = CGPoint(x: newX, y: newY)
             updateLayer(copy, scope: item.scope, persist: idx == targets.count - 1)
         }
