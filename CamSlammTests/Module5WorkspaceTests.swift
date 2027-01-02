@@ -53,9 +53,10 @@ final class Module5WorkspaceTests: XCTestCase {
             KeyboardShortcutMonitor.resolveAction(charactersIgnoringModifiers: "\u{1B}", keyCode: 53, modifierFlags: .command),
             .cancelPreviewMode
         )
-        // Unmodified Escape is handled via SwiftUI menu / responder chain, not canvas hotkey resolver
-        XCTAssertNil(
-            KeyboardShortcutMonitor.resolveAction(charactersIgnoringModifiers: "\u{1B}", keyCode: 53, modifierFlags: [])
+        // Unmodified Escape (keyCode 53) -> deselectAllLayers (Build 68)
+        XCTAssertEqual(
+            KeyboardShortcutMonitor.resolveAction(charactersIgnoringModifiers: "\u{1B}", keyCode: 53, modifierFlags: []),
+            .deselectAllLayers
         )
 
         // Other Command-modified keys must NOT be swallowed by unmodified monitor (handled by SwiftUI .commands)
