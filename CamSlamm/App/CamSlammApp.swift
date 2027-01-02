@@ -367,6 +367,9 @@ private struct CamSlammCommands: Commands {
             Button("Save Current Scene to File...") {
                 appState.exportSceneToFile()
             }
+            Button("Export Shareable Scene Folder...") {
+                appState.exportShareableSceneFolder()
+            }
             Button("Open Scene from File...") {
                 appState.importSingleSceneFromFile()
             }

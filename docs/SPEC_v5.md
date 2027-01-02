@@ -1,6 +1,6 @@
 # CamSlamm — Product & Technical Specification (v5)
 
-> **Status:** Implemented and shipping through **Build 78 (`v0.3`)** on `main` (CI + TestFlight / App Store Connect release pipeline active).
+> **Status:** Implemented and shipping through **Build 79 (`v0.3`)** on `main` (CI + TestFlight / App Store Connect release pipeline active).
 > **Supersedes:** [`docs/SPEC_v4.md`](SPEC_v4.md) (v4), [`docs/SPEC_v3.md`](SPEC_v3.md) (v3), [`docs/SPEC_v2.md`](SPEC_v2.md) (v2), and v1 PDF. Incorporates shipped live streaming & web widget milestones from [`docs/STREAM_SPEC_v1.md`](STREAM_SPEC_v1.md).
 > **User Guide:** [`docs/USER_DOCS.html`](USER_DOCS.html) (published at `https://realityexpander.github.io/CamSlamm-For-MacOS/USER_DOCS.html`, linked from **Help → CamSlamm Help**).
 > **Updated:** January 2, 2027
@@ -202,6 +202,7 @@ All displayed shortcuts follow the strict modifier order: **Command (`⌘`) → 
 - [x] **Build 76 (`v0.3`):** Bumped `MARKETING_VERSION` to `0.3`; right-aligned native shortcuts in Scene pop-up; SF Symbol icons across Source, Window, and Camera & Sound menus; dynamic **Mute/Unmute Master Mix Audio** (`⌘⌥M`) and **Primary Mic Audio** (`⌘⇧M`); clickable mute warnings in Main Window & Live Monitor.
 - [x] **Build 77 (`v0.3`):** Off-canvas layer placement (negative/out-of-bounds coordinates), `LayerAlignmentGuideCalculator` (solid canvas-center + 50% dashed peer center/edge hint lines for drag, resize, crop & multi-select), Size Window overhaul (`Location (Top-Left)`, vertical X/Y, live Shift `1px`/`10px` nudge indicator, **Put Center**, wrapped **Size** section with default-on **Lock Aspect Ratio** across all 6 fields), and universal floating panel `Esc`/`Shift-Return` routing.
 - [x] **Build 78 (`v0.3`):** Accessibility focus ring polish & Queue gear icon — cleared initial first responder on appear in Preferences, Upload Queue, AI Metadata Drafts / Auto-Thumbnail sheets, and Main Window so focus rings stay hidden until the first `Tab` press; removed `.focusEffectDisabled()` from Main Window's Top-Left Scene menu, Top-Center mode tabs, and Top-Right toolbar buttons so `Tab` highlights all Main Window buttons; replaced emoji `⚙️` icons next to **Thumbnail & Auto-AI** with plain monochrome SF Symbol `gearshape`.
+- [x] **Build 79 (`v0.3`):** Shareable Scene Folders, Auto-Linking & Bidirectional Finder Drag-and-Drop — added portable `originalFileName`/`relativeSubfolder`/`localFileName` and Finder-linked `SoundEffectFolder` metadata (`decodeIfPresent`); added `SceneMediaSharingService` & **Scene → Export Shareable Scene Folder…** (with **Include Full Movie Files** checkbox defaulting on; unchecked exports native macOS Finder Aliases); auto-links Images, GIFs, Movies (including Aliases), and local HTML Web Widgets at top-level and 1 subfolder deep on scene open (with sandbox folder-access prompt when needed); and added bidirectional Finder drag-and-drop for Sound Effects (file/folder copies) and Compositing layers (copies for Images/GIFs/Web Widgets, native Finder Aliases for Movies, plus `.html` Web Widget drop import).
 
 ---
 

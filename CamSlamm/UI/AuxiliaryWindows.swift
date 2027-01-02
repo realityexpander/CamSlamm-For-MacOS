@@ -320,6 +320,9 @@ public struct ScenesWindowView: View {
                     Button("Save Selected Scene(s) as File(s)…") {
                         appState.exportScenesAsFiles(effectiveSelectedScenes)
                     }
+                    Button("Export Shareable Scene Folder...") {
+                        appState.exportShareableSceneFolder(effectiveSelectedScenes.first ?? appState.editableScene)
+                    }
                     Button("Load Scene File(s)...") {
                         appState.loadSceneFiles()
                     }
@@ -760,6 +763,9 @@ public struct ScenesWindowView: View {
             Button("Save Selected Scene(s) as File(s)…") {
                 let toExport = effectiveSelectedSceneIDs.contains(scene.id) ? effectiveSelectedScenes : [scene]
                 appState.exportScenesAsFiles(toExport)
+            }
+            Button("Export Shareable Scene Folder...") {
+                appState.exportShareableSceneFolder(scene)
             }
             Button("Load Scene File(s)...") {
                 appState.loadSceneFiles()
@@ -2966,6 +2972,19 @@ public struct OverlaysWindowView: View {
 
         case .reordering(_, let dragScope, _):
             guard !isDragCancelled else { return }
+            let overTrash = !trashButtonFrame.isEmpty && trashButtonFrame.insetBy(dx: -8, dy: -8).contains(value.location)
+            if !overTrash,
+               !windowBounds.isEmpty,
+               !windowBounds.contains(value.location),
+               FinderDragExportHelper.supportsFinderDragOut(for: layer) {
+                escapeMonitor.remove()
+                dragSession = nil
+                dropIndicator = nil
+                isPointerOutsideWindow = false
+                isHoveringTrashDuringDrag = false
+                _ = FinderDragExportHelper.beginLayerFinderDragSession(for: layer)
+                return
+            }
             updateDropIndicator(at: value.location, sourceScope: dragScope, windowBounds: windowBounds)
 
         case .none:

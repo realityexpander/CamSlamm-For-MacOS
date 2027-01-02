@@ -624,8 +624,21 @@ public final class AppState {
     }
 
     @discardableResult
-    public func importSceneCollection(from data: Data, replaceExisting: Bool) throws -> [Scene] {
-        let decoded = try StudioDocumentExporter.decodeSceneCollection(from: data, regenerateIDs: true)
+    public func importSceneCollection(
+        from data: Data,
+        replaceExisting: Bool,
+        searchRootFolder: URL? = nil
+    ) throws -> [Scene] {
+        var decoded = try StudioDocumentExporter.decodeSceneCollection(from: data, regenerateIDs: true)
+        var totalRelinked = 0
+        if let root = searchRootFolder {
+            decoded.scenes = decoded.scenes.map { scene in
+                guard SceneMediaSharingService.hasUnresolvedMedia(in: scene) else { return scene }
+                let result = SceneMediaSharingService.relinkSceneMedia(scene: scene, searchRootFolder: root)
+                totalRelinked += result.relinkedCount
+                return result.scene
+            }
+        }
         recordUndoSnapshot()
         var profile = activeProfile
         if replaceExisting {
@@ -649,20 +662,132 @@ public final class AppState {
         if let first = decoded.scenes.first {
             selectScene(first)
         }
-        statusBannerMessage = "\(replaceExisting ? "Loaded" : "Added") \(decoded.scenes.count) scene(s)."
+        preloadActiveAssets()
+        let relinkSuffix = totalRelinked > 0 ? " (auto-linked \(totalRelinked) media file(s))" : ""
+        statusBannerMessage = "\(replaceExisting ? "Loaded" : "Added") \(decoded.scenes.count) scene(s)\(relinkSuffix)."
         return decoded.scenes
     }
 
     @discardableResult
-    public func importScene(from data: Data) throws -> Scene {
-        let imported = try StudioDocumentExporter.decodeScene(from: data, regenerateIDs: true)
+    public func importScene(from data: Data, searchRootFolder: URL? = nil) throws -> Scene {
+        var imported = try StudioDocumentExporter.decodeScene(from: data, regenerateIDs: true)
+        var relinkedCount = 0
+        if let root = searchRootFolder, SceneMediaSharingService.hasUnresolvedMedia(in: imported) {
+            let result = SceneMediaSharingService.relinkSceneMedia(scene: imported, searchRootFolder: root)
+            imported = result.scene
+            relinkedCount = result.relinkedCount
+        }
         recordUndoSnapshot()
         var profile = activeProfile
         profile.scenes.append(imported)
         activeProfile = profile
         selectScene(imported)
-        statusBannerMessage = "Opened scene \"\(imported.name)\"."
+        preloadActiveAssets()
+        let relinkSuffix = relinkedCount > 0 ? " (auto-linked \(relinkedCount) media file(s))" : ""
+        statusBannerMessage = "Opened scene \"\(imported.name)\"\(relinkSuffix)."
         return imported
+    }
+
+    /// Exports the target scene as a self-contained shareable folder containing `<SceneName>.camslammscene`
+    /// plus copies of Images/GIFs/Local Web Widgets and either full copies or native Finder Aliases for Movies
+    /// (controlled by the "Include Full Movie Files" checkbox, defaulting to ON).
+    public func exportShareableSceneFolder(_ scene: Scene? = nil) {
+        let target = scene ?? editableScene
+        let panel = NSOpenPanel()
+        panel.title = "Export Shareable Scene Folder for \"\(target.name)\""
+        panel.prompt = "Export Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+
+        let accessoryContainer = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 34))
+        let includeMoviesCheckbox = NSButton(
+            checkboxWithTitle: "Include Full Movie Files (uncheck to export Movie Aliases)",
+            target: nil,
+            action: nil
+        )
+        includeMoviesCheckbox.state = .on
+        includeMoviesCheckbox.frame = NSRect(x: 12, y: 7, width: 380, height: 20)
+        includeMoviesCheckbox.sizeToFit()
+        accessoryContainer.frame.size.width = max(320, includeMoviesCheckbox.frame.width + 24)
+        accessoryContainer.addSubview(includeMoviesCheckbox)
+        panel.accessoryView = accessoryContainer
+
+        guard panel.runModal() == .OK, let parentURL = panel.url else { return }
+        let includeFullMovies = (includeMoviesCheckbox.state == .on)
+
+        do {
+            let result = try SceneMediaSharingService.exportShareableSceneFolder(
+                scene: target,
+                toParentFolder: parentURL,
+                includeFullMovieFiles: includeFullMovies
+            )
+            var parts: [String] = []
+            if result.copiedAssetCount > 0 { parts.append("\(result.copiedAssetCount) copied file(s)") }
+            if result.movieAliasCount > 0 { parts.append("\(result.movieAliasCount) movie alias(es)") }
+            if !result.missingFileNames.isEmpty { parts.append("\(result.missingFileNames.count) missing") }
+            let detail = parts.isEmpty ? "" : " (\(parts.joined(separator: ", ")))"
+            statusBannerMessage = "Exported shareable folder \"\(result.folderURL.lastPathComponent)\"\(detail)."
+        } catch {
+            statusBannerMessage = "Export shareable scene folder failed: \(error.localizedDescription)"
+        }
+    }
+
+    /// Relinks any unresolved media in the given imported scene IDs using `folderURL` (top-level + 1 subfolder deep).
+    @discardableResult
+    public func relinkImportedScenes(sceneIDs: [UUID], usingFolder folderURL: URL) -> Int {
+        guard !sceneIDs.isEmpty else { return 0 }
+        let idSet = Set(sceneIDs)
+        var profile = activeProfile
+        var totalRelinked = 0
+        for idx in profile.scenes.indices where idSet.contains(profile.scenes[idx].id) {
+            let res = SceneMediaSharingService.relinkSceneMedia(scene: profile.scenes[idx], searchRootFolder: folderURL)
+            if res.relinkedCount > 0 {
+                profile.scenes[idx] = res.scene
+                totalRelinked += res.relinkedCount
+            }
+        }
+        if totalRelinked > 0 {
+            activeProfile = profile
+            if let current = profile.scenes.first(where: { $0.id == editableScene.id }) {
+                selectScene(current)
+            }
+            preloadActiveAssets()
+            Task { await syncHardwareForActiveScene() }
+        }
+        return totalRelinked
+    }
+
+    private func promptToRelinkUnresolvedMediaIfNeeded(for importedScenes: [Scene], suggestedFolder: URL) {
+        let unresolvedIDs = importedScenes
+            .filter { SceneMediaSharingService.hasUnresolvedMedia(in: $0) }
+            .map(\.id)
+        guard !unresolvedIDs.isEmpty else { return }
+
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "Auto-Link Shared Scene Media?"
+        alert.informativeText = "Some media files in the opened scene(s) could not be accessed automatically (macOS sandbox requires folder permission). Choose the shared folder to automatically match Images, Movies, GIFs, and Web Widgets at the top level or one folder deep."
+        alert.addButton(withTitle: "Choose Shared Folder…")
+        alert.addButton(withTitle: "Skip")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let folderPanel = NSOpenPanel()
+        folderPanel.title = "Choose Shared Scene Folder to Auto-Link Media"
+        folderPanel.prompt = "Link Media"
+        folderPanel.directoryURL = suggestedFolder
+        folderPanel.canChooseFiles = false
+        folderPanel.canChooseDirectories = true
+        folderPanel.allowsMultipleSelection = false
+        guard folderPanel.runModal() == .OK, let chosenFolder = folderPanel.url else { return }
+
+        let relinked = relinkImportedScenes(sceneIDs: unresolvedIDs, usingFolder: chosenFolder)
+        if relinked > 0 {
+            statusBannerMessage = "Auto-linked \(relinked) media file(s) from \"\(chosenFolder.lastPathComponent)\"."
+        } else {
+            statusBannerMessage = "No matching media files found in \"\(chosenFolder.lastPathComponent)\"."
+        }
     }
 
     public func exportActiveProfileToFile() {
@@ -751,7 +876,9 @@ public final class AppState {
 
         do {
             let data = try Data(contentsOf: url)
-            _ = try importSceneCollection(from: data, replaceExisting: shouldReplace)
+            let parentDir = url.deletingLastPathComponent()
+            let imported = try importSceneCollection(from: data, replaceExisting: shouldReplace, searchRootFolder: parentDir)
+            promptToRelinkUnresolvedMediaIfNeeded(for: imported, suggestedFolder: parentDir)
         } catch {
             statusBannerMessage = "Open scenes failed: \(error.localizedDescription)"
         }
@@ -786,7 +913,9 @@ public final class AppState {
 
         do {
             let data = try Data(contentsOf: url)
-            _ = try importScene(from: data)
+            let parentDir = url.deletingLastPathComponent()
+            let imported = try importScene(from: data, searchRootFolder: parentDir)
+            promptToRelinkUnresolvedMediaIfNeeded(for: [imported], suggestedFolder: parentDir)
         } catch {
             statusBannerMessage = "Open scene failed: \(error.localizedDescription)"
         }
@@ -846,25 +975,29 @@ public final class AppState {
         ]
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
 
-        var loadedCount = 0
+        var loadedScenes: [Scene] = []
         var lastError: String?
         for url in panel.urls {
             do {
                 let data = try Data(contentsOf: url)
-                if let _ = try? importScene(from: data) {
-                    loadedCount += 1
+                let parentDir = url.deletingLastPathComponent()
+                if let single = try? importScene(from: data, searchRootFolder: parentDir) {
+                    loadedScenes.append(single)
                 } else {
-                    let imported = try importSceneCollection(from: data, replaceExisting: false)
-                    loadedCount += imported.count
+                    let imported = try importSceneCollection(from: data, replaceExisting: false, searchRootFolder: parentDir)
+                    loadedScenes.append(contentsOf: imported)
                 }
             } catch {
                 lastError = error.localizedDescription
             }
         }
-        if loadedCount > 0 {
-            statusBannerMessage = "Loaded \(loadedCount) scene(s)."
+        if !loadedScenes.isEmpty {
+            statusBannerMessage = "Loaded \(loadedScenes.count) scene(s)."
+            if let firstDir = panel.urls.first?.deletingLastPathComponent() {
+                promptToRelinkUnresolvedMediaIfNeeded(for: loadedScenes, suggestedFolder: firstDir)
+            }
         } else if let lastError {
-            statusBannerMessage = "Load scene files failed: \(lastError)"
+            statusBannerMessage = "Load scene file(s) failed: \(lastError)"
         }
     }
 
@@ -1715,15 +1848,17 @@ public final class AppState {
 
     public func addImageOrGIFOverlayFromPanel(scope: OverlayScope = .scene) {
         let types: [UTType] = [.png, .jpeg, .gif, .webP]
-        guard let url = Self.openFilePanel(allowedTypes: types),
-              let bookmark = try? BookmarkHelper.createBookmark(for: url) else { return }
+        guard let rawURL = Self.openFilePanel(allowedTypes: types) else { return }
+        let url = BookmarkHelper.resolvingAliasIfNeeded(rawURL)
+        guard let bookmark = try? BookmarkHelper.createBookmark(for: url) else { return }
         recordUndoSnapshot()
         let baseName = url.deletingPathExtension().lastPathComponent
         let layer = VideoLayer(
             name: nextNumberedLayerName(baseName: baseName.isEmpty ? "Image" : baseName),
             sourceType: .image(bookmark: bookmark),
             frame: CGRect(x: 0.72, y: 0.05, width: 0.22, height: 0.22),
-            zIndex: nextZIndex(in: scope)
+            zIndex: nextZIndex(in: scope),
+            originalFileName: url.lastPathComponent
         )
         _ = try? imageLoader.loadImage(for: layer.id, bookmark: bookmark)
         appendLayer(layer, scope: scope)
@@ -1731,8 +1866,9 @@ public final class AppState {
 
     public func addVideoOverlayFromPanel(scope: OverlayScope = .scene) {
         let types: [UTType] = [.movie, .mpeg4Movie, .quickTimeMovie]
-        guard let url = Self.openFilePanel(allowedTypes: types),
-              let bookmark = try? BookmarkHelper.createBookmark(for: url) else { return }
+        guard let rawURL = Self.openFilePanel(allowedTypes: types) else { return }
+        let url = BookmarkHelper.resolvingAliasIfNeeded(rawURL)
+        guard let bookmark = try? BookmarkHelper.createBookmark(for: url) else { return }
         recordUndoSnapshot()
         let options = VideoPlaybackOptions()
         let baseName = url.deletingPathExtension().lastPathComponent
@@ -1740,7 +1876,8 @@ public final class AppState {
             name: nextNumberedLayerName(baseName: baseName.isEmpty ? "Movie" : baseName),
             sourceType: .video(bookmark: bookmark, options: options),
             frame: CGRect(x: 0.62, y: 0.58, width: 0.34, height: 0.34),
-            zIndex: nextZIndex(in: scope)
+            zIndex: nextZIndex(in: scope),
+            originalFileName: url.lastPathComponent
         )
         _ = try? videoLoader.loadVideo(for: layer.id, bookmark: bookmark, options: options)
         appendLayer(layer, scope: scope)
@@ -1749,10 +1886,12 @@ public final class AppState {
     public enum DroppedMediaKind: Equatable, Sendable {
         case image
         case video
+        case webWidget
     }
 
     public nonisolated static func classifyDroppedMediaURL(_ url: URL) -> DroppedMediaKind? {
-        let ext = url.pathExtension.lowercased()
+        let resolved = BookmarkHelper.resolvingAliasIfNeeded(url)
+        let ext = resolved.pathExtension.lowercased()
         if let type = UTType(filenameExtension: ext) {
             if type.conforms(to: .movie) || type.conforms(to: .video) {
                 return .video
@@ -1760,12 +1899,17 @@ public final class AppState {
             if type.conforms(to: .gif) || type.conforms(to: .image) {
                 return .image
             }
+            if type.conforms(to: .html) {
+                return .webWidget
+            }
         }
         switch ext {
         case "png", "jpg", "jpeg", "gif", "heic", "heif", "tif", "tiff", "webp", "bmp":
             return .image
         case "mov", "mp4", "m4v", "avi", "mkv", "webm":
             return .video
+        case "html", "htm":
+            return .webWidget
         default:
             return nil
         }
@@ -1780,7 +1924,8 @@ public final class AppState {
         var addedAny = false
         var dropOffsetIndex: CGFloat = 0
 
-        for url in urls {
+        for rawURL in urls {
+            let url = BookmarkHelper.resolvingAliasIfNeeded(rawURL)
             guard let kind = Self.classifyDroppedMediaURL(url),
                   let bookmark = try? BookmarkHelper.createBookmark(for: url) else {
                 continue
@@ -1804,7 +1949,8 @@ public final class AppState {
                     name: url.lastPathComponent,
                     sourceType: .image(bookmark: bookmark),
                     frame: frame,
-                    zIndex: nextZIndex(in: scope)
+                    zIndex: nextZIndex(in: scope),
+                    originalFileName: url.lastPathComponent
                 )
                 _ = try? imageLoader.loadImage(for: layer.id, bookmark: bookmark)
                 appendLayer(layer, scope: scope)
@@ -1824,9 +1970,34 @@ public final class AppState {
                     name: url.lastPathComponent,
                     sourceType: .video(bookmark: bookmark, options: options),
                     frame: frame,
-                    zIndex: nextZIndex(in: scope)
+                    zIndex: nextZIndex(in: scope),
+                    originalFileName: url.lastPathComponent
                 )
                 _ = try? videoLoader.loadVideo(for: layer.id, bookmark: bookmark, options: options)
+                appendLayer(layer, scope: scope)
+                addedAny = true
+                dropOffsetIndex += 1
+
+            case .webWidget:
+                let defaultSize = CGSize(width: 0.50, height: 0.50)
+                let frame = Self.centeredDropFrame(
+                    size: defaultSize,
+                    center: dropCenter,
+                    fallbackOrigin: CGPoint(x: 0.25 + offset, y: 0.25 + offset),
+                    extraOffset: offset
+                )
+                let cfg = WebWidgetLayerConfig(
+                    urlString: "",
+                    localFileBookmark: bookmark,
+                    localFileName: url.lastPathComponent
+                )
+                let layer = VideoLayer(
+                    name: url.lastPathComponent,
+                    sourceType: .webWidget(cfg),
+                    frame: frame,
+                    zIndex: nextZIndex(in: scope),
+                    originalFileName: url.lastPathComponent
+                )
                 appendLayer(layer, scope: scope)
                 addedAny = true
                 dropOffsetIndex += 1
@@ -5125,15 +5296,19 @@ public final class AppState {
                     .sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
                 guard !audioChildren.isEmpty else { continue }
 
-                // Enforce 1-level folders: if dropped onto top level, create 1 folder; if dropped onto an existing folder, place inside that folder.
+                // Enforce 1-level folders: if dropped onto top level, create 1 Finder-linked folder; if dropped onto an existing folder, place inside that folder.
                 let destinationFolderID: UUID
                 if let existingID = resolvedTargetFolderID {
                     destinationFolderID = existingID
                 } else {
                     let folderName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let resolvedFolderName = folderName.isEmpty ? "Imported Sounds" : folderName
+                    let folderBookmark = try? BookmarkHelper.createBookmark(for: url)
                     let createdFolder = SoundEffectFolder(
-                        name: folderName.isEmpty ? "Imported Sounds" : folderName,
-                        isExpanded: true
+                        name: resolvedFolderName,
+                        isExpanded: true,
+                        sourceFolderName: resolvedFolderName,
+                        sourceFolderBookmark: folderBookmark
                     )
                     newFolders.append(createdFolder)
                     destinationFolderID = createdFolder.id
@@ -5144,8 +5319,10 @@ public final class AppState {
                         newItems.append(item)
                     }
                 }
-            } else if SoundEffectsEngine.isSupportedAudioFile(url) {
-                if let item = Self.makeSoundEffectItem(from: url, folderID: resolvedTargetFolderID) {
+            } else {
+                let resolvedURL = BookmarkHelper.resolvingAliasIfNeeded(url)
+                if SoundEffectsEngine.isSupportedAudioFile(resolvedURL),
+                   let item = Self.makeSoundEffectItem(from: resolvedURL, folderID: resolvedTargetFolderID) {
                     newItems.append(item)
                 }
             }
@@ -5164,14 +5341,16 @@ public final class AppState {
     }
 
     private static func makeSoundEffectItem(from url: URL, folderID: UUID?) -> SoundEffectItem? {
-        guard let bookmark = try? BookmarkHelper.createBookmark(for: url) else {
+        let resolvedURL = BookmarkHelper.resolvingAliasIfNeeded(url)
+        guard let bookmark = try? BookmarkHelper.createBookmark(for: resolvedURL) else {
             return nil
         }
-        let duration = SoundEffectsEngine.inspectAudioDuration(at: url) ?? 1.0
-        let baseName = url.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let duration = SoundEffectsEngine.inspectAudioDuration(at: resolvedURL) ?? 1.0
+        let baseName = resolvedURL.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
         return SoundEffectItem(
-            name: baseName.isEmpty ? url.lastPathComponent : baseName,
+            name: baseName.isEmpty ? resolvedURL.lastPathComponent : baseName,
             bookmark: bookmark,
+            originalFileName: resolvedURL.lastPathComponent,
             folderID: folderID,
             durationSeconds: duration
         )

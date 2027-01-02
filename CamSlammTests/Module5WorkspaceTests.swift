@@ -4683,6 +4683,162 @@ final class Module5WorkspaceTests: XCTestCase {
             XCTAssertEqual(handledKeyCodes, [53])
         }
     }
+
+    // MARK: - Build 79 (v0.3): Shareable Scene Folders, Auto-Linking (Top + 1 Subfolder) & Bidirectional Finder Drag-and-Drop
+
+    @MainActor
+    func testBuild79ShareableSceneExportAutoLinkAndFinderDragExports() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("CamSlamm_Build79_\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        // Create source media files: image, movie, local HTML widget, and audio clip
+        let sourceDir = tempRoot.appendingPathComponent("SourceAssets", isDirectory: true)
+        try fm.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        let imgURL = sourceDir.appendingPathComponent("logo.png")
+        let movURL = sourceDir.appendingPathComponent("intro.mp4")
+        let htmlURL = sourceDir.appendingPathComponent("ticker.html")
+        let sfxDir = sourceDir.appendingPathComponent("MySFX", isDirectory: true)
+        try fm.createDirectory(at: sfxDir, withIntermediateDirectories: true)
+        let wavURL = sfxDir.appendingPathComponent("ding.wav")
+
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: imgURL)
+        try Data("fake-movie-payload".utf8).write(to: movURL)
+        try Data("<html><body>Ticker</body></html>".utf8).write(to: htmlURL)
+        try Data("RIFF0000WAVE".utf8).write(to: wavURL)
+
+        let imgBookmark = try BookmarkHelper.createBookmark(for: imgURL)
+        let movBookmark = try BookmarkHelper.createBookmark(for: movURL)
+        let htmlBookmark = try BookmarkHelper.createBookmark(for: htmlURL)
+
+        let imgLayer = VideoLayer(
+            name: "Logo",
+            sourceType: .image(bookmark: imgBookmark),
+            originalFileName: "logo.png"
+        )
+        let movLayer = VideoLayer(
+            name: "Intro",
+            sourceType: .video(bookmark: movBookmark, options: VideoPlaybackOptions()),
+            originalFileName: "intro.mp4"
+        )
+        let widgetLayer = VideoLayer(
+            name: "Ticker",
+            sourceType: .webWidget(WebWidgetLayerConfig(urlString: "", localFileBookmark: htmlBookmark, localFileName: "ticker.html")),
+            originalFileName: "ticker.html"
+        )
+        let scene = Scene(name: "Shared Studio", layers: [imgLayer, movLayer, widgetLayer])
+
+        // 1. Export Shareable Scene Folder WITH full movie copies (default true)
+        let exportParent = tempRoot.appendingPathComponent("Exports", isDirectory: true)
+        try fm.createDirectory(at: exportParent, withIntermediateDirectories: true)
+
+        let fullResult = try SceneMediaSharingService.exportShareableSceneFolder(
+            scene: scene,
+            toParentFolder: exportParent,
+            includeFullMovieFiles: true
+        )
+        XCTAssertTrue(fm.fileExists(atPath: fullResult.sceneFileURL.path))
+        XCTAssertEqual(fullResult.copiedAssetCount, 3)
+        XCTAssertEqual(fullResult.movieAliasCount, 0)
+        XCTAssertTrue(fullResult.missingFileNames.isEmpty)
+
+        // 2. Export Shareable Scene Folder with Movie Aliases (includeFullMovieFiles: false)
+        let aliasResult = try SceneMediaSharingService.exportShareableSceneFolder(
+            scene: scene,
+            toParentFolder: exportParent,
+            includeFullMovieFiles: false
+        )
+        XCTAssertEqual(aliasResult.copiedAssetCount, 2) // logo.png + ticker.html
+        XCTAssertEqual(aliasResult.movieAliasCount, 1)  // intro.mp4 as Finder Alias
+        let exportedMovieURL = aliasResult.folderURL
+            .appendingPathComponent(SceneMediaSharingService.defaultMediaSubfolderName, isDirectory: true)
+            .appendingPathComponent("intro.mp4")
+        let movieAliasFlag = (try? exportedMovieURL.resourceValues(forKeys: [.isAliasFileKey]).isAliasFile) == true
+        XCTAssertTrue(movieAliasFlag)
+
+        // 3. Indexing strictly covers top-level + 1 subfolder deep (ignores depth 2+)
+        let sharedRoot = tempRoot.appendingPathComponent("SharedOnOtherMac", isDirectory: true)
+        let sub1 = sharedRoot.appendingPathComponent("Assets", isDirectory: true)
+        let sub2 = sub1.appendingPathComponent("TooDeep", isDirectory: true)
+        try fm.createDirectory(at: sub2, withIntermediateDirectories: true)
+        let topImg = sharedRoot.appendingPathComponent("logo.png")
+        let sub1Mov = sub1.appendingPathComponent("intro.mp4")
+        let sub1HTML = sub1.appendingPathComponent("ticker.html")
+        let depth2Img = sub2.appendingPathComponent("deep.png")
+        try Data([1, 2, 3]).write(to: topImg)
+        try Data("mov".utf8).write(to: sub1Mov)
+        try Data("<html></html>".utf8).write(to: sub1HTML)
+        try Data([9, 9]).write(to: depth2Img)
+
+        let indexed = SceneMediaSharingService.indexMediaFiles(inRootFolder: sharedRoot)
+        XCTAssertNotNil(SceneMediaSharingService.matchEntry(fileName: "logo.png", in: indexed))
+        XCTAssertNotNil(SceneMediaSharingService.matchEntry(fileName: "intro.mp4", in: indexed))
+        XCTAssertNotNil(SceneMediaSharingService.matchEntry(fileName: "ticker.html", in: indexed))
+        XCTAssertNil(SceneMediaSharingService.matchEntry(fileName: "deep.png", in: indexed))
+
+        // 4. Relink broken bookmarks (simulating scene opened on another Mac)
+        let brokenData = Data("broken-bookmark-from-other-mac".utf8)
+        let brokenScene = Scene(
+            name: "Imported Shared",
+            layers: [
+                VideoLayer(name: "Logo", sourceType: .image(bookmark: brokenData), originalFileName: "logo.png"),
+                VideoLayer(name: "Intro", sourceType: .video(bookmark: brokenData, options: VideoPlaybackOptions()), originalFileName: "intro.mp4"),
+                VideoLayer(name: "Ticker", sourceType: .webWidget(WebWidgetLayerConfig(localFileBookmark: brokenData, localFileName: "ticker.html")), originalFileName: "ticker.html"),
+                VideoLayer(name: "DeepOnly", sourceType: .image(bookmark: brokenData), originalFileName: "deep.png")
+            ]
+        )
+        XCTAssertTrue(SceneMediaSharingService.hasUnresolvedMedia(in: brokenScene))
+        let relinked = SceneMediaSharingService.relinkSceneMedia(scene: brokenScene, searchRootFolder: sharedRoot)
+        XCTAssertEqual(relinked.relinkedCount, 3)
+        XCTAssertEqual(relinked.stillMissingFileNames, ["deep.png"])
+
+        // 5. Finder drag-out: copy for Image & Web Widget; native Finder Alias for Movie; copies for Sound & Sound Folder
+        let dragImg = try FinderDragExportHelper.prepareLayerExportForFinder(layer: imgLayer, stagingRoot: tempRoot)
+        XCTAssertEqual(dragImg.url.lastPathComponent, "logo.png")
+        XCTAssertTrue(fm.fileExists(atPath: dragImg.url.path))
+        XCTAssertNotEqual((try? dragImg.url.resourceValues(forKeys: [.isAliasFileKey]).isAliasFile), true)
+
+        let dragMov = try FinderDragExportHelper.prepareLayerExportForFinder(layer: movLayer, stagingRoot: tempRoot)
+        XCTAssertEqual(dragMov.utType, .aliasFile)
+        XCTAssertEqual((try? dragMov.url.resourceValues(forKeys: [.isAliasFileKey]).isAliasFile), true)
+
+        let dragWidget = try FinderDragExportHelper.prepareLayerExportForFinder(layer: widgetLayer, stagingRoot: tempRoot)
+        XCTAssertEqual(dragWidget.url.lastPathComponent, "ticker.html")
+        XCTAssertEqual(dragWidget.utType, .html)
+
+        // 6. AppState: dropping .html Web Widget & Finder Sound Folder
+        let storeDir = tempRoot.appendingPathComponent("Store", isDirectory: true)
+        let state = AppState(store: JSONStore(baseDirectory: storeDir), startHardware: false)
+        XCTAssertEqual(AppState.classifyDroppedMediaURL(htmlURL), .webWidget)
+        XCTAssertTrue(state.addDroppedMediaFiles(urls: [htmlURL], scope: .scene))
+        let addedWidget = state.editableScene.layers.last
+        XCTAssertEqual(addedWidget?.originalFileName, "ticker.html")
+        if case .webWidget(let cfg) = addedWidget?.sourceType {
+            XCTAssertEqual(cfg.localFileName, "ticker.html")
+            XCTAssertNotNil(cfg.localFileBookmark)
+        } else {
+            XCTFail("Expected .webWidget layer when dropping .html file")
+        }
+
+        let importedSoundCount = state.addDroppedSoundEffectURLs([sfxDir], intoFolderID: nil)
+        XCTAssertEqual(importedSoundCount, 1)
+        let linkedFolder = try XCTUnwrap(state.activeProfile.soundEffectFolders.first)
+        XCTAssertTrue(linkedFolder.isFinderLinked)
+        XCTAssertEqual(linkedFolder.sourceFolderName, "MySFX")
+        let importedSound = try XCTUnwrap(state.activeProfile.soundEffects.first)
+        XCTAssertEqual(importedSound.originalFileName, "ding.wav")
+
+        let dragSound = try FinderDragExportHelper.prepareSoundExportForFinder(item: importedSound, stagingRoot: tempRoot)
+        XCTAssertEqual(dragSound.url.lastPathComponent, "ding.wav")
+
+        let dragFolderURL = try FinderDragExportHelper.prepareSoundFolderExportForFinder(
+            folder: linkedFolder,
+            sounds: [importedSound],
+            stagingRoot: tempRoot
+        )
+        XCTAssertTrue(fm.fileExists(atPath: dragFolderURL.appendingPathComponent("ding.wav").path))
+    }
 }
 
 

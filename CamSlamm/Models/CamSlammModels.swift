@@ -1167,6 +1167,10 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
     public var dropShadow: LayerDropShadowConfig
     /// Per-layer interactive & lifecycle action rule (UUID-linked to target layers/scenes).
     public var actionConfig: LayerActionConfig
+    /// Portable filename (e.g. "logo.png", "intro.mp4") used to auto-relink shared scenes on another Mac or show missing-media messages.
+    public var originalFileName: String?
+    /// Optional 1-level relative subfolder inside a shared scene folder (e.g. "Media").
+    public var relativeSubfolder: String?
 
     public init(
         id: UUID = UUID(),
@@ -1188,7 +1192,9 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         shapeKind: LayerShapeKind = .rectangle,
         chromaKey: ChromaKeyConfig = ChromaKeyConfig(),
         dropShadow: LayerDropShadowConfig = LayerDropShadowConfig(),
-        actionConfig: LayerActionConfig = LayerActionConfig()
+        actionConfig: LayerActionConfig = LayerActionConfig(),
+        originalFileName: String? = nil,
+        relativeSubfolder: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -1210,12 +1216,15 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         self.chromaKey = chromaKey
         self.dropShadow = dropShadow
         self.actionConfig = actionConfig
+        self.originalFileName = originalFileName
+        self.relativeSubfolder = relativeSubfolder
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, sourceType, frame, cropInsets, zIndex, isVisible, isLocked
         case opacity, cornerRadius, rotationDegrees, borderWidth, borderColorHex
         case enterTransition, exitTransition, hotkey, shapeKind, chromaKey, dropShadow, actionConfig
+        case originalFileName, relativeSubfolder
     }
 
     public init(from decoder: Decoder) throws {
@@ -1240,6 +1249,8 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
         chromaKey = try c.decodeIfPresent(ChromaKeyConfig.self, forKey: .chromaKey) ?? ChromaKeyConfig()
         dropShadow = try c.decodeIfPresent(LayerDropShadowConfig.self, forKey: .dropShadow) ?? LayerDropShadowConfig()
         actionConfig = try c.decodeIfPresent(LayerActionConfig.self, forKey: .actionConfig) ?? LayerActionConfig()
+        originalFileName = try c.decodeIfPresent(String.self, forKey: .originalFileName)
+        relativeSubfolder = try c.decodeIfPresent(String.self, forKey: .relativeSubfolder)
     }
 
     public var hasActiveTransition: Bool {
@@ -1258,6 +1269,31 @@ public struct VideoLayer: Identifiable, Codable, Sendable {
             return !exitTransition.isActive
         default:
             return false
+        }
+    }
+
+    /// Best-known filename for file-backed media layers (Image, GIF, Movie, or Local HTML Web Widget).
+    public var expectedMediaFileName: String? {
+        if let explicit = originalFileName?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        switch sourceType {
+        case .image(let bookmark), .video(let bookmark, _):
+            if let fromBookmark = UploadQueueItem.filenameFromBookmark(bookmark), !fromBookmark.isEmpty {
+                return fromBookmark
+            }
+            return name.isEmpty ? nil : name
+        case .webWidget(let cfg):
+            if let explicit = cfg.localFileName?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+                return explicit
+            }
+            if let bm = cfg.localFileBookmark,
+               let fromBookmark = UploadQueueItem.filenameFromBookmark(bm), !fromBookmark.isEmpty {
+                return fromBookmark
+            }
+            return nil
+        case .camera, .screenShare, .text, .shape, .liveChat:
+            return nil
         }
     }
 }
@@ -1304,6 +1340,8 @@ public struct LiveChatLayerConfig: Codable, Hashable, Sendable {
 public struct WebWidgetLayerConfig: Codable, Hashable, Sendable {
     public var urlString: String
     public var localFileBookmark: Data?
+    /// Portable filename for local HTML web widgets (e.g. "overlay.html") for cross-Mac scene sharing.
+    public var localFileName: String?
     public var pixelWidth: Int
     public var pixelHeight: Int
     public var targetFPS: Int
@@ -1314,6 +1352,7 @@ public struct WebWidgetLayerConfig: Codable, Hashable, Sendable {
     public init(
         urlString: String = "",
         localFileBookmark: Data? = nil,
+        localFileName: String? = nil,
         pixelWidth: Int = 1280,
         pixelHeight: Int = 720,
         targetFPS: Int = 20,
@@ -1323,6 +1362,7 @@ public struct WebWidgetLayerConfig: Codable, Hashable, Sendable {
     ) {
         self.urlString = urlString
         self.localFileBookmark = localFileBookmark
+        self.localFileName = localFileName
         self.pixelWidth = max(160, min(3840, pixelWidth))
         self.pixelHeight = max(90, min(2160, pixelHeight))
         self.targetFPS = max(1, min(30, targetFPS))
@@ -1332,7 +1372,7 @@ public struct WebWidgetLayerConfig: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case urlString, localFileBookmark, pixelWidth, pixelHeight
+        case urlString, localFileBookmark, localFileName, pixelWidth, pixelHeight
         case targetFPS, customCSS, transparentBackground, isMuted
     }
 
@@ -1340,6 +1380,7 @@ public struct WebWidgetLayerConfig: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         urlString = try c.decodeIfPresent(String.self, forKey: .urlString) ?? ""
         localFileBookmark = try c.decodeIfPresent(Data.self, forKey: .localFileBookmark)
+        localFileName = try c.decodeIfPresent(String.self, forKey: .localFileName)
         pixelWidth = max(160, min(3840, try c.decodeIfPresent(Int.self, forKey: .pixelWidth) ?? 1280))
         pixelHeight = max(90, min(2160, try c.decodeIfPresent(Int.self, forKey: .pixelHeight) ?? 720))
         targetFPS = max(1, min(30, try c.decodeIfPresent(Int.self, forKey: .targetFPS) ?? 20))
@@ -2885,15 +2926,43 @@ public enum HotkeyConflict: Equatable, Sendable {
 }
 
 /// 1-level folder for organizing Sound Effects inside a Profile.
+/// Folders dragged from Finder store `sourceFolderName` and `sourceFolderBookmark`; folders created via `+ New Folder` remain virtual (`sourceFolderBookmark == nil`).
 public struct SoundEffectFolder: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var name: String
     public var isExpanded: Bool
+    public var sourceFolderName: String?
+    public var sourceFolderBookmark: Data?
 
-    public init(id: UUID = UUID(), name: String, isExpanded: Bool = true) {
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        isExpanded: Bool = true,
+        sourceFolderName: String? = nil,
+        sourceFolderBookmark: Data? = nil
+    ) {
         self.id = id
         self.name = name
         self.isExpanded = isExpanded
+        self.sourceFolderName = sourceFolderName
+        self.sourceFolderBookmark = sourceFolderBookmark
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, isExpanded, sourceFolderName, sourceFolderBookmark
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        isExpanded = try c.decodeIfPresent(Bool.self, forKey: .isExpanded) ?? true
+        sourceFolderName = try c.decodeIfPresent(String.self, forKey: .sourceFolderName)
+        sourceFolderBookmark = try c.decodeIfPresent(Data.self, forKey: .sourceFolderBookmark)
+    }
+
+    public var isFinderLinked: Bool {
+        sourceFolderBookmark != nil
     }
 }
 
@@ -2901,6 +2970,8 @@ public struct SoundEffectItem: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var name: String
     public var bookmark: Data
+    /// Portable filename (e.g. "applause.wav") used for relinking and missing-sound reporting.
+    public var originalFileName: String?
     /// `nil` = top-level sound; non-nil = inside a 1-level `SoundEffectFolder`.
     public var folderID: UUID?
     public var durationSeconds: TimeInterval
@@ -2915,6 +2986,7 @@ public struct SoundEffectItem: Identifiable, Codable, Hashable, Sendable {
         id: UUID = UUID(),
         name: String,
         bookmark: Data,
+        originalFileName: String? = nil,
         folderID: UUID? = nil,
         durationSeconds: TimeInterval,
         trimStartSeconds: TimeInterval = 0,
@@ -2933,6 +3005,7 @@ public struct SoundEffectItem: Identifiable, Codable, Hashable, Sendable {
         self.id = id
         self.name = name
         self.bookmark = bookmark
+        self.originalFileName = originalFileName
         self.folderID = folderID
         self.durationSeconds = safeDuration
         self.trimStartSeconds = clampedRange.start
@@ -2940,6 +3013,46 @@ public struct SoundEffectItem: Identifiable, Codable, Hashable, Sendable {
         self.volume = max(0.0, min(1.0, volume))
         self.isMuted = isMuted
         self.hotkey = hotkey
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, bookmark, originalFileName, folderID
+        case durationSeconds, trimStartSeconds, trimEndSeconds, volume, isMuted, hotkey
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedDuration = max(0.05, try c.decode(TimeInterval.self, forKey: .durationSeconds))
+        let rawStart = try c.decodeIfPresent(TimeInterval.self, forKey: .trimStartSeconds) ?? 0
+        let rawEnd = try c.decodeIfPresent(TimeInterval.self, forKey: .trimEndSeconds) ?? decodedDuration
+        let clamped = SoundTimecodeFormatter.clampTrimRange(
+            start: rawStart,
+            end: rawEnd,
+            duration: decodedDuration,
+            editingStart: true
+        )
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        bookmark = try c.decode(Data.self, forKey: .bookmark)
+        originalFileName = try c.decodeIfPresent(String.self, forKey: .originalFileName)
+        folderID = try c.decodeIfPresent(UUID.self, forKey: .folderID)
+        durationSeconds = decodedDuration
+        trimStartSeconds = clamped.start
+        trimEndSeconds = clamped.end
+        volume = max(0.0, min(1.0, try c.decodeIfPresent(Float.self, forKey: .volume) ?? 1.0))
+        isMuted = try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
+        hotkey = try c.decodeIfPresent(SoundEffectHotkey.self, forKey: .hotkey)
+    }
+
+    /// Best-known filename for this sound effect (used for drag-export, relinking, and missing-sound warnings).
+    public var expectedFileName: String {
+        if let explicit = originalFileName?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        if let fromBookmark = UploadQueueItem.filenameFromBookmark(bookmark), !fromBookmark.isEmpty {
+            return fromBookmark
+        }
+        return name
     }
 }
 

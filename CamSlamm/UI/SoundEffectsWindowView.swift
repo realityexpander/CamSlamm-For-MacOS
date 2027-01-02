@@ -28,30 +28,29 @@ public enum SoundEffectsDropHelper {
     ) -> Bool {
         var matchedAny = false
 
-        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-        if !fileProviders.isEmpty {
-            matchedAny = true
-            for provider in fileProviders {
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
+                matchedAny = true
+                _ = provider.loadObject(ofClass: String.self) { text, _ in
+                    if let text, let soundID = parseInternalSoundID(from: text) {
+                        Task { @MainActor in
+                            onInternalSoundID(soundID)
+                        }
+                    } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                        _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                            guard let url else { return }
+                            Task { @MainActor in
+                                onFinderURLs([url])
+                            }
+                        }
+                    }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                matchedAny = true
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url else { return }
                     Task { @MainActor in
                         onFinderURLs([url])
-                    }
-                }
-            }
-        }
-
-        let textProviders = providers.filter {
-            !$0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
-                && $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
-        }
-        if !textProviders.isEmpty {
-            matchedAny = true
-            for provider in textProviders {
-                _ = provider.loadObject(ofClass: String.self) { text, _ in
-                    guard let text, let soundID = parseInternalSoundID(from: text) else { return }
-                    Task { @MainActor in
-                        onInternalSoundID(soundID)
                     }
                 }
             }
@@ -343,6 +342,16 @@ public struct SoundEffectsWindowView: View {
                     appState.toggleSoundEffectFolderExpanded(id: folder.id)
                 }
             }
+            .onDrag {
+                let allFolderSounds = appState.activeProfile.soundEffects.filter { $0.folderID == folder.id }
+                return FinderDragExportHelper.makeSoundFolderItemProvider(for: folder, sounds: allFolderSounds)
+            } preview: {
+                Label(folder.name, systemImage: "folder.fill")
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.regularMaterial, in: Capsule())
+            }
             .contextMenu {
                 Button("Add Sounds to Folder…") {
                     appState.addSoundEffectsFromPanel(intoFolderID: folder.id)
@@ -597,7 +606,9 @@ public struct SoundEffectsWindowView: View {
                     lineWidth: isPlaying ? 1.5 : 1
                 )
         )
-        .draggable(SoundEffectsDropHelper.internalPayload(for: item.id)) {
+        .onDrag {
+            FinderDragExportHelper.makeSoundItemProvider(for: item)
+        } preview: {
             Label(item.name, systemImage: "waveform")
                 .font(.caption.weight(.medium))
                 .padding(.horizontal, 10)

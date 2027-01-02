@@ -302,11 +302,23 @@ public struct WebWidgetSettingsWindowView: View {
             return
         }
         validationMessage = nil
+        let resolvedLocalFileName: String? = {
+            guard localFileBookmark != nil else { return nil }
+            if !localFileDisplayPath.isEmpty {
+                let candidate = URL(fileURLWithPath: localFileDisplayPath).lastPathComponent
+                if !candidate.isEmpty { return candidate }
+            }
+            if let bm = localFileBookmark {
+                return UploadQueueItem.filenameFromBookmark(bm)
+            }
+            return nil
+        }()
         var updatedLayer = layer
         updatedLayer.sourceType = .webWidget(
             WebWidgetLayerConfig(
                 urlString: localFileBookmark == nil ? trimmedURL : "",
                 localFileBookmark: localFileBookmark,
+                localFileName: resolvedLocalFileName,
                 pixelWidth: pixelWidth,
                 pixelHeight: pixelHeight,
                 targetFPS: targetFPS,
@@ -314,6 +326,9 @@ public struct WebWidgetSettingsWindowView: View {
                 transparentBackground: transparentBackground
             )
         )
+        if let resolvedLocalFileName {
+            updatedLayer.originalFileName = resolvedLocalFileName
+        }
         appState.updateLayer(updatedLayer, scope: appState.selectedLayerScope)
     }
 }
