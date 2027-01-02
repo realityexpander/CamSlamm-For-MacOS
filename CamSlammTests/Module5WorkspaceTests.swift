@@ -3803,7 +3803,256 @@ final class Module5WorkspaceTests: XCTestCase {
             AppState.builtInHotkeyConflictDescription(keyCode: 14, modifierMask: shift | cmd)
         )
     }
+
+    // MARK: - Build 72: Core Live Streaming Pipeline (RTMP/RTMPS, ABR, AAC, Config & Shortcuts)
+
+    func testBuild72RTMPEndpointParsing() throws {
+        let yt = try RTMPEndpoint.parse("rtmps://a.rtmps.youtube.com/live2")
+        XCTAssertEqual(yt.scheme, "rtmps")
+        XCTAssertEqual(yt.host, "a.rtmps.youtube.com")
+        XCTAssertEqual(yt.port, 443)
+        XCTAssertTrue(yt.useTLS)
+        XCTAssertEqual(yt.app, "live2")
+        XCTAssertEqual(yt.tcUrl, "rtmps://a.rtmps.youtube.com/live2")
+
+        let twitch = try RTMPEndpoint.parse("rtmp://live.twitch.tv/app/")
+        XCTAssertEqual(twitch.scheme, "rtmp")
+        XCTAssertEqual(twitch.host, "live.twitch.tv")
+        XCTAssertEqual(twitch.port, 1935)
+        XCTAssertFalse(twitch.useTLS)
+        XCTAssertEqual(twitch.app, "app")
+        XCTAssertEqual(twitch.tcUrl, "rtmp://live.twitch.tv/app")
+
+        let customPort = try RTMPEndpoint.parse("rtmps://live-api-s.facebook.com:443/rtmp")
+        XCTAssertEqual(customPort.port, 443)
+        XCTAssertTrue(customPort.useTLS)
+        XCTAssertEqual(customPort.app, "rtmp")
+        XCTAssertEqual(customPort.tcUrl, "rtmps://live-api-s.facebook.com:443/rtmp")
+
+        XCTAssertThrowsError(try RTMPEndpoint.parse("https://youtube.com/live2"))
+        XCTAssertThrowsError(try RTMPEndpoint.parse("rtmp://example.com/"))
+        XCTAssertThrowsError(try RTMPEndpoint.parse(""))
+    }
+
+    func testBuild72AMF0FLVMuxerAndRTMPChunkFramer() {
+        let encoded = AMF0Codec.encode([
+            .string("connect"),
+            .number(1.0),
+            .object([
+                ("app", .string("live2")),
+                ("fpad", .boolean(false)),
+                ("audioCodecs", .number(1024))
+            ]),
+            .null
+        ])
+        let decoded = AMF0Codec.decodeAll(encoded)
+        XCTAssertEqual(decoded.count, 4)
+        XCTAssertEqual(decoded[0], .string("connect"))
+        XCTAssertEqual(decoded[1], .number(1.0))
+        XCTAssertEqual(decoded[2].objectValue?["app"], .string("live2"))
+        XCTAssertEqual(decoded[2].objectValue?["fpad"], .boolean(false))
+        XCTAssertEqual(decoded[2].objectValue?["audioCodecs"], .number(1024))
+        XCTAssertEqual(decoded[3], .null)
+
+        // FLV AAC sequence header for 48 kHz stereo AAC-LC must match 0xAF 0x00 0x11 0x90
+        let aacSeq = FLVMuxer.makeAACSequenceHeader(sampleRate: 48_000, channels: 2)
+        XCTAssertEqual(Array(aacSeq), [0xAF, 0x00, 0x11, 0x90])
+
+        let aacRaw = FLVMuxer.makeAACAudioPayload(rawAACFrame: Data([0xDE, 0xAD, 0xBE, 0xEF]))
+        XCTAssertEqual(Array(aacRaw), [0xAF, 0x01, 0xDE, 0xAD, 0xBE, 0xEF])
+
+        // FLV AVC sequence header & NALU tag framing
+        let fakeSPS = Data([0x67, 0x64, 0x00, 0x28, 0xAC, 0xD9])
+        let fakePPS = Data([0x68, 0xEE, 0x3C, 0x80])
+        let avcSeq = FLVMuxer.makeAVCSequenceHeader(sps: fakeSPS, pps: fakePPS)
+        XCTAssertEqual(Array(avcSeq.prefix(11)), [0x17, 0x00, 0x00, 0x00, 0x00, 0x01, 0x64, 0x00, 0x28, 0xFF, 0xE1])
+
+        let keyPayload = FLVMuxer.makeAVCVideoPayload(avccData: Data([0x00, 0x00, 0x00, 0x02, 0x65, 0x88]), isKeyframe: true)
+        XCTAssertEqual(keyPayload[0], 0x17)
+        XCTAssertEqual(keyPayload[1], 0x01)
+
+        let interPayload = FLVMuxer.makeAVCVideoPayload(avccData: Data([0x00, 0x00, 0x00, 0x01, 0x41]), isKeyframe: false)
+        XCTAssertEqual(interPayload[0], 0x27)
+
+        // onMetaData script tag decodes cleanly via AMF0Codec
+        let meta = FLVMuxer.makeOnMetaDataPayload(
+            width: 1920,
+            height: 1080,
+            videoBitrateKbps: 5500,
+            fps: 30,
+            audioBitrateKbps: 160
+        )
+        let metaValues = AMF0Codec.decodeAll(meta)
+        XCTAssertEqual(metaValues.count, 3)
+        XCTAssertEqual(metaValues[0], .string("@setDataFrame"))
+        XCTAssertEqual(metaValues[1], .string("onMetaData"))
+        XCTAssertEqual(metaValues[2].objectValue?["width"], .number(1920))
+        XCTAssertEqual(metaValues[2].objectValue?["audiocodecid"], .number(10))
+
+        // RTMPChunkFramer splits payloads exceeding chunkSize using Type-3 continuation headers
+        let payload = Data(repeating: 0x5A, count: 300)
+        let framed = RTMPChunkFramer.frameMessage(
+            chunkStreamID: 6,
+            timestampMs: 120,
+            messageTypeID: 9,
+            messageStreamID: 1,
+            payload: payload,
+            chunkSize: 128
+        )
+        // 12-byte Type-0 header + 128 + 1-byte Type-3 + 128 + 1-byte Type-3 + 44 = 314 bytes
+        XCTAssertEqual(framed.count, 12 + 128 + 1 + 128 + 1 + 44)
+        XCTAssertEqual(framed[0], 6)
+        XCTAssertEqual(framed[12 + 128], 0xC0 | 6)
+        XCTAssertEqual(framed[12 + 128 + 1 + 128], 0xC0 | 6)
+    }
+
+    func testBuild72StreamABRControllerDegradationAndRecovery() {
+        var abr = StreamABRController(
+            ceilingBitrateKbps: 6_000,
+            floorBitrateKbps: 1_500,
+            targetFPS: 60,
+            recoveryHoldSeconds: 16.0
+        )
+        XCTAssertEqual(abr.currentBitrateKbps, 6_000)
+        XCTAssertEqual(abr.currentFPS, 60)
+        XCTAssertEqual(abr.currentHealth, .good)
+
+        // Sustained severe congestion steps bitrate down to floor and then steps FPS 60 -> 30
+        var lastDecision = abr.evaluate(.init(sendBufferBytes: 2_000_000, rttMs: 950, droppedFramesDelta: 8))
+        XCTAssertTrue(lastDecision.didBitrateChange)
+        XCTAssertLessThan(lastDecision.videoBitrateKbps, 6_000)
+        XCTAssertEqual(lastDecision.health, .poor)
+
+        for _ in 0..<8 {
+            lastDecision = abr.evaluate(.init(sendBufferBytes: 2_000_000, rttMs: 950, droppedFramesDelta: 8))
+        }
+        XCTAssertEqual(abr.currentBitrateKbps, 1_500)
+        XCTAssertEqual(abr.currentFPS, 30)
+        XCTAssertEqual(abr.currentHealth, .poor)
+
+        // Clean conditions over recoveryHoldSeconds (8 ticks * 2s = 16s) restore FPS first
+        for _ in 0..<8 {
+            lastDecision = abr.evaluate(.init(sendBufferBytes: 8_000, rttMs: 35, droppedFramesDelta: 0, elapsedIntervalSeconds: 2.0))
+        }
+        XCTAssertEqual(abr.currentFPS, 60)
+
+        // Continued clean conditions step bitrate smoothly back up to ceiling and .good health
+        for _ in 0..<60 {
+            lastDecision = abr.evaluate(.init(sendBufferBytes: 8_000, rttMs: 35, droppedFramesDelta: 0, elapsedIntervalSeconds: 2.0))
+        }
+        XCTAssertEqual(abr.currentBitrateKbps, 6_000)
+        XCTAssertEqual(abr.currentHealth, .good)
+    }
+
+    @MainActor
+    func testBuild72StreamConfigProfilePersistenceAndShortcuts() throws {
+        // Legacy Profile JSON without streamConfig decodes with safe defaults (YouTube RTMPS, Auto, Co-Record ON)
+        let profile = Profile(name: "Streaming Test", scenes: [Scene(name: "Main")])
+        let encoded = try JSONEncoder().encode(profile)
+        var jsonObj = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        jsonObj.removeValue(forKey: "streamConfig")
+        let legacyData = try JSONSerialization.data(withJSONObject: jsonObj)
+        let decoded = try JSONDecoder().decode(Profile.self, from: legacyData)
+        XCTAssertEqual(decoded.streamConfig.platformPreset, .youtubeRTMPS)
+        XCTAssertEqual(decoded.streamConfig.qualityPreset, .auto)
+        XCTAssertTrue(decoded.streamConfig.recordLocalCopy)
+
+        // Quality preset resolution
+        let dataSaverPortrait = StreamQualityPreset.dataSaver720p.resolvedProfile(for: .vertical1080p30)
+        XCTAssertEqual(dataSaverPortrait.width, 720)
+        XCTAssertEqual(dataSaverPortrait.height, 1280)
+        XCTAssertEqual(dataSaverPortrait.targetFPS, 30)
+        XCTAssertEqual(dataSaverPortrait.ceilingBitrateKbps, 2_800)
+
+        let customHD = StreamQualityPreset.hd1080p.resolvedProfile(
+            for: .uhd4K60,
+            customVideoBitrateKbps: 8_500,
+            audioBitrateKbps: 192
+        )
+        XCTAssertEqual(customHD.width, 1920)
+        XCTAssertEqual(customHD.height, 1080)
+        XCTAssertEqual(customHD.targetFPS, 60)
+        XCTAssertEqual(customHD.ceilingBitrateKbps, 8_500)
+        XCTAssertEqual(customHD.audioBitrateKbps, 192)
+
+        // AppState stream config + in-memory stream key lifecycle + Stream menu shortcuts
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("CamSlamm_Build72_\(UUID().uuidString)")
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        XCTAssertEqual(state.loadStreamKey(), "")
+        state.saveStreamKey("abcd-1234-efgh-5678")
+        XCTAssertEqual(state.loadStreamKey(), "abcd-1234-efgh-5678")
+        state.removeStreamKey()
+        XCTAssertEqual(state.loadStreamKey(), "")
+
+        var updatedCfg = state.activeProfile.streamConfig
+        updatedCfg.platformPreset = .twitchRTMP
+        updatedCfg.serverURL = StreamPlatformPreset.twitchRTMP.defaultServerURL
+        updatedCfg.qualityPreset = .dataSaver720p
+        state.updateStreamConfig(updatedCfg)
+        XCTAssertEqual(state.activeProfile.streamConfig.platformPreset, .twitchRTMP)
+        XCTAssertEqual(state.activeProfile.streamConfig.qualityPreset, .dataSaver720p)
+
+        // Validation rejects empty stream key before starting
+        XCTAssertThrowsError(try state.startLiveStream(config: updatedCfg, streamKey: "   "))
+
+        // Built-in Stream shortcuts: ⌘⌥⇧L (Go Live) and ⌘⌥L (End Stream)
+        let cmd = SoundEffectHotkey.commandBit
+        let opt = SoundEffectHotkey.optionBit
+        let shift = SoundEffectHotkey.shiftBit
+        XCTAssertEqual(
+            AppState.builtInHotkeyConflictDescription(keyCode: 37, modifierMask: opt | shift | cmd),
+            "Go Live"
+        )
+        XCTAssertEqual(
+            AppState.builtInHotkeyConflictDescription(keyCode: 37, modifierMask: opt | cmd),
+            "End Stream"
+        )
+    }
+
+    func testBuild72HardwareAACStreamEncoderProducesValidPackets() throws {
+        let collected = OSAllocatedUnfairLock<[EncodedAudioPacket]>(initialState: [])
+        let expectation = XCTestExpectation(description: "Hardware AAC encoder emits at least 1 packet")
+
+        let encoder = try HardwareAACStreamEncoder(bitrateKbps: 160) { packet in
+            let count = collected.withLock { list -> Int in
+                list.append(packet)
+                return list.count
+            }
+            if count == 1 {
+                expectation.fulfill()
+            }
+        }
+        defer { encoder.stop() }
+
+        // Feed 3 x 480-frame (1440 frames >= 1024) 48 kHz stereo sine wave blocks
+        let frameCount = 480
+        var samples = [Float](repeating: 0, count: frameCount * 2)
+        for i in 0..<frameCount {
+            let v = sinf(2.0 * Float.pi * 440.0 * Float(i) / 48_000.0) * 0.25
+            samples[i * 2] = v
+            samples[i * 2 + 1] = v
+        }
+
+        for idx in 0..<3 {
+            let block = MixedAudioBlock(
+                interleavedSamples: samples,
+                frameCount: frameCount,
+                hostTime: CMTime(value: CMTimeValue(idx * frameCount), timescale: 48_000),
+                masterLevel: .silence,
+                sourceLevels: [:],
+                feedbackStatus: .clear
+            )
+            encoder.encode(block: block)
+        }
+
+        wait(for: [expectation], timeout: 5.0)
+        let packets = collected.withLock { $0 }
+        XCTAssertGreaterThanOrEqual(packets.count, 1)
+        XCTAssertGreaterThan(packets[0].rawAACData.count, 0)
+        XCTAssertEqual(packets[0].timestampMs, 0)
+    }
 }
+
 
 
 

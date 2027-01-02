@@ -33,6 +33,8 @@ public struct Profile: Identifiable, Codable, Sendable {
     public var soundEffects: [SoundEffectItem]
     /// Per-AI-provider (`AIImageProvider.rawValue`) default Auto-Generate AI Thumbnail prompt scripts for future videos in this profile.
     public var autoThumbnailPrompts: [String: String]
+    /// Per-profile live streaming settings (RTMP/RTMPS server URL, quality preset, local co-recording; stream key is stored in Keychain).
+    public var streamConfig: StreamConfig
 
     public func isEchoCancellationEnabled(for deviceID: String) -> Bool {
         microphoneEchoCancellation[deviceID] ?? false
@@ -107,7 +109,8 @@ public struct Profile: Identifiable, Codable, Sendable {
         sceneFolders: [SceneFolder] = [],
         soundEffectFolders: [SoundEffectFolder] = [],
         soundEffects: [SoundEffectItem] = [],
-        autoThumbnailPrompts: [String: String] = [:]
+        autoThumbnailPrompts: [String: String] = [:],
+        streamConfig: StreamConfig = StreamConfig()
     ) {
         self.id = id
         self.name = name
@@ -137,6 +140,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         self.soundEffectFolders = soundEffectFolders
         self.soundEffects = soundEffects
         self.autoThumbnailPrompts = autoThumbnailPrompts
+        self.streamConfig = streamConfig
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -168,6 +172,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         case soundEffectFolders
         case soundEffects
         case autoThumbnailPrompts
+        case streamConfig
     }
 
     public init(from decoder: Decoder) throws {
@@ -208,6 +213,7 @@ public struct Profile: Identifiable, Codable, Sendable {
         soundEffectFolders = try c.decodeIfPresent([SoundEffectFolder].self, forKey: .soundEffectFolders) ?? []
         soundEffects = try c.decodeIfPresent([SoundEffectItem].self, forKey: .soundEffects) ?? []
         autoThumbnailPrompts = try c.decodeIfPresent([String: String].self, forKey: .autoThumbnailPrompts) ?? [:]
+        streamConfig = try c.decodeIfPresent(StreamConfig.self, forKey: .streamConfig) ?? StreamConfig()
     }
 }
 

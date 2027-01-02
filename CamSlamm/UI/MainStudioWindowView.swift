@@ -32,6 +32,21 @@ public struct MainStudioWindowView: View {
         .sheet(isPresented: $appState.showPermissionsSheet) {
             PermissionsSheetView(appState: appState)
         }
+        .sheet(isPresented: $appState.showStreamSetupSheet) {
+            StreamSetupSheetView(appState: appState)
+        }
+        .alert("End Live Stream?", isPresented: $appState.showEndStreamConfirmation) {
+            Button("Keep Streaming", role: .cancel) {}
+            Button("End Stream", role: .destructive) {
+                appState.confirmEndLiveStream()
+            }
+        } message: {
+            Text(
+                appState.streamSnapshot.isCoRecordingLocal
+                    ? "Ending the live stream will disconnect viewers immediately and save your local recording to the Upload Queue."
+                    : "Ending the live stream will disconnect viewers immediately."
+            )
+        }
         .onAppear {
             appState.openWindowHandler = { [openWindow] windowID in
                 openWindow(id: windowID)
@@ -187,6 +202,73 @@ public struct MainStudioWindowView: View {
 
     // MARK: - Bottom Recording & Profile Bar
 
+    private var streamHealthPill: some View {
+        let snap = appState.streamSnapshot
+        let healthColor: Color = {
+            switch snap.health {
+            case .good: return Color.green
+            case .fair: return Color.yellow
+            case .poor: return Color.red
+            }
+        }()
+
+        return HStack(spacing: 6) {
+            switch snap.state {
+            case .connecting:
+                Circle()
+                    .fill(Color.orange)
+                    .frame(width: 8, height: 8)
+                Text("Connecting…")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.orange)
+
+            case .reconnecting(let attempt, let maxAttempts):
+                Circle()
+                    .fill(Color.orange)
+                    .frame(width: 8, height: 8)
+                Text("Reconnecting \(attempt)/\(maxAttempts)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.orange)
+
+            case .live:
+                Text("LIVE")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Color.red, in: RoundedRectangle(cornerRadius: 4))
+
+                Text(Self.formatDuration(snap.elapsedSeconds))
+                    .font(.system(.caption, design: .monospaced).weight(.semibold))
+
+                Circle()
+                    .fill(healthColor)
+                    .frame(width: 8, height: 8)
+
+                Text(snap.health.rawValue)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(healthColor)
+
+            case .stopping:
+                Circle()
+                    .fill(Color.secondary)
+                    .frame(width: 8, height: 8)
+                Text("Ending…")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+            case .idle, .failed:
+                EmptyView()
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color.primary.opacity(0.08), in: Capsule())
+        .help(
+            "Bitrate: \(snap.currentVideoBitrateKbps) / \(snap.targetVideoBitrateKbps) kbps • \(snap.effectiveFPS) fps • Dropped frames: \(snap.droppedFrames) • RTT: \(Int(snap.estimatedRTTMs.rounded())) ms"
+        )
+    }
+
     private var bottomControlBar: some View {
         HStack(spacing: 14) {
             // Recording controls: Record when idle; Pause/Resume (⌘P) + End Recording (⌘⌥N) while recording
@@ -249,7 +331,51 @@ public struct MainStudioWindowView: View {
             // Recording timer
             Text(Self.formatDuration(appState.recordingSnapshot.elapsedRecordingSeconds))
                 .font(.system(.body, design: .monospaced).weight(.semibold))
-                .foregroundStyle(appState.recordingSnapshot.state == .recording ? .red : .secondary)
+                .foregroundStyle(appState.recordingSnapshot.state == .recording ? Color.red : Color.secondary)
+
+            Divider()
+                .frame(height: 18)
+
+            // Live Streaming controls: Go Live when idle; Stream Health Pill + End Stream while active
+            if !appState.streamSnapshot.state.isActive {
+                Button {
+                    appState.showStreamSetupSheet = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                            .foregroundStyle(Color.red)
+                        Text("Go Live")
+                            .fontWeight(.semibold)
+                        Text("⌘⌥⇧L")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                }
+                .buttonStyle(.bordered)
+                .help("Go Live... (⌘⌥⇧L)")
+            } else {
+                streamHealthPill
+
+                Button {
+                    appState.requestEndLiveStream()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "stop.fill")
+                            .foregroundStyle(Color.red)
+                        Text("End Stream")
+                            .fontWeight(.semibold)
+                        Text("⌘⌥L")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                }
+                .buttonStyle(.bordered)
+                .help("End Live Stream (⌘⌥L)")
+            }
 
             if appState.isPrimaryMicMuted {
                 Text("⚠️ Primary Mic Muted")

@@ -53,6 +53,20 @@ public enum KeychainStore {
         try deleteData(account: apiKeyAccount(for: provider))
     }
 
+    public static func saveStreamKey(_ key: String, forProfileID profileID: UUID) throws {
+        guard let data = key.data(using: .utf8) else { throw KeychainError.encodingFailed }
+        try setData(data, account: streamKeyAccount(for: profileID))
+    }
+
+    public static func loadStreamKey(forProfileID profileID: UUID) throws -> String? {
+        guard let data = try getData(account: streamKeyAccount(for: profileID)) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public static func deleteStreamKey(forProfileID profileID: UUID) throws {
+        try deleteData(account: streamKeyAccount(for: profileID))
+    }
+
     public static func saveLocalTrialStartDate(_ date: Date) throws {
         let raw = String(date.timeIntervalSince1970)
         guard let data = raw.data(using: .utf8) else { throw KeychainError.encodingFailed }
@@ -74,6 +88,10 @@ public enum KeychainStore {
 
     private static func oauthAccount(for profileID: UUID) -> String {
         "oauth_\(profileID.uuidString)"
+    }
+
+    private static func streamKeyAccount(for profileID: UUID) -> String {
+        "rtmp_stream_key_\(profileID.uuidString)"
     }
 
     private static func apiKeyAccount(for provider: AIImageProvider) -> String {

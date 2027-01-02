@@ -1,6 +1,6 @@
 # CamSlamm — Product & Technical Specification (v4)
 
-> **Status:** Implemented and shipping through **Build 71 (`v0.2`)** on `main` (CI + App Store Connect release pipeline active).
+> **Status:** Implemented and shipping through **Build 72 (`v0.2`)** on `main` (CI + App Store Connect release pipeline active).
 > **Supersedes:** [`docs/SPEC_v3.md`](SPEC_v3.md) (v3), [`docs/SPEC_v2.md`](SPEC_v2.md) (v2), and v1 PDF.
 > **User Guide:** [`docs/USER_DOCS.html`](USER_DOCS.html) (published at `https://realityexpander.github.io/CamSlamm-For-MacOS/USER_DOCS.html`, linked from **Help → CamSlamm Help**).
 > **Updated:** January 1, 2027
@@ -376,9 +376,10 @@ All persisted models implement backward-compatible `Codable` (`decodeIfPresent` 
 - [x] **Build 69:** Preview `⌘-esc` fix (always-registered `Cancel Preview Edits` menu item + MainActor dispatch in `KeyboardShortcutMonitor`); Main Window top-center Source Mode tabs (`Blank`/`Camera`/`Screen`/`Composite`) with per-tab shortcut tooltips; top-left Scene pop-up showing assigned scene hotkeys plus **`Previous Scene`** (`⌘←`), **`Next Scene`** (`⌘→`), and **`Last Scene Used`** (`⌘⌫`); **`Window → Live Monitor`** assigned **`⌘⇧E`** (and updated Main Window `tv` tooltip); **`SceneHotkeySheet`** `Cancel` button (`esc`) reverting edits; exclusive **`Primary`** mic button in **Sound Levels** (`Scene.primaryMicrophoneDeviceID`) with **`⚠️ Primary Mic Muted`** warnings next to the Main Window recording timer and on a dark pill at the bottom of **Live Monitor**.
 - [x] **Build 70:** Cross-scope multi-selection (`AppState.selectedLayerScopesByID` + `selectedScopedLayersInDisplayOrder`) — users can now multi-select layers simultaneously across **Show in Current Scene** (`.scene`) and **Show in All Scenes** (`.global`) with synchronized drag, resize, crop, nudge, hide/show, duplicate, and delete, while Z-order commands (`Send to Front/Back`, `Move Up/Down`) stay within each layer's respective section; differentiated Main Window selection handles: **solid green circles** for Current Scene layers and **green hollow circles filled with black** for All Scenes layers.
 - [x] **Build 71:** App Menus & tooltips — added **`Source → Composite Mode`** (`⌘⇧C`, updated top-center `Composite` tab tooltip); renamed **`Window → Live Monitor`** to **`Live Monitor Window`** with **`⌘E`** (updated Main Window `tv` tooltip and built-in shortcut table).
+- [x] **Build 72:** Core RTMP/RTMPS Live Streaming Engine + Adaptive Bitrate (ABR) + Simultaneous Local Co-Recording — hardware `VTCompressionSession` H.264 encoder (on-the-fly bitrate updates, 2s keyframes, no B-frames) + hardware `AudioConverter` AAC-LC 48 kHz stereo encoder fed in parallel from `onLiveFrame` and `onMixedAudioBlock`; native `Network.framework` RTMP/RTMPS publisher with AMF0 codec, FLV muxer, chunk framing, RTT/send-buffer telemetry, and 12-attempt (~60s) auto-reconnect; 2-second ABR controller (`StreamABRController`) with smooth bitrate/FPS degradation (never starving audio) and auto-recovery; per-Profile `StreamConfig` + Keychain Stream Key storage; `StreamSetupSheetView` (platform presets, 3-choice Quality selector, default-ON local co-recording, optional collapsed Advanced bitrates), Main Window `Go Live` button / **Stream Health Pill** / `End Stream` confirmation dialog, and **`Stream`** menu (`Go Live...` `⌘⌥⇧L`, `End Stream...` `⌘⌥L`).
 
 ### Explicitly Out of Scope (Current Release)
-- Live RTMP streaming, Interview Mode remote guests, transparent HTML web widgets, 3D perspective transforms, and live YouTube Chat/Comments.
+- Interview Mode remote guests, transparent HTML web widgets (planned Build 75), 3D perspective transforms, and live YouTube Chat/Comments (planned Build 74).
 
 ---
 

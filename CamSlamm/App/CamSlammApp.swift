@@ -446,6 +446,21 @@ private struct CamSlammCommands: Commands {
                 .keyboardShortcut(".", modifiers: [.option, .command])
         }
 
+        // Stream Menu
+        CommandMenu("Stream") {
+            Button("Go Live...") {
+                appState.showStreamSetupSheet = true
+            }
+            .keyboardShortcut("l", modifiers: [.option, .shift, .command])
+            .disabled(appState.streamSnapshot.state.isActive)
+
+            Button("End Stream...") {
+                appState.requestEndLiveStream()
+            }
+            .keyboardShortcut("l", modifiers: [.option, .command])
+            .disabled(!appState.streamSnapshot.state.isActive)
+        }
+
         // Window Panels, Window Layout & Move All Windows To
         CommandGroup(after: .windowList) {
             Divider()

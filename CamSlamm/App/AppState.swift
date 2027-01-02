@@ -129,6 +129,9 @@ public final class AppState {
     @ObservationIgnored public let liveMonitorSurfaceController = LivePreviewSurfaceController()
     public private(set) var audioSnapshot: AudioMixerSnapshot = .empty
     public private(set) var recordingSnapshot: RecordingStatusSnapshot = .idle
+    public private(set) var streamSnapshot: StreamStatusSnapshot = .idle
+    public var showStreamSetupSheet: Bool = false
+    public var showEndStreamConfirmation: Bool = false
     public var isChromeHiddenByToggle: Bool = false
     public var isFnHeld: Bool = false
     public var showPaywallSheet: Bool = false
@@ -195,6 +198,7 @@ public final class AppState {
     @ObservationIgnored public let textRenderer: TextLayerRenderer
     @ObservationIgnored public let compositorEngine: CompositorEngine
     @ObservationIgnored public let recordingEngine: RecordingEngine
+    @ObservationIgnored public let liveStreamingEngine: LiveStreamingEngine
     @ObservationIgnored public let oauthManager: GoogleOAuthManager
     @ObservationIgnored public let uploadQueueManager: UploadQueueManager
     @ObservationIgnored public let subscriptionManager: SubscriptionManager
@@ -216,6 +220,8 @@ public final class AppState {
     @ObservationIgnored private var copiedLayers: [VideoLayer] = []
     @ObservationIgnored private var actionGeneration: UInt64 = 0
     @ObservationIgnored private var pendingActionTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var didStartCoRecordingForStream: Bool = false
+    @ObservationIgnored private var inMemoryStreamKeys: [UUID: String] = [:]
     @ObservationIgnored private nonisolated let previewBusy = OSAllocatedUnfairLock<Bool>(initialState: false)
     @ObservationIgnored private nonisolated let liveMonitorBusy = OSAllocatedUnfairLock<Bool>(initialState: false)
     @ObservationIgnored private nonisolated let isLiveMonitorActive = OSAllocatedUnfairLock<Bool>(initialState: false)
@@ -257,6 +263,7 @@ public final class AppState {
             textRenderer: textRenderer
         )
         self.recordingEngine = RecordingEngine(store: store)
+        self.liveStreamingEngine = LiveStreamingEngine()
 
         let oauthConfig = GoogleOAuthConfig.fromMainBundle()
             ?? GoogleOAuthConfig(clientID: "CONFIGURE_CLIENT_ID.apps.googleusercontent.com")
@@ -460,6 +467,7 @@ public final class AppState {
     }
 
     public func stopEngines() {
+        liveStreamingEngine.stopStream()
         hotkeyMonitor.stop()
         soundEffectsEngine.stopAll()
         compositorEngine.stop()
@@ -1014,6 +1022,8 @@ public final class AppState {
             BuiltInEntry(keyCode: 45, mask: opt | shift | cmd, description: "Start Recording"),
             BuiltInEntry(keyCode: 45, mask: opt | cmd, description: "End Recording"),
             BuiltInEntry(keyCode: 35, mask: cmd, description: "Pause / Resume Recording"),
+            BuiltInEntry(keyCode: 37, mask: opt | shift | cmd, description: "Go Live"),
+            BuiltInEntry(keyCode: 37, mask: opt | cmd, description: "End Stream"),
             BuiltInEntry(keyCode: 36, mask: cmd, description: "Enter / Publish Preview Mode"),
             BuiltInEntry(keyCode: 53, mask: cmd, description: "Cancel Preview Edits"),
             BuiltInEntry(keyCode: 5,  mask: shift | cmd, description: "Save Still Photo Frame"),
@@ -3116,6 +3126,99 @@ public final class AppState {
         }
     }
 
+    // MARK: - Live Streaming (RTMP / RTMPS + Co-Recording)
+
+    public func loadStreamKey(forProfileID profileID: UUID? = nil) -> String {
+        let targetID = profileID ?? activeProfileID
+        if startHardwareEnabled {
+            return (try? KeychainStore.loadStreamKey(forProfileID: targetID)) ?? ""
+        }
+        return inMemoryStreamKeys[targetID] ?? ""
+    }
+
+    public func saveStreamKey(_ key: String, forProfileID profileID: UUID? = nil) {
+        let targetID = profileID ?? activeProfileID
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            removeStreamKey(forProfileID: targetID)
+            return
+        }
+        if startHardwareEnabled {
+            try? KeychainStore.saveStreamKey(trimmed, forProfileID: targetID)
+        } else {
+            inMemoryStreamKeys[targetID] = trimmed
+        }
+    }
+
+    public func removeStreamKey(forProfileID profileID: UUID? = nil) {
+        let targetID = profileID ?? activeProfileID
+        if startHardwareEnabled {
+            try? KeychainStore.deleteStreamKey(forProfileID: targetID)
+        } else {
+            inMemoryStreamKeys.removeValue(forKey: targetID)
+        }
+    }
+
+    public func updateStreamConfig(_ config: StreamConfig) {
+        var profile = activeProfile
+        profile.streamConfig = config
+        activeProfile = profile
+    }
+
+    @discardableResult
+    public func startLiveStream(config: StreamConfig, streamKey: String) throws -> Bool {
+        guard requireProAccess() else {
+            return false
+        }
+        let trimmedKey = streamKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            throw LiveStreamError.emptyStreamKey
+        }
+        _ = try RTMPEndpoint.parse(config.serverURL)
+
+        updateStreamConfig(config)
+        saveStreamKey(trimmedKey)
+
+        let shouldCoRecord = config.recordLocalCopy && recordingSnapshot.state == .idle
+        try liveStreamingEngine.startStream(
+            serverURL: config.serverURL,
+            streamKey: trimmedKey,
+            outputResolution: effectiveOutputResolution,
+            config: config,
+            isCoRecordingLocal: config.recordLocalCopy
+        )
+        compositorEngine.setRecordingActive(true)
+
+        if shouldCoRecord {
+            startRecording()
+            didStartCoRecordingForStream = (recordingEngine.status.state != .idle)
+        } else {
+            didStartCoRecordingForStream = false
+        }
+
+        statusBannerMessage = "Connecting to \(config.platformPreset.rawValue)..."
+        return true
+    }
+
+    public func requestEndLiveStream() {
+        guard streamSnapshot.state.isActive else { return }
+        showEndStreamConfirmation = true
+    }
+
+    public func confirmEndLiveStream() {
+        showEndStreamConfirmation = false
+        liveStreamingEngine.stopStream()
+        let isStillRecording = recordingEngine.status.state == .recording
+        compositorEngine.setRecordingActive(isStillRecording)
+        if didStartCoRecordingForStream {
+            didStartCoRecordingForStream = false
+            if recordingEngine.status.state != .idle {
+                Task { await stopRecording() }
+            }
+        }
+        statusBannerMessage = "Live stream ended"
+    }
+
     // MARK: - AI Key Detection, Default Category & Queue Automation
 
     public func refreshConfiguredAIProviders() {
@@ -3806,6 +3909,7 @@ public final class AppState {
             onLiveFrame: { [weak self] frame in
                 guard let self else { return }
                 self.recordingEngine.appendVideoFrame(frame)
+                self.liveStreamingEngine.appendVideoFrame(frame)
                 guard self.isLiveMonitorActive.withLock({ $0 }) else { return }
                 let acquired = self.liveMonitorBusy.withLock { busy -> Bool in
                     if busy { return false }
@@ -3862,6 +3966,7 @@ public final class AppState {
         audioMixer.setCallbacks(
             onMixedAudioBlock: { [weak self] block in
                 self?.recordingEngine.appendAudioBlock(block)
+                self?.liveStreamingEngine.appendAudioBlock(block)
             },
             onSnapshotUpdated: { [weak self] snapshot in
                 Task { @MainActor [weak self] in
@@ -3871,9 +3976,25 @@ public final class AppState {
         )
 
         recordingEngine.setOnStatusChanged { [weak self] snapshot in
-            self?.compositorEngine.setRecordingActive(snapshot.state == .recording)
+            let streamActive = self?.liveStreamingEngine.currentSnapshot.state.isActive ?? false
+            self?.compositorEngine.setRecordingActive(snapshot.state == .recording || streamActive)
             Task { @MainActor [weak self] in
                 self?.recordingSnapshot = snapshot
+            }
+        }
+
+        liveStreamingEngine.setOnStatusChanged { [weak self] snapshot in
+            let recordingActive = self?.recordingEngine.status.state == .recording
+            self?.compositorEngine.setRecordingActive(snapshot.state.isActive || recordingActive)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let previousState = self.streamSnapshot.state
+                self.streamSnapshot = snapshot
+                if case .live = snapshot.state, previousState != .live {
+                    self.statusBannerMessage = "Live stream active"
+                } else if case .failed(let message) = snapshot.state {
+                    self.statusBannerMessage = "Stream error: \(message)"
+                }
             }
         }
     }
