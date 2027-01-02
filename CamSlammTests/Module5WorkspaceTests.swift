@@ -1648,36 +1648,36 @@ final class Module5WorkspaceTests: XCTestCase {
             .builtIn(description: "Close Window")
         )
 
-        // Assign ⌘⌥L to sceneLayer
-        let cmdOptL = SoundEffectHotkey(
-            keyCode: 37,
+        // Assign ⌘⌥K to sceneLayer (⌘⌥L is now reserved for built-in End Stream)
+        let cmdOptK = SoundEffectHotkey(
+            keyCode: 40,
             modifierMask: SoundEffectHotkey.commandBit | SoundEffectHotkey.optionBit,
-            keyLabel: "L"
+            keyLabel: "K"
         )
-        XCTAssertNil(state.setLayerHotkey(id: sceneLayer.id, scope: .scene, hotkey: cmdOptL))
-        XCTAssertEqual(state.editableScene.layers.first(where: { $0.id == sceneLayer.id })?.hotkey, cmdOptL)
+        XCTAssertNil(state.setLayerHotkey(id: sceneLayer.id, scope: .scene, hotkey: cmdOptK))
+        XCTAssertEqual(state.editableScene.layers.first(where: { $0.id == sceneLayer.id })?.hotkey, cmdOptK)
 
         // Round-trip Codable preserves VideoLayer.hotkey
         let encodedLayer = try JSONEncoder().encode(try XCTUnwrap(state.editableScene.layers.first(where: { $0.id == sceneLayer.id })))
         let decodedLayer = try JSONDecoder().decode(VideoLayer.self, from: encodedLayer)
-        XCTAssertEqual(decodedLayer.hotkey, cmdOptL)
+        XCTAssertEqual(decodedLayer.hotkey, cmdOptK)
 
-        // Assigning ⌘⌥L to globalLayer detects conflict with sceneLayer; override moves it
-        let layerConflict = state.setLayerHotkey(id: globalLayer.id, scope: .global, hotkey: cmdOptL, overrideConflict: false)
+        // Assigning ⌘⌥K to globalLayer detects conflict with sceneLayer; override moves it
+        let layerConflict = state.setLayerHotkey(id: globalLayer.id, scope: .global, hotkey: cmdOptK, overrideConflict: false)
         XCTAssertEqual(layerConflict, .layer(id: sceneLayer.id, name: sceneLayer.name))
 
-        XCTAssertNil(state.setLayerHotkey(id: globalLayer.id, scope: .global, hotkey: cmdOptL, overrideConflict: true))
+        XCTAssertNil(state.setLayerHotkey(id: globalLayer.id, scope: .global, hotkey: cmdOptK, overrideConflict: true))
         XCTAssertNil(state.editableScene.layers.first(where: { $0.id == sceneLayer.id })?.hotkey)
-        XCTAssertEqual(state.activeProfile.globalLayers.first(where: { $0.id == globalLayer.id })?.hotkey, cmdOptL)
+        XCTAssertEqual(state.activeProfile.globalLayers.first(where: { $0.id == globalLayer.id })?.hotkey, cmdOptK)
 
-        // Pressing ⌘⌥L toggles globalLayer visibility (and ignores key repeat)
-        XCTAssertTrue(state.handleCustomHotkey(keyCode: cmdOptL.keyCode, modifierMask: cmdOptL.modifierMask, isRepeat: false))
+        // Pressing ⌘⌥K toggles globalLayer visibility (and ignores key repeat)
+        XCTAssertTrue(state.handleCustomHotkey(keyCode: cmdOptK.keyCode, modifierMask: cmdOptK.modifierMask, isRepeat: false))
         XCTAssertEqual(state.activeProfile.globalLayers.first(where: { $0.id == globalLayer.id })?.isVisible, false)
 
-        XCTAssertTrue(state.handleCustomHotkey(keyCode: cmdOptL.keyCode, modifierMask: cmdOptL.modifierMask, isRepeat: true))
+        XCTAssertTrue(state.handleCustomHotkey(keyCode: cmdOptK.keyCode, modifierMask: cmdOptK.modifierMask, isRepeat: true))
         XCTAssertEqual(state.activeProfile.globalLayers.first(where: { $0.id == globalLayer.id })?.isVisible, false)
 
-        XCTAssertTrue(state.handleCustomHotkey(keyCode: cmdOptL.keyCode, modifierMask: cmdOptL.modifierMask, isRepeat: false))
+        XCTAssertTrue(state.handleCustomHotkey(keyCode: cmdOptK.keyCode, modifierMask: cmdOptK.modifierMask, isRepeat: false))
         XCTAssertEqual(state.activeProfile.globalLayers.first(where: { $0.id == globalLayer.id })?.isVisible, true)
     }
 
