@@ -677,9 +677,8 @@ public final class RTMPPublisher: Sendable {
 
     private func parseIncomingChunks() {
         while true {
-            var completedMessage: (typeID: UInt8, payload: Data)?
-            let shouldContinue: Bool = state.withLock { st -> Bool in
-                guard st.isHandshakeComplete, !st.receiveBuffer.isEmpty else { return false }
+            let (shouldContinue, completedMessage): (Bool, (typeID: UInt8, payload: Data)?) = state.withLock { st in
+                guard st.isHandshakeComplete, !st.receiveBuffer.isEmpty else { return (false, nil) }
                 let bytes = Array(st.receiveBuffer)
                 var pos = 0
 
@@ -688,18 +687,18 @@ public final class RTMPPublisher: Sendable {
                 let fmt = (basic >> 6) & 0x03
                 var csid = basic & 0x3F
                 if csid == 0 {
-                    guard pos < bytes.count else { return false }
+                    guard pos < bytes.count else { return (false, nil) }
                     csid = bytes[pos] &+ 64
                     pos += 1
                 } else if csid == 1 {
-                    guard pos + 1 < bytes.count else { return false }
+                    guard pos + 1 < bytes.count else { return (false, nil) }
                     pos += 2
                 }
 
                 var header = st.chunkHeaders[csid] ?? ChunkHeaderState()
                 switch fmt {
                 case 0:
-                    guard pos + 11 <= bytes.count else { return false }
+                    guard pos + 11 <= bytes.count else { return (false, nil) }
                     header.timestamp = (UInt32(bytes[pos]) << 16) | (UInt32(bytes[pos + 1]) << 8) | UInt32(bytes[pos + 2])
                     header.messageLength = (Int(bytes[pos + 3]) << 16) | (Int(bytes[pos + 4]) << 8) | Int(bytes[pos + 5])
                     header.messageTypeID = bytes[pos + 6]
@@ -709,13 +708,13 @@ public final class RTMPPublisher: Sendable {
                         | (UInt32(bytes[pos + 10]) << 24)
                     pos += 11
                 case 1:
-                    guard pos + 7 <= bytes.count else { return false }
+                    guard pos + 7 <= bytes.count else { return (false, nil) }
                     header.timestamp = (UInt32(bytes[pos]) << 16) | (UInt32(bytes[pos + 1]) << 8) | UInt32(bytes[pos + 2])
                     header.messageLength = (Int(bytes[pos + 3]) << 16) | (Int(bytes[pos + 4]) << 8) | Int(bytes[pos + 5])
                     header.messageTypeID = bytes[pos + 6]
                     pos += 7
                 case 2:
-                    guard pos + 3 <= bytes.count else { return false }
+                    guard pos + 3 <= bytes.count else { return (false, nil) }
                     header.timestamp = (UInt32(bytes[pos]) << 16) | (UInt32(bytes[pos + 1]) << 8) | UInt32(bytes[pos + 2])
                     pos += 3
                 default:
@@ -723,14 +722,14 @@ public final class RTMPPublisher: Sendable {
                 }
 
                 if header.timestamp == 0x00FF_FFFF {
-                    guard pos + 4 <= bytes.count else { return false }
+                    guard pos + 4 <= bytes.count else { return (false, nil) }
                     pos += 4
                 }
 
                 let existingBuf = st.chunkBuffers[csid] ?? Data()
                 let remaining = max(0, header.messageLength - existingBuf.count)
                 let chunkLen = min(remaining, st.peerChunkSize)
-                guard pos + chunkLen <= bytes.count else { return false }
+                guard pos + chunkLen <= bytes.count else { return (false, nil) }
 
                 var updatedBuf = existingBuf
                 if chunkLen > 0 {
@@ -743,11 +742,11 @@ public final class RTMPPublisher: Sendable {
 
                 if updatedBuf.count >= header.messageLength {
                     st.chunkBuffers[csid] = Data()
-                    completedMessage = (header.messageTypeID, updatedBuf)
+                    return (true, (header.messageTypeID, updatedBuf))
                 } else {
                     st.chunkBuffers[csid] = updatedBuf
+                    return (true, nil)
                 }
-                return true
             }
 
             if let msg = completedMessage {
