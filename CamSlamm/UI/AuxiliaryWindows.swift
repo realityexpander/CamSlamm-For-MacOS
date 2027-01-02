@@ -2256,6 +2256,16 @@ public struct OverlaysWindowView: View {
 
                         Spacer()
 
+                        if appState.hasAnyMissingMedia {
+                            Button {
+                                appState.recheckMediaLinks(promptIfStillMissing: true)
+                            } label: {
+                                Label("Recheck Media Links", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .controlSize(.small)
+                            .help("Re-verify all media and sound links and reconcile missing files")
+                        }
+
                         Button(role: .destructive) {
                             appState.deleteSelectedLayer()
                         } label: {
@@ -2378,6 +2388,7 @@ public struct OverlaysWindowView: View {
         }
         .onAppear {
             consumePendingLayerSettingsRequest()
+            appState.refreshMediaLinkHealth()
         }
         .onChange(of: appState.pendingLayerSettingsRequest) { _, _ in
             consumePendingLayerSettingsRequest()

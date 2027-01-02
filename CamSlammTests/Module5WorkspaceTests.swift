@@ -4839,6 +4839,97 @@ final class Module5WorkspaceTests: XCTestCase {
         )
         XCTAssertTrue(fm.fileExists(atPath: dragFolderURL.appendingPathComponent("ding.wav").path))
     }
+
+    // MARK: - Build 80 (v0.3): Missing Media Overlays, Smart Sibling Relink & Recheck Media Links
+
+    @MainActor
+    func testBuild80MissingMediaDetectionSmartSiblingRelinkAndRecheck() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("CamSlamm_Build80_\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        // Prepare a recovery folder containing Movie, Image, GIF, Web Widget, and Sound Folder + Sound
+        let recoveryDir = tempRoot.appendingPathComponent("RecoveredMedia", isDirectory: true)
+        let sfxFolder = recoveryDir.appendingPathComponent("ShowSFX", isDirectory: true)
+        try fm.createDirectory(at: sfxFolder, withIntermediateDirectories: true)
+
+        let imgURL = recoveryDir.appendingPathComponent("banner.png")
+        let gifURL = recoveryDir.appendingPathComponent("sparkle.gif")
+        let movURL = recoveryDir.appendingPathComponent("clip.mp4")
+        let htmlURL = recoveryDir.appendingPathComponent("score.html")
+        let wavURL = sfxFolder.appendingPathComponent("horn.wav")
+
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: imgURL)
+        try Data("GIF89a".utf8).write(to: gifURL)
+        try Data("movie-bytes".utf8).write(to: movURL)
+        try Data("<html></html>".utf8).write(to: htmlURL)
+        try Data("RIFF0000WAVE".utf8).write(to: wavURL)
+
+        let broken = Data("broken-bookmark".utf8)
+        let imgLayer = VideoLayer(name: "Banner", sourceType: .image(bookmark: broken), originalFileName: "banner.png")
+        let gifLayer = VideoLayer(name: "Sparkle", sourceType: .image(bookmark: broken), originalFileName: "sparkle.gif")
+        let movLayer = VideoLayer(name: "Clip", sourceType: .video(bookmark: broken, options: VideoPlaybackOptions()), originalFileName: "clip.mp4")
+        let widgetLayer = VideoLayer(
+            name: "Score",
+            sourceType: .webWidget(WebWidgetLayerConfig(urlString: "", localFileBookmark: broken, localFileName: "score.html")),
+            originalFileName: "score.html"
+        )
+        let missingFolder = SoundEffectFolder(name: "ShowSFX", sourceFolderName: "ShowSFX", sourceFolderBookmark: broken)
+        let missingSound = SoundEffectItem(
+            name: "Horn",
+            bookmark: broken,
+            originalFileName: "horn.wav",
+            folderID: missingFolder.id,
+            durationSeconds: 1.5
+        )
+
+        let storeDir = tempRoot.appendingPathComponent("Store", isDirectory: true)
+        let state = AppState(store: JSONStore(baseDirectory: storeDir), startHardware: false)
+        var profile = state.activeProfile
+        profile.scenes[0].layers = [imgLayer, gifLayer, movLayer, widgetLayer]
+        profile.soundEffectFolders = [missingFolder]
+        profile.soundEffects = [missingSound]
+        state.activeProfile = profile
+        state.selectScene(profile.scenes[0])
+
+        // 1. Verify exact missing media classification, messages & Locate button labels
+        let initialHealth = state.refreshMediaLinkHealth()
+        XCTAssertTrue(state.hasAnyMissingMedia)
+        XCTAssertEqual(initialHealth.missingLayersByID.count, 4)
+        XCTAssertEqual(initialHealth.missingLayersByID[imgLayer.id]?.kind, .image)
+        XCTAssertEqual(initialHealth.missingLayersByID[imgLayer.id]?.warningMessage, "⚠️ Missing Media: banner.png")
+        XCTAssertEqual(initialHealth.missingLayersByID[imgLayer.id]?.kind.locateButtonTitle, "Locate Image...")
+
+        XCTAssertEqual(initialHealth.missingLayersByID[gifLayer.id]?.kind, .gif)
+        XCTAssertEqual(initialHealth.missingLayersByID[gifLayer.id]?.kind.locateButtonTitle, "Locate GIF...")
+
+        XCTAssertEqual(initialHealth.missingLayersByID[movLayer.id]?.kind, .movie)
+        XCTAssertEqual(initialHealth.missingLayersByID[movLayer.id]?.kind.locateButtonTitle, "Locate Movie...")
+
+        XCTAssertEqual(initialHealth.missingLayersByID[widgetLayer.id]?.kind, .webWidget)
+        XCTAssertEqual(initialHealth.missingLayersByID[widgetLayer.id]?.kind.locateButtonTitle, "Locate Web Widget...")
+
+        XCTAssertTrue(initialHealth.missingSoundIDs.contains(missingSound.id))
+        XCTAssertTrue(initialHealth.missingSoundFolderIDs.contains(missingFolder.id))
+
+        // 2. Smart Sibling Relink: locating ONE file (banner.png) automatically reconciles all other missing files in the same folder + 1 subfolder deep
+        let siblingRelinked = state.relinkMissingLayer(layerID: imgLayer.id, scope: .scene, toFileURL: imgURL)
+        XCTAssertEqual(siblingRelinked, 5) // sparkle.gif + clip.mp4 + score.html + ShowSFX folder + horn.wav
+        XCTAssertFalse(state.hasAnyMissingMedia)
+        XCTAssertEqual(state.mediaLinkHealth.totalMissingCount, 0)
+
+        // 3. Recheck Media Links: simulate a file temporarily moved away then restored, and verify non-interactive recheck
+        try fm.removeItem(at: imgURL)
+        _ = state.refreshMediaLinkHealth()
+        XCTAssertTrue(state.hasAnyMissingMedia)
+        XCTAssertNotNil(state.mediaLinkHealth.missingLayersByID[imgLayer.id])
+
+        // Put the file back in place -> Recheck Media Links clears the missing warning
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: imgURL)
+        _ = state.recheckMediaLinks(promptIfStillMissing: false)
+        XCTAssertFalse(state.hasAnyMissingMedia)
+    }
 }
 
 

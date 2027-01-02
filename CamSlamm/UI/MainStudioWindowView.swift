@@ -1744,6 +1744,33 @@ private struct OverlayBodyBox: View {
                     )
                 }
         }
+        .overlay {
+            if let missing = appState.mediaLinkHealth.missingLayersByID[layer.id] {
+                VStack(spacing: 6) {
+                    Text(missing.warningMessage)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                    Button(missing.kind.locateButtonTitle) {
+                        appState.locateMissingLayerMedia(layerID: layer.id, scope: scope)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.black.opacity(0.82))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Color.orange.opacity(0.85), lineWidth: 1)
+                )
+                .padding(6)
+            }
+        }
         .frame(width: rect.width, height: rect.height)
         .offset(x: rect.minX, y: rect.minY)
     }

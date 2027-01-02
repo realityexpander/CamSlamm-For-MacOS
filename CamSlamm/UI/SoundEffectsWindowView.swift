@@ -172,6 +172,16 @@ public struct SoundEffectsWindowView: View {
 
                 Spacer()
 
+                if appState.hasAnyMissingMedia {
+                    Button {
+                        appState.recheckMediaLinks(promptIfStillMissing: true)
+                    } label: {
+                        Label("Recheck Media Links", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .controlSize(.small)
+                    .help("Re-verify all media and sound links and reconcile missing files")
+                }
+
                 if anySoundActive {
                     Button {
                         for item in appState.activeProfile.soundEffects {
@@ -186,6 +196,9 @@ public struct SoundEffectsWindowView: View {
             .padding(8)
         }
         .frame(minWidth: 340, minHeight: 420)
+        .onAppear {
+            appState.refreshMediaLinkHealth()
+        }
         .sheet(item: $optionsTarget) { target in
             if let liveItem = appState.activeProfile.soundEffects.first(where: { $0.id == target.id }) {
                 SoundEffectOptionsSheet(
@@ -366,6 +379,28 @@ public struct SoundEffectsWindowView: View {
                 Button("Delete Folder & Contained Sounds", role: .destructive) {
                     appState.deleteSoundEffectFolder(id: folder.id, deleteContainedSounds: true)
                 }
+            }
+
+            if appState.mediaLinkHealth.missingSoundFolderIDs.contains(folder.id) {
+                HStack(spacing: 8) {
+                    Text("⚠️ Missing sound folder: \(folder.sourceFolderName ?? folder.name)")
+                        .font(.caption)
+                        .foregroundStyle(Color.orange)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button("Locate Sound Folder...") {
+                        appState.locateMissingSoundEffectFolder(id: folder.id)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color.orange.opacity(0.12))
+                )
             }
 
             if isExpanded {
@@ -589,6 +624,23 @@ public struct SoundEffectsWindowView: View {
                     }
                 }
                 .frame(height: 3)
+            }
+
+            if appState.mediaLinkHealth.missingSoundIDs.contains(item.id) {
+                HStack(spacing: 8) {
+                    Text("⚠️ Missing sound: \(item.expectedFileName)")
+                        .font(.caption)
+                        .foregroundStyle(Color.orange)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button("Locate Sound...") {
+                        appState.locateMissingSoundEffect(id: item.id)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(.top, 2)
             }
         }
         .padding(.horizontal, 8)

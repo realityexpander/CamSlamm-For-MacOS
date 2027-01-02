@@ -408,6 +408,254 @@ public enum SceneMediaSharingService {
             stillMissingFileNames: stillMissing
         )
     }
+
+    // MARK: - Cached Missing-Media Health Inspection & Profile-Wide Relinking (Build 80)
+
+    public static func missingMediaInfo(for layer: VideoLayer) -> MissingLayerMediaInfo? {
+        switch layer.sourceType {
+        case .image(let bookmark):
+            guard !BookmarkHelper.bookmarkResolvesToExistingFile(bookmark) else { return nil }
+            let fileName = layer.expectedMediaFileName ?? layer.name
+            let isGIF = URL(fileURLWithPath: fileName).pathExtension.lowercased() == "gif"
+            return MissingLayerMediaInfo(
+                layerID: layer.id,
+                kind: isGIF ? .gif : .image,
+                fileName: fileName
+            )
+        case .video(let bookmark, _):
+            guard !BookmarkHelper.bookmarkResolvesToExistingFile(bookmark) else { return nil }
+            let fileName = layer.expectedMediaFileName ?? layer.name
+            return MissingLayerMediaInfo(
+                layerID: layer.id,
+                kind: .movie,
+                fileName: fileName
+            )
+        case .webWidget(let cfg):
+            guard let bm = cfg.localFileBookmark,
+                  !BookmarkHelper.bookmarkResolvesToExistingFile(bm) else { return nil }
+            let fileName = layer.expectedMediaFileName ?? layer.name
+            return MissingLayerMediaInfo(
+                layerID: layer.id,
+                kind: .webWidget,
+                fileName: fileName
+            )
+        case .camera, .screenShare, .text, .shape, .liveChat:
+            return nil
+        }
+    }
+
+    /// Scans all scenes, global layers, sound effects, and Finder-linked sound folders in `profile`
+    /// and returns a lightweight snapshot of broken links.
+    public static func inspectMediaLinkHealth(profile: Profile) -> MediaLinkHealthSnapshot {
+        var missingLayers: [UUID: MissingLayerMediaInfo] = [:]
+        for layer in profile.globalLayers {
+            if let info = missingMediaInfo(for: layer) {
+                missingLayers[layer.id] = info
+            }
+        }
+        for scene in profile.scenes {
+            for layer in scene.layers {
+                if let info = missingMediaInfo(for: layer) {
+                    missingLayers[layer.id] = info
+                }
+            }
+        }
+
+        var missingSoundIDs: Set<UUID> = []
+        for item in profile.soundEffects {
+            if !BookmarkHelper.bookmarkResolvesToExistingFile(item.bookmark) {
+                missingSoundIDs.insert(item.id)
+            }
+        }
+
+        var missingSoundFolderIDs: Set<UUID> = []
+        for folder in profile.soundEffectFolders {
+            if let folderBookmark = folder.sourceFolderBookmark,
+               !BookmarkHelper.bookmarkResolvesToExistingFile(folderBookmark) {
+                missingSoundFolderIDs.insert(folder.id)
+            }
+        }
+
+        return MediaLinkHealthSnapshot(
+            missingLayersByID: missingLayers,
+            missingSoundIDs: missingSoundIDs,
+            missingSoundFolderIDs: missingSoundFolderIDs
+        )
+    }
+
+    /// Relinks all broken layers (across all scenes + global layers), broken Sound Effects,
+    /// and broken Finder-linked Sound Folders in `profile` by scanning `searchRootFolder`
+    /// (top-level and strictly 1 subfolder deep). Powers both Smart Sibling Relink and Recheck Media Links.
+    public static func relinkProfileMedia(
+        profile: Profile,
+        searchRootFolder: URL
+    ) -> ProfileRelinkResult {
+        let started = searchRootFolder.startAccessingSecurityScopedResource()
+        defer {
+            if started {
+                searchRootFolder.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        var updated = profile
+        var totalRelinked = 0
+
+        // 1. Relink all scenes' layers
+        for idx in updated.scenes.indices {
+            if hasUnresolvedMedia(in: updated.scenes[idx]) {
+                let res = relinkSceneMedia(scene: updated.scenes[idx], searchRootFolder: searchRootFolder)
+                if res.relinkedCount > 0 {
+                    updated.scenes[idx] = res.scene
+                    totalRelinked += res.relinkedCount
+                }
+            }
+        }
+
+        // 2. Relink global layers
+        if updated.globalLayers.contains(where: { layerHasBrokenBookmark($0) }) {
+            let tempScene = Scene(name: "Global", layers: updated.globalLayers)
+            let res = relinkSceneMedia(scene: tempScene, searchRootFolder: searchRootFolder)
+            if res.relinkedCount > 0 {
+                updated.globalLayers = res.scene.layers
+                totalRelinked += res.relinkedCount
+            }
+        }
+
+        // 3. Relink Finder-linked Sound Folders (match searchRootFolder itself or immediate child subfolder by name)
+        let fm = FileManager.default
+        let topDirs: [URL] = {
+            var dirs: [URL] = [searchRootFolder]
+            if let children = try? fm.contentsOfDirectory(
+                at: searchRootFolder,
+                includingPropertiesForKeys: [.isDirectoryKey, .isAliasFileKey],
+                options: [.skipsHiddenFiles]
+            ) {
+                for child in children {
+                    let vals = try? child.resourceValues(forKeys: [.isDirectoryKey, .isAliasFileKey])
+                    if vals?.isDirectory == true && vals?.isAliasFile != true {
+                        dirs.append(child)
+                    }
+                }
+            }
+            return dirs
+        }()
+
+        for idx in updated.soundEffectFolders.indices {
+            var folder = updated.soundEffectFolders[idx]
+            guard let folderBookmark = folder.sourceFolderBookmark,
+                  !BookmarkHelper.bookmarkResolvesToExistingFile(folderBookmark) else { continue }
+            let targetName = (folder.sourceFolderName ?? folder.name).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !targetName.isEmpty else { continue }
+            if let matchedDir = topDirs.first(where: { $0.lastPathComponent.caseInsensitiveCompare(targetName) == .orderedSame }),
+               let freshBookmark = try? BookmarkHelper.createBookmark(for: matchedDir) {
+                folder.sourceFolderBookmark = freshBookmark
+                folder.sourceFolderName = matchedDir.lastPathComponent
+                updated.soundEffectFolders[idx] = folder
+                totalRelinked += 1
+            }
+        }
+
+        // 4. Relink individual missing Sound Effects (top-level + 1 subfolder deep)
+        let entries = indexMediaFiles(inRootFolder: searchRootFolder)
+        for idx in updated.soundEffects.indices {
+            var item = updated.soundEffects[idx]
+            guard !BookmarkHelper.bookmarkResolvesToExistingFile(item.bookmark) else { continue }
+            let expectedName = item.expectedFileName
+            let preferredFolderName: String? = item.folderID.flatMap { fid in
+                updated.soundEffectFolders.first(where: { $0.id == fid })?.sourceFolderName
+                    ?? updated.soundEffectFolders.first(where: { $0.id == fid })?.name
+            }
+            if let entry = matchEntry(fileName: expectedName, preferredSubfolder: preferredFolderName, in: entries) {
+                let target = BookmarkHelper.resolvingAliasIfNeeded(entry.fileURL)
+                if fm.fileExists(atPath: target.path),
+                   let freshBookmark = try? BookmarkHelper.createBookmark(for: target) {
+                    item.bookmark = freshBookmark
+                    item.originalFileName = target.lastPathComponent
+                    updated.soundEffects[idx] = item
+                    totalRelinked += 1
+                }
+            }
+        }
+
+        let health = inspectMediaLinkHealth(profile: updated)
+        return ProfileRelinkResult(
+            profile: updated,
+            relinkedCount: totalRelinked,
+            remainingHealth: health
+        )
+    }
+}
+
+// MARK: - Missing Media Models (Build 80)
+
+public enum MissingLayerMediaKind: String, Sendable, Equatable {
+    case movie = "Movie"
+    case image = "Image"
+    case gif = "GIF"
+    case webWidget = "Web Widget"
+
+    public var locateButtonTitle: String {
+        "Locate \(rawValue)..."
+    }
+
+    public var allowedContentTypes: [UTType] {
+        switch self {
+        case .movie:
+            return [.movie, .mpeg4Movie, .quickTimeMovie]
+        case .image:
+            return [.png, .jpeg, .gif, .webP, .image]
+        case .gif:
+            return [.gif, .image]
+        case .webWidget:
+            return [.html]
+        }
+    }
+}
+
+public struct MissingLayerMediaInfo: Equatable, Sendable {
+    public let layerID: UUID
+    public let kind: MissingLayerMediaKind
+    public let fileName: String
+
+    public init(layerID: UUID, kind: MissingLayerMediaKind, fileName: String) {
+        self.layerID = layerID
+        self.kind = kind
+        self.fileName = fileName
+    }
+
+    public var warningMessage: String {
+        "⚠️ Missing Media: \(fileName)"
+    }
+}
+
+public struct MediaLinkHealthSnapshot: Equatable, Sendable {
+    public var missingLayersByID: [UUID: MissingLayerMediaInfo]
+    public var missingSoundIDs: Set<UUID>
+    public var missingSoundFolderIDs: Set<UUID>
+
+    public init(
+        missingLayersByID: [UUID: MissingLayerMediaInfo] = [:],
+        missingSoundIDs: Set<UUID> = [],
+        missingSoundFolderIDs: Set<UUID> = []
+    ) {
+        self.missingLayersByID = missingLayersByID
+        self.missingSoundIDs = missingSoundIDs
+        self.missingSoundFolderIDs = missingSoundFolderIDs
+    }
+
+    public var hasAnyMissingMedia: Bool {
+        !missingLayersByID.isEmpty || !missingSoundIDs.isEmpty || !missingSoundFolderIDs.isEmpty
+    }
+
+    public var totalMissingCount: Int {
+        missingLayersByID.count + missingSoundIDs.count + missingSoundFolderIDs.count
+    }
+}
+
+public struct ProfileRelinkResult: Sendable {
+    public let profile: Profile
+    public let relinkedCount: Int
+    public let remainingHealth: MediaLinkHealthSnapshot
 }
 
 // MARK: - Finder Drag-Out Export Helpers (Copies for Images/GIFs/Widgets/Sounds; Native Aliases for Movies)

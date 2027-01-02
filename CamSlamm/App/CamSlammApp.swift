@@ -118,6 +118,12 @@ private struct CamSlammCommands: Commands {
 
             Divider()
 
+            Button("Recheck Media Links") {
+                appState.recheckMediaLinks(promptIfStillMissing: true)
+            }
+
+            Divider()
+
             Button("Close Window") {
                 if let key = NSApp.keyWindow,
                    key.identifier?.rawValue != CamSlammWindowID.main,

@@ -249,6 +249,14 @@ public final class AppState {
     public private(set) var executedLayerActionLog: [UUID] = []
     public static let maxLayerActionChainDepth: Int = 8
 
+    /// Cached broken-link snapshot across all scenes, global layers, sound effects, and Finder-linked sound folders.
+    public private(set) var mediaLinkHealth: MediaLinkHealthSnapshot = MediaLinkHealthSnapshot()
+    @ObservationIgnored private var authorizedMediaSearchFolders: [URL] = []
+
+    public var hasAnyMissingMedia: Bool {
+        mediaLinkHealth.hasAnyMissingMedia
+    }
+
     public var hasPendingLayerActions: Bool {
         !pendingActionTasks.isEmpty
     }
@@ -737,6 +745,7 @@ public final class AppState {
     /// Relinks any unresolved media in the given imported scene IDs using `folderURL` (top-level + 1 subfolder deep).
     @discardableResult
     public func relinkImportedScenes(sceneIDs: [UUID], usingFolder folderURL: URL) -> Int {
+        registerAuthorizedMediaSearchFolder(folderURL)
         guard !sceneIDs.isEmpty else { return 0 }
         let idSet = Set(sceneIDs)
         var profile = activeProfile
@@ -755,6 +764,245 @@ public final class AppState {
             }
             preloadActiveAssets()
             Task { await syncHardwareForActiveScene() }
+        } else {
+            refreshMediaLinkHealth()
+        }
+        return totalRelinked
+    }
+
+    // MARK: - Missing Media Health, Locate, Smart Sibling Relink & Recheck Media Links (Build 80)
+
+    public func registerAuthorizedMediaSearchFolder(_ folderURL: URL) {
+        let standardized = folderURL.standardizedFileURL
+        if !authorizedMediaSearchFolders.contains(where: { $0.standardizedFileURL.path == standardized.path }) {
+            authorizedMediaSearchFolders.append(standardized)
+        }
+    }
+
+    /// Re-evaluates cached broken links for the active profile (all scenes, global layers, sounds, and Finder-linked sound folders).
+    @discardableResult
+    public func refreshMediaLinkHealth() -> MediaLinkHealthSnapshot {
+        let snapshot = SceneMediaSharingService.inspectMediaLinkHealth(profile: activeProfile)
+        if mediaLinkHealth != snapshot {
+            mediaLinkHealth = snapshot
+        }
+        return snapshot
+    }
+
+    /// Opens an `NSOpenPanel` filtered to the missing layer's media type (Movie, Image, GIF, or Web Widget),
+    /// relinks that layer, and runs Smart Sibling Relink on the chosen file's parent folder.
+    public func locateMissingLayerMedia(layerID: UUID, scope: OverlayScope) {
+        guard let layer = layer(withID: layerID, scope: scope) else { return }
+        let info = mediaLinkHealth.missingLayersByID[layerID] ?? SceneMediaSharingService.missingMediaInfo(for: layer)
+        let kind = info?.kind ?? .image
+
+        let panel = NSOpenPanel()
+        panel.title = "Locate \(kind.rawValue): \(info?.fileName ?? layer.name)"
+        panel.prompt = "Locate"
+        panel.allowedContentTypes = kind.allowedContentTypes
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let chosenURL = panel.url else { return }
+
+        let siblingRelinked = relinkMissingLayer(layerID: layerID, scope: scope, toFileURL: chosenURL)
+        let siblingNote = siblingRelinked > 0 ? " (+ \(siblingRelinked) other missing file(s) auto-linked from the same folder)" : ""
+        statusBannerMessage = "Linked \"\(chosenURL.lastPathComponent)\"\(siblingNote)."
+    }
+
+    /// Relinks a single layer to `fileURL` and runs Smart Sibling Relink on `fileURL`'s parent folder.
+    /// Returns the number of *additional* sibling items relinked automatically.
+    @discardableResult
+    public func relinkMissingLayer(layerID: UUID, scope: OverlayScope, toFileURL rawURL: URL) -> Int {
+        let url = BookmarkHelper.resolvingAliasIfNeeded(rawURL)
+        guard var targetLayer = layer(withID: layerID, scope: scope),
+              let freshBookmark = try? BookmarkHelper.createBookmark(for: url) else {
+            return 0
+        }
+
+        recordUndoSnapshot()
+        switch targetLayer.sourceType {
+        case .image:
+            targetLayer.sourceType = .image(bookmark: freshBookmark)
+            targetLayer.originalFileName = url.lastPathComponent
+            _ = try? imageLoader.loadImage(for: targetLayer.id, bookmark: freshBookmark)
+        case .video(_, let options):
+            targetLayer.sourceType = .video(bookmark: freshBookmark, options: options)
+            targetLayer.originalFileName = url.lastPathComponent
+            _ = try? videoLoader.loadVideo(for: targetLayer.id, bookmark: freshBookmark, options: options)
+        case .webWidget(var cfg):
+            cfg.localFileBookmark = freshBookmark
+            cfg.localFileName = url.lastPathComponent
+            targetLayer.sourceType = .webWidget(cfg)
+            targetLayer.originalFileName = url.lastPathComponent
+        case .camera, .screenShare, .text, .shape, .liveChat:
+            return 0
+        }
+        updateLayer(targetLayer, scope: scope, persist: true, allowLockedEdit: true)
+
+        // Smart Sibling Relink: check the chosen file's parent folder for any other missing media
+        let parentDir = url.deletingLastPathComponent()
+        registerAuthorizedMediaSearchFolder(parentDir)
+        let siblingCount = applySmartSiblingRelink(inFolder: parentDir)
+        refreshMediaLinkHealth()
+        Task { await syncHardwareForActiveScene() }
+        return siblingCount
+    }
+
+    /// Opens an `NSOpenPanel` for audio files, relinks the missing sound effect, and runs Smart Sibling Relink.
+    public func locateMissingSoundEffect(id: UUID) {
+        guard let item = activeProfile.soundEffects.first(where: { $0.id == id }) else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Locate Sound: \(item.expectedFileName)"
+        panel.prompt = "Locate"
+        panel.allowedContentTypes = [.audio]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let chosenURL = panel.url else { return }
+
+        let siblingRelinked = relinkMissingSoundEffect(id: id, toFileURL: chosenURL)
+        let siblingNote = siblingRelinked > 0 ? " (+ \(siblingRelinked) other missing file(s) auto-linked from the same folder)" : ""
+        statusBannerMessage = "Linked sound \"\(chosenURL.lastPathComponent)\"\(siblingNote)."
+    }
+
+    /// Relinks a single Sound Effect to `fileURL` and runs Smart Sibling Relink on its parent folder.
+    /// Returns the number of *additional* sibling items relinked automatically.
+    @discardableResult
+    public func relinkMissingSoundEffect(id: UUID, toFileURL rawURL: URL) -> Int {
+        let url = BookmarkHelper.resolvingAliasIfNeeded(rawURL)
+        var profile = activeProfile
+        guard let idx = profile.soundEffects.firstIndex(where: { $0.id == id }),
+              let freshBookmark = try? BookmarkHelper.createBookmark(for: url) else {
+            return 0
+        }
+
+        recordUndoSnapshot()
+        profile.soundEffects[idx].bookmark = freshBookmark
+        profile.soundEffects[idx].originalFileName = url.lastPathComponent
+        if let duration = SoundEffectsEngine.inspectAudioDuration(at: url) {
+            profile.soundEffects[idx].durationSeconds = max(0.05, duration)
+            if profile.soundEffects[idx].trimEndSeconds > duration {
+                profile.soundEffects[idx].trimEndSeconds = duration
+            }
+        }
+        activeProfile = profile
+
+        let parentDir = url.deletingLastPathComponent()
+        registerAuthorizedMediaSearchFolder(parentDir)
+        let siblingCount = applySmartSiblingRelink(inFolder: parentDir)
+        refreshMediaLinkHealth()
+        return siblingCount
+    }
+
+    /// Opens an `NSOpenPanel` for directories, relinks a Finder-linked Sound Folder, and reconciles missing sounds inside it.
+    public func locateMissingSoundEffectFolder(id: UUID) {
+        guard let folder = activeProfile.soundEffectFolders.first(where: { $0.id == id }) else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Locate Sound Folder: \(folder.sourceFolderName ?? folder.name)"
+        panel.prompt = "Locate Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let chosenFolder = panel.url else { return }
+
+        let relinkedInside = relinkMissingSoundEffectFolder(id: id, toFolderURL: chosenFolder)
+        let detail = relinkedInside > 0 ? " and auto-linked \(relinkedInside) missing file(s)" : ""
+        statusBannerMessage = "Linked sound folder \"\(chosenFolder.lastPathComponent)\"\(detail)."
+    }
+
+    /// Relinks a Finder-linked Sound Folder to `folderURL` and reconciles missing sounds/media inside `folderURL`.
+    @discardableResult
+    public func relinkMissingSoundEffectFolder(id: UUID, toFolderURL folderURL: URL) -> Int {
+        var profile = activeProfile
+        guard let idx = profile.soundEffectFolders.firstIndex(where: { $0.id == id }),
+              let freshBookmark = try? BookmarkHelper.createBookmark(for: folderURL) else {
+            return 0
+        }
+
+        recordUndoSnapshot()
+        profile.soundEffectFolders[idx].sourceFolderBookmark = freshBookmark
+        profile.soundEffectFolders[idx].sourceFolderName = folderURL.lastPathComponent
+        activeProfile = profile
+
+        registerAuthorizedMediaSearchFolder(folderURL)
+        let relinkedCount = applySmartSiblingRelink(inFolder: folderURL)
+        refreshMediaLinkHealth()
+        return relinkedCount
+    }
+
+    @discardableResult
+    private func applySmartSiblingRelink(inFolder folderURL: URL) -> Int {
+        let res = SceneMediaSharingService.relinkProfileMedia(profile: activeProfile, searchRootFolder: folderURL)
+        if res.relinkedCount > 0 {
+            activeProfile = res.profile
+            if let updatedEditable = res.profile.scenes.first(where: { $0.id == editableScene.id }) {
+                selectScene(updatedEditable)
+            }
+            preloadActiveAssets()
+        }
+        mediaLinkHealth = res.remainingHealth
+        return res.relinkedCount
+    }
+
+    /// Re-verifies all media & sound bookmarks, scans previously authorized folders (top-level + 1 subfolder deep),
+    /// and if `promptIfStillMissing` is `true` and broken links remain, offers a single folder picker to reconcile all remaining items.
+    @discardableResult
+    public func recheckMediaLinks(promptIfStillMissing: Bool = true) -> Int {
+        var totalRelinked = 0
+
+        // 1. Re-verify existing bookmarks (files moved back into place, reconnected drives, synced folders)
+        var health = refreshMediaLinkHealth()
+        if !health.hasAnyMissingMedia {
+            preloadActiveAssets()
+            statusBannerMessage = "All media links are valid."
+            return 0
+        }
+
+        // 2. Scan previously authorized folders automatically
+        for folder in authorizedMediaSearchFolders {
+            guard health.hasAnyMissingMedia else { break }
+            let count = applySmartSiblingRelink(inFolder: folder)
+            totalRelinked += count
+            health = mediaLinkHealth
+        }
+
+        if !health.hasAnyMissingMedia {
+            statusBannerMessage = totalRelinked > 0
+                ? "Rechecked media links: auto-linked \(totalRelinked) missing file(s)."
+                : "All media links are valid."
+            return totalRelinked
+        }
+
+        // 3. If still missing and interactive, offer a single folder picker to reconcile all remaining missing files
+        if promptIfStillMissing {
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = "\(health.totalMissingCount) Media Link(s) Still Missing"
+            alert.informativeText = "Choose a folder containing your media or sound files (top-level or one subfolder deep) to automatically reconcile all remaining broken links."
+            alert.addButton(withTitle: "Choose Folder to Search…")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertFirstButtonReturn {
+                let panel = NSOpenPanel()
+                panel.title = "Choose Folder to Recheck Media Links"
+                panel.prompt = "Recheck Folder"
+                panel.canChooseFiles = false
+                panel.canChooseDirectories = true
+                panel.allowsMultipleSelection = false
+                if panel.runModal() == .OK, let chosenFolder = panel.url {
+                    registerAuthorizedMediaSearchFolder(chosenFolder)
+                    totalRelinked += applySmartSiblingRelink(inFolder: chosenFolder)
+                    health = mediaLinkHealth
+                }
+            }
+        }
+
+        if totalRelinked > 0 && !health.hasAnyMissingMedia {
+            statusBannerMessage = "Rechecked media links: all \(totalRelinked) missing file(s) restored."
+        } else if totalRelinked > 0 {
+            statusBannerMessage = "Linked \(totalRelinked) file(s); \(health.totalMissingCount) still missing."
+        } else {
+            statusBannerMessage = "\(health.totalMissingCount) missing media link(s) remaining."
         }
         return totalRelinked
     }
@@ -5146,6 +5394,7 @@ public final class AppState {
                 options: VideoPlaybackOptions(autoPlay: false, loop: false, hideOnFinish: false, resetOnShow: false, isMuted: false)
             )
         }
+        refreshMediaLinkHealth()
     }
 
     private func commitEditableSceneIntoProfileIfLive() {
