@@ -982,7 +982,8 @@ public final class AppState {
             BuiltInEntry(keyCode: 46, mask: cmd, description: "Minimize Window"),
             BuiltInEntry(keyCode: 13, mask: cmd, description: "Close Window"),
             BuiltInEntry(keyCode: 43, mask: cmd, description: "Preferences"),
-            BuiltInEntry(keyCode: 45, mask: opt | shift | cmd, description: "Start / Stop Recording"),
+            BuiltInEntry(keyCode: 45, mask: opt | shift | cmd, description: "Start Recording"),
+            BuiltInEntry(keyCode: 45, mask: opt | cmd, description: "End Recording"),
             BuiltInEntry(keyCode: 35, mask: cmd, description: "Pause / Resume Recording"),
             BuiltInEntry(keyCode: 36, mask: cmd, description: "Enter / Publish Preview Mode"),
             BuiltInEntry(keyCode: 53, mask: cmd, description: "Cancel Preview Edits"),
@@ -1425,6 +1426,7 @@ public final class AppState {
 
     public func cancelPreviewMode() {
         guard presentation.isPreviewMode else { return }
+        let preProfiles = previewPreProfilesSnapshot
         let liveGlobals = previewLiveGlobalLayers
         let savedUndo = previewPreUndoStack
         let savedRedo = previewPreRedoStack
@@ -1436,6 +1438,9 @@ public final class AppState {
 
         presentation.leavePreviewMode()
 
+        if let preProfiles, !preProfiles.isEmpty {
+            profiles = preProfiles
+        }
         if let liveGlobals, !profiles.isEmpty {
             profiles[activeProfileIndex].globalLayers = liveGlobals
         }
@@ -2854,6 +2859,11 @@ public final class AppState {
         } else {
             Task { await stopRecording() }
         }
+    }
+
+    public func endRecording() {
+        guard recordingSnapshot.state != .idle else { return }
+        Task { await stopRecording() }
     }
 
     public func startRecording() {

@@ -55,7 +55,8 @@ public final class KeyboardShortcutMonitor {
             }
             // Command-Escape (⌘-esc) cancels Preview Mode from any studio window/panel (unless a modal sheet is open).
             let cleanMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            if event.keyCode == 53 && cleanMods == .command && NSApp.keyWindow?.attachedSheet == nil {
+            let isEscapeKey = event.keyCode == 53 || event.charactersIgnoringModifiers == "\u{1b}"
+            if isEscapeKey && cleanMods == .command && NSApp.keyWindow?.attachedSheet == nil {
                 self.onAction?(.cancelPreviewMode)
                 return nil
             }

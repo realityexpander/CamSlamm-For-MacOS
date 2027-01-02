@@ -136,41 +136,61 @@ public struct MainStudioWindowView: View {
 
     private var bottomControlBar: some View {
         HStack(spacing: 14) {
-            // Record / Stop button (default button background so the red record dot stays crisp and visible)
-            Button {
-                appState.toggleRecording()
-            } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(appState.recordingSnapshot.state == .idle ? Color.red : Color.primary)
-                        .frame(width: 10, height: 10)
-                    Text(appState.recordingSnapshot.state == .idle ? "Record" : "Stop")
-                        .fontWeight(.semibold)
-                    Text("⌘⌥⇧N")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+            // Recording controls: Record when idle; Pause/Resume (⌘P) + End Recording (⌘⌥N) while recording
+            if appState.recordingSnapshot.state == .idle {
+                Button {
+                    appState.startRecording()
+                } label: {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 10, height: 10)
+                        Text("Record")
+                            .fontWeight(.semibold)
+                        Text("⌘⌥⇧N")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-            }
-            .buttonStyle(.bordered)
-            .help("Start / Stop Recording (⌘⌥⇧N)")
-
-            // Pause / Resume button (active while recording)
-            if appState.recordingSnapshot.state == .recording || appState.recordingSnapshot.state == .paused {
+                .buttonStyle(.bordered)
+                .help("Start Recording (⌘⌥⇧N)")
+            } else {
                 Button {
                     appState.togglePauseRecording()
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: appState.recordingSnapshot.state == .paused ? "play.fill" : "pause.fill")
                         Text(appState.recordingSnapshot.state == .paused ? "Resume" : "Pause")
+                            .fontWeight(.semibold)
                         Text("⌘P")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
                 }
                 .buttonStyle(.bordered)
                 .help("Pause / Resume Recording (⌘P)")
+
+                Button {
+                    appState.endRecording()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "stop.fill")
+                            .foregroundStyle(.red)
+                        Text("End Recording")
+                            .fontWeight(.semibold)
+                        Text("⌘⌥N")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                }
+                .buttonStyle(.bordered)
+                .help("End Recording (⌘⌥N)")
             }
 
             // Recording timer
@@ -262,8 +282,7 @@ public struct MainStudioWindowView: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(.orange)
-                .keyboardShortcut(.escape, modifiers: [.command])
-                .help("Cancel Preview Mode and revert staged edits (⌘-esc)")
+                .help("Cancel Preview Mode and revert all edits (⌘-esc)")
 
                 Button {
                     appState.publishPreviewMode()
@@ -384,7 +403,7 @@ private struct LiveCanvasView: View {
 
                 // Preview Mode indicator banner
                 if appState.presentation.isPreviewMode && !appState.isChromeHidden {
-                    Text("PREVIEW MODE — Press ⌘⏎ to Publish Live, or ⌘-esc (␛) to Cancel")
+                    Text("PREVIEW MODE — Press ⌘⏎ to Publish Live, or ⌘-esc to revert all edits")
                         .font(.caption.bold())
                         .foregroundStyle(.black)
                         .padding(.horizontal, 10)

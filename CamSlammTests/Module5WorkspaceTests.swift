@@ -3521,6 +3521,48 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertEqual(box10px.left, 90)
         XCTAssertEqual(box10px.top, 210)
     }
+
+    @MainActor
+    func testBuild66PreviewCancelRevertAndStartEndRecordingShortcuts() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("camslamm_build66_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        state.setSourceMode(.videoFile)
+
+        // Verify ⌘-esc resolves to cancelPreviewMode
+        let action = KeyboardShortcutMonitor.resolveAction(
+            charactersIgnoringModifiers: "\u{1b}",
+            keyCode: 53,
+            modifierFlags: .command
+        )
+        XCTAssertEqual(action, .cancelPreviewMode)
+
+        // Enter Preview Mode, make a staged edit, then cancel via ⌘-esc action -> all edits reverted
+        let initialLayerCount = state.editableScene.layers.count
+        state.enterPreviewMode()
+        XCTAssertTrue(state.presentation.isPreviewMode)
+        state.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
+        XCTAssertEqual(state.editableScene.layers.count, initialLayerCount + 1)
+
+        state.handleCanvasHotkey(.cancelPreviewMode)
+        XCTAssertFalse(state.presentation.isPreviewMode)
+        XCTAssertEqual(state.editableScene.layers.count, initialLayerCount)
+
+        // Verify separate Start Recording (⌘⌥⇧N) and End Recording (⌘⌥N) built-in shortcuts
+        let cmd = SoundEffectHotkey.commandBit
+        let opt = SoundEffectHotkey.optionBit
+        let shift = SoundEffectHotkey.shiftBit
+        XCTAssertEqual(
+            AppState.builtInHotkeyConflictDescription(keyCode: 45, modifierMask: opt | shift | cmd),
+            "Start Recording"
+        )
+        XCTAssertEqual(
+            AppState.builtInHotkeyConflictDescription(keyCode: 45, modifierMask: opt | cmd),
+            "End Recording"
+        )
+    }
 }
 
 

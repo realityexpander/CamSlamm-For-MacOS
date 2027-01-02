@@ -52,15 +52,23 @@ private struct CamSlammCommands: Commands {
 
         // Replace macOS File -> Save so ⌘S cleanly triggers Screen Share Mode.
         CommandGroup(replacing: .saveItem) {
-            Button("Start / Stop Recording") {
-                appState.toggleRecording()
+            Button("Start Recording") {
+                appState.startRecording()
             }
             .keyboardShortcut("n", modifiers: [.option, .shift, .command])
+            .disabled(appState.recordingSnapshot.state != .idle)
+
+            Button("End Recording") {
+                appState.endRecording()
+            }
+            .keyboardShortcut("n", modifiers: [.option, .command])
+            .disabled(appState.recordingSnapshot.state == .idle)
 
             Button(appState.recordingSnapshot.state == .paused ? "Resume Recording" : "Pause Recording") {
                 appState.togglePauseRecording()
             }
             .keyboardShortcut("p", modifiers: [.command])
+            .disabled(appState.recordingSnapshot.state == .idle)
 
             Divider()
 

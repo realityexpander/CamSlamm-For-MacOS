@@ -4833,8 +4833,55 @@ public final class RichTextEditorController {
     }
 }
 
+/// Custom NSTextView that paints the layer's background color tightly around the rendered text
+/// (union of all line fragments for multi-line text) rather than filling the entire editor box.
+private final class TightBackgroundTextView: NSTextView {
+    var textBackgroundColor: NSColor? = nil {
+        didSet { needsDisplay = true }
+    }
+    var backgroundCornerRadius: CGFloat = 10 {
+        didSet { needsDisplay = true }
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        guard let bgColor = textBackgroundColor,
+              let lm = layoutManager,
+              let tc = textContainer,
+              let storage = textStorage,
+              storage.length > 0 else { return }
+
+        lm.ensureLayout(for: tc)
+        let glyphRange = lm.glyphRange(for: tc)
+        guard glyphRange.length > 0 else { return }
+
+        var unionRect = NSRect.null
+        lm.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, _, _ in
+            if !usedRect.isEmpty {
+                unionRect = unionRect.isNull ? usedRect : unionRect.union(usedRect)
+            }
+        }
+        guard !unionRect.isNull else { return }
+
+        let origin = textContainerOrigin
+        let padX: CGFloat = 10
+        let padY: CGFloat = 6
+        let boxRect = NSRect(
+            x: unionRect.minX + origin.x - padX,
+            y: unionRect.minY + origin.y - padY,
+            width: unionRect.width + padX * 2,
+            height: unionRect.height + padY * 2
+        )
+        let path = NSBezierPath(roundedRect: boxRect, xRadius: backgroundCornerRadius, yRadius: backgroundCornerRadius)
+        bgColor.setFill()
+        path.fill()
+    }
+}
+
 private struct RichTextEditorView: NSViewRepresentable {
     let initialAttributedString: NSAttributedString
+    let textBackgroundColor: NSColor?
+    let backgroundCornerRadius: CGFloat
     let controller: RichTextEditorController
     let onContentChanged: (String, Data?) -> Void
     let onSelectionChanged: ([NSAttributedString.Key: Any]) -> Void
@@ -4850,7 +4897,7 @@ private struct RichTextEditorView: NSViewRepresentable {
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
 
-        let tv = NSTextView()
+        let tv = TightBackgroundTextView()
         tv.isRichText = true
         tv.allowsUndo = true
         tv.isEditable = true
@@ -4858,11 +4905,13 @@ private struct RichTextEditorView: NSViewRepresentable {
         tv.usesFontPanel = true
         tv.drawsBackground = false
         tv.insertionPointColor = .white
-        tv.textContainerInset = NSSize(width: 12, height: 10)
+        tv.textContainerInset = NSSize(width: 14, height: 10)
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
         tv.autoresizingMask = [.width]
         tv.textContainer?.widthTracksTextView = true
+        tv.textBackgroundColor = textBackgroundColor
+        tv.backgroundCornerRadius = backgroundCornerRadius
         tv.delegate = context.coordinator
 
         tv.textStorage?.setAttributedString(initialAttributedString)
@@ -4877,8 +4926,11 @@ private struct RichTextEditorView: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         context.coordinator.parent = self
-        if let tv = nsView.documentView as? NSTextView {
+        if let tv = nsView.documentView as? TightBackgroundTextView {
             controller.textView = tv
+            tv.textBackgroundColor = textBackgroundColor
+            tv.backgroundCornerRadius = backgroundCornerRadius
+            tv.needsDisplay = true
         }
     }
 
@@ -4893,6 +4945,7 @@ private struct RichTextEditorView: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? NSTextView,
                   let storage = tv.textStorage else { return }
+            tv.needsDisplay = true
             let plain = storage.string
             let rtf = TextLayerRenderer.encodeRTF(from: storage)
             parent.onContentChanged(plain, rtf)
@@ -5300,7 +5353,7 @@ public struct TextSettingsWindowView: View {
                     .help("Show a Photoshop-style white and grey checkerboard behind the text content box")
 
                 ColorPicker(
-                    "Background",
+                    "Color",
                     selection: Binding(
                         get: {
                             Color(nsColor: TextEditorBackdropPreferences.resolvedBackdropNSColor(from: editorBackdropColorHex))
@@ -5348,15 +5401,24 @@ public struct TextSettingsWindowView: View {
                         RoundedRectangle(cornerRadius: 8)
                             .fill(Color(nsColor: TextEditorBackdropPreferences.resolvedBackdropNSColor(from: editorBackdropColorHex)))
                     }
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(previewBgColor)
-                        .padding(8)
+                    let tightBgNSColor: NSColor? = {
+                        guard hasBackgroundBox else { return nil }
+                        let resolved = bgBaseColor.resolve(in: environment)
+                        return NSColor(
+                            srgbRed: CGFloat(resolved.red),
+                            green: CGFloat(resolved.green),
+                            blue: CGFloat(resolved.blue),
+                            alpha: CGFloat(max(0, min(1, bgOpacityPercent / 100.0)))
+                        )
+                    }()
                     RichTextEditorView(
                         initialAttributedString: TextLayerRenderer.makeAttributedString(
                             content: draftContent,
                             style: draftStyle,
                             includeShadow: false
                         ),
+                        textBackgroundColor: tightBgNSColor,
+                        backgroundCornerRadius: draftStyle.isLowerThird ? 6 : 10,
                         controller: controller,
                         onContentChanged: { plain, rtf in
                             guard !isLoadingLayer else { return }
@@ -5369,7 +5431,7 @@ public struct TextSettingsWindowView: View {
                         }
                     )
                     .id(layer.id)
-                    .padding(10)
+                    .padding(6)
                 }
                 .frame(minHeight: 110, maxHeight: .infinity)
                 .overlay(
