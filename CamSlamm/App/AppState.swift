@@ -1046,6 +1046,7 @@ public final class AppState {
             BuiltInEntry(keyCode: 11, mask: shift | cmd, description: "Blank Mode"),
             BuiltInEntry(keyCode: 37, mask: cmd, description: "Camera Mode"),
             BuiltInEntry(keyCode: 1,  mask: cmd, description: "Screen Share Mode"),
+            BuiltInEntry(keyCode: 8,  mask: shift | cmd, description: "Composite Mode"),
             BuiltInEntry(keyCode: 31, mask: cmd, description: "Choose Video File"),
             BuiltInEntry(keyCode: 15, mask: cmd, description: "Play Most Recent Video"),
             BuiltInEntry(keyCode: 15, mask: opt | cmd, description: "Resume Last Video"),
@@ -1063,7 +1064,7 @@ public final class AppState {
             BuiltInEntry(keyCode: 39, mask: cmd, description: "Sound Levels Window"),
             BuiltInEntry(keyCode: 24, mask: cmd, description: "Sound Effects Window"),
             BuiltInEntry(keyCode: 17, mask: cmd, description: "Text Settings Window"),
-            BuiltInEntry(keyCode: 14, mask: shift | cmd, description: "Live Monitor"),
+            BuiltInEntry(keyCode: 14, mask: cmd, description: "Live Monitor Window"),
             BuiltInEntry(keyCode: 4,  mask: ctrl | opt, description: "Hide / Show Window Controls"),
             // Upload Queue shortcuts
             BuiltInEntry(keyCode: 17, mask: shift | cmd, description: "Transcribe & Draft Metadata"),

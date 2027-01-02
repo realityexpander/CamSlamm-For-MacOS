@@ -3701,12 +3701,11 @@ final class Module5WorkspaceTests: XCTestCase {
         let decoded = try JSONDecoder().decode(Scene.self, from: encoded)
         XCTAssertEqual(decoded.primaryMicrophoneDeviceID, "mic-b")
 
-        // Verify Live Monitor built-in shortcut (⌘⇧E, keyCode 14)
+        // Verify Live Monitor Window built-in shortcut (⌘E, keyCode 14 — updated in Build 71)
         let cmd = SoundEffectHotkey.commandBit
-        let shift = SoundEffectHotkey.shiftBit
         XCTAssertEqual(
-            AppState.builtInHotkeyConflictDescription(keyCode: 14, modifierMask: shift | cmd),
-            "Live Monitor"
+            AppState.builtInHotkeyConflictDescription(keyCode: 14, modifierMask: cmd),
+            "Live Monitor Window"
         )
     }
 
@@ -3785,6 +3784,23 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertNotNil(state.layer(withID: sceneA.id, scope: .scene))
         XCTAssertNotNil(state.layer(withID: globalA.id, scope: .global))
         XCTAssertTrue(state.selectedLayerIDs.isEmpty)
+    }
+
+    func testBuild71AppMenuCompositeAndLiveMonitorShortcuts() {
+        let cmd = SoundEffectHotkey.commandBit
+        let shift = SoundEffectHotkey.shiftBit
+
+        XCTAssertEqual(
+            AppState.builtInHotkeyConflictDescription(keyCode: 8, modifierMask: shift | cmd),
+            "Composite Mode"
+        )
+        XCTAssertEqual(
+            AppState.builtInHotkeyConflictDescription(keyCode: 14, modifierMask: cmd),
+            "Live Monitor Window"
+        )
+        XCTAssertNil(
+            AppState.builtInHotkeyConflictDescription(keyCode: 14, modifierMask: shift | cmd)
+        )
     }
 }
 

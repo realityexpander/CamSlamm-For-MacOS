@@ -111,7 +111,7 @@ public struct MainStudioWindowView: View {
                 sourceModeTabButton(title: "Blank", icon: nil, mode: .blank, help: "Blank Mode (⌘⇧B)")
                 sourceModeTabButton(title: "Camera", icon: "video.fill", mode: .camera, help: "Camera Mode (⌘L)")
                 sourceModeTabButton(title: "Screen", icon: "display", mode: .screenShare, help: "Screen Share Mode (⌘S)")
-                sourceModeTabButton(title: "Composite", icon: nil, mode: .videoFile, help: "Composite Mode")
+                sourceModeTabButton(title: "Composite", icon: nil, mode: .videoFile, help: "Composite Mode (⌘⇧C)")
             }
             .padding(2)
             .background(RoundedRectangle(cornerRadius: 7).fill(Color.secondary.opacity(0.16)))
@@ -326,7 +326,7 @@ public struct MainStudioWindowView: View {
                 Image(systemName: "tv")
             }
             .buttonStyle(.bordered)
-            .help("Show Live Monitor (⌘⇧E)")
+            .help("Show Live Monitor Window (⌘E)")
 
             // Upload Queue badge button
             Button {

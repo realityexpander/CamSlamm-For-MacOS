@@ -98,7 +98,7 @@ Bring **easy-to-use, broadcast-reliable live streaming** to CamSlamm with a mini
 
 | Build | Scope | Recommended AI Effort |
 | :--- | :--- | :--- |
-| **Build 69** | **Core RTMP/RTMPS Live Streaming Engine + ABR + Local Co-Recording** (`VTCompressionSession` H.264 + AAC + RTMP/RTMPS publisher, adaptive bitrate degradation/recovery, auto-reconnect, Stream Setup UI & Custom RTMP) | **High** |
-| **Build 70** | **One-Click YouTube Live + Pre-Stream Connection Speed Test** (YouTube Live Broadcast/Stream API integration, live viewer count, 5–8s upload/jitter probe with quality recommendation) | **High** |
-| **Build 71** | **Live Comments Panel & YouTube Chat Overlay Layer** (Live chat polling, scrolling chat layer object, click-to-overlay comment card) | **Medium** |
-| **Build 72** | **Web Widget Layer (Ecamm / OBS HTML/JS Widget Support)** (Transparent offscreen `WKWebView` layer source for remote URLs & local HTML widgets) | **Medium** |
+| **Build 72** | **Core RTMP/RTMPS Live Streaming Engine + ABR + Local Co-Recording** (`VTCompressionSession` H.264 + AAC + RTMP/RTMPS publisher, adaptive bitrate degradation/recovery, auto-reconnect, Stream Setup UI & Custom RTMP) | **High** |
+| **Build 73** | **One-Click YouTube Live + Pre-Stream Connection Speed Test** (YouTube Live Broadcast/Stream API integration, live viewer count, 5–8s upload/jitter probe with quality recommendation) | **High** |
+| **Build 74** | **Live Comments Panel & YouTube Chat Overlay Layer** (Live chat polling, scrolling chat layer object, click-to-overlay comment card) | **Medium** |
+| **Build 75** | **Web Widget Layer (Ecamm / OBS HTML/JS Widget Support)** (Transparent offscreen `WKWebView` layer source for remote URLs & local HTML widgets) | **Medium** |

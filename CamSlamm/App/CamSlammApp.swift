@@ -391,6 +391,9 @@ private struct CamSlammCommands: Commands {
             Button("Screen Share Mode") { appState.setSourceMode(.screenShare) }
                 .keyboardShortcut("s", modifiers: [.command])
 
+            Button("Composite Mode") { appState.setSourceMode(.videoFile) }
+                .keyboardShortcut("c", modifiers: [.shift, .command])
+
             Divider()
 
             Button("Composite → Choose Video File...") { appState.choosePrimaryVideoFile() }
@@ -472,10 +475,10 @@ private struct CamSlammCommands: Commands {
             }
                 .keyboardShortcut("t", modifiers: [.command])
 
-            Button("Live Monitor") {
+            Button("Live Monitor Window") {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.liveMonitor, appState: appState)
             }
-                .keyboardShortcut("e", modifiers: [.shift, .command])
+                .keyboardShortcut("e", modifiers: [.command])
 
             Button("Hide / Show Window Controls") {
                 appState.isChromeHiddenByToggle.toggle()
