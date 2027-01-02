@@ -75,88 +75,105 @@
 <main id="top">
   <header>
     <h1>CamSlamm User Guide</h1>
-    <p class="subtitle">Native macOS multi-camera video recording, live compositing, and YouTube publishing studio.</p>
+    <p class="subtitle">Native macOS live streaming, multi-camera video recording, GPU compositing, and YouTube publishing studio &bull; v0.3 (Build 77).</p>
   </header>
 
   <nav class="toc" aria-label="Table of Contents">
     <h2>Table of Contents</h2>
     <ul>
       <li><a href="#main-window">1. Main Window &amp; Source Modes</a></li>
-      <li><a href="#recording">2. Recording, Still Photos &amp; Preview Mode</a></li>
-      <li><a href="#scenes">3. Scenes, Folders &amp; Transitions</a></li>
-      <li><a href="#compositing">4. Compositing Layers &amp; Sticky Panels</a></li>
-      <li><a href="#text-settings">5. Rich Text &amp; Lower Thirds</a></li>
-      <li><a href="#camera-effects">6. Camera Effects &amp; Green Screen</a></li>
-      <li><a href="#audio">7. Sound Levels, Echo Cancellation &amp; Sound Effects</a></li>
-      <li><a href="#profiles">8. Profiles &amp; Preferences</a></li>
-      <li><a href="#upload-queue">9. Upload Queue, AI Metadata &amp; Thumbnails</a></li>
-      <li><a href="#shortcuts">10. Essential Keyboard Shortcuts</a></li>
+      <li><a href="#recording">2. Recording, Live Monitor &amp; Preview Mode</a></li>
+      <li><a href="#streaming">3. Live Streaming, Live Comments &amp; Web Widgets</a></li>
+      <li><a href="#scenes">4. Scenes, Folders &amp; Transitions</a></li>
+      <li><a href="#compositing">5. Compositing Layers, Alignment &amp; Sticky Panels</a></li>
+      <li><a href="#text-settings">6. Rich Text &amp; Lower Thirds</a></li>
+      <li><a href="#camera-effects">7. Camera Effects &amp; Green Screen</a></li>
+      <li><a href="#audio">8. Sound Levels, Mute Warnings &amp; Sound Effects</a></li>
+      <li><a href="#profiles">9. Profiles &amp; Preferences</a></li>
+      <li><a href="#upload-queue">10. Upload Queue, AI Metadata &amp; Thumbnails</a></li>
+      <li><a href="#shortcuts">11. Essential Keyboard Shortcuts</a></li>
     </ul>
   </nav>
 
   <section id="main-window">
     <h2>1. Main Window &amp; Source Modes</h2>
     <ul>
-      <li><strong>Title Bar:</strong> Shows <code>CamSlamm &bull; &lt;Profile Name&gt;</code>. The Main Window stays open as a single studio workspace.</li>
-      <li><strong>Top-Middle Mode Switcher:</strong> Quickly jump between four clean modes:
+      <li><strong>Title Bar:</strong> Shows <code>CamSlamm &bull; &lt;Profile Name&gt; &bull; &lt;Resolution&gt;</code> (for example, <code>CamSlamm &bull; My Channel &bull; 1080p 30fps</code>). The Main Window stays open as a single studio workspace.</li>
+      <li><strong>Top-Left Scene Selector:</strong> Displays every scene with its assigned keyboard shortcut right-aligned, plus quick actions for <em>Previous Scene</em> (<kbd>&#8984;&#8592;</kbd>), <em>Next Scene</em> (<kbd>&#8984;&#8594;</kbd>), and <em>Last Used Scene</em> (<kbd>&#8984;&#9003;</kbd>).</li>
+      <li><strong>Top-Middle Mode Switcher:</strong> Hover any tab to view its shortcut, or switch from the <strong>Source</strong> menu:
         <ul>
-          <li><strong>Blank:</strong> Solid opaque color canvas (no composite layers). Right-click canvas &rarr; <em>Set Blank Color...</em> to pick any opaque color.</li>
-          <li><strong>Camera:</strong> Clean live camera feed (no composite layers). Double-click to open <em>Camera Switcher</em>; right-click for <em>Show Camera Effects</em> or <em>Show Switcher</em>.</li>
-          <li><strong>Screen:</strong> Clean shared display or window (no composite layers). Right-click to <em>Choose different screen or window...</em> or <em>Stop sharing screen / window</em>.</li>
-          <li><strong>Composite:</strong> Full multi-layer studio canvas with scene layers, global layers, drag-and-drop media, and on-canvas editing.</li>
+          <li><strong>Blank (<kbd>&#8984;&#8679;B</kbd>):</strong> Solid opaque color canvas (no composite layers). Right-click canvas &rarr; <em>Set Blank Color...</em> to pick any opaque color.</li>
+          <li><strong>Camera (<kbd>&#8984;L</kbd>):</strong> Clean live camera feed (no composite layers). Double-click to open <em>Camera Switcher</em>; right-click for <em>Show Camera Effects</em> or <em>Show Switcher</em>.</li>
+          <li><strong>Screen (<kbd>&#8984;S</kbd>):</strong> Clean shared display or window (no composite layers). Right-click to <em>Choose different screen or window...</em> or <em>Stop sharing screen / window</em>.</li>
+          <li><strong>Composite (<kbd>&#8984;&#8679;C</kbd>):</strong> Full multi-layer studio canvas with scene layers, global layers, drag-and-drop media, and on-canvas editing.</li>
         </ul>
       </li>
-      <li><strong>Canvas Right-Click (Composite Mode):</strong> Access <em>Edit Settings...</em>, <em>Edit Crop</em>, Cut/Copy/Duplicate, Z-order, Lock/Unlock, and <em>Delete</em> (undoable with <kbd>&#8984;Z</kbd>).</li>
+      <li><strong>Canvas Right-Click (Composite Mode):</strong> Access <em>Edit Layer</em>, <em>Edit Settings</em>, <em>Edit Size</em>, <em>Edit Crop</em>, Cut/Copy/Paste/Duplicate, Z-order, Lock/Unlock, <em>Hide Layer</em> (<kbd>&#8984;&#8679;H</kbd>), and <em>Delete</em> (undoable with <kbd>&#8984;Z</kbd>), all showing their assigned shortcuts.</li>
     </ul>
     <a class="back-top" href="#top">&uarr; Back to top</a>
   </section>
 
   <section id="recording">
-    <h2>2. Recording, Still Photos &amp; Preview Mode</h2>
+    <h2>2. Recording, Live Monitor &amp; Preview Mode</h2>
     <ul>
-      <li><strong>Start / Stop Recording:</strong> Click <em>Record</em> or press <kbd>&#8984;&#8997;&#8679;N</kbd>. Pause/Resume with <kbd>&#8984;P</kbd>. Recordings save locally as crash-safe fragmented <code>.mov</code> or <code>.mp4</code> files (1080p30, 1080p60, 4K30, or 9:16 Vertical YouTube Shorts at 30/60fps).</li>
+      <li><strong>Start, Pause &amp; End Recording:</strong> Click <em>Record</em> or press <kbd>&#8984;&#8997;&#8679;N</kbd> to start. While recording, the button switches to <em>Pause</em> (<kbd>&#8984;P</kbd>) alongside a dedicated <em>End Recording</em> button (<kbd>&#8984;&#8997;N</kbd>). Recordings save locally as crash-safe fragmented <code>.mov</code> or <code>.mp4</code> files (1080p30, 1080p60, 4K30, or 9:16 Vertical YouTube Shorts at 30/60fps).</li>
       <li><strong>Save Still Photo Frame (<kbd>&#8984;&#8679;G</kbd>):</strong> Exports a PNG snapshot named <code>CamSlamm_Frame_&lt;Profile_Name&gt;.png</code>.</li>
-      <li><strong>Preview Mode (<kbd>&#8984;&#9166;</kbd>):</strong> Stage scene and layer edits safely while recording live. Press <kbd>&#9166;</kbd> to <em>Publish</em> live, or <kbd>&#8984;-esc</kbd> to <em>Cancel Edits</em>.</li>
+      <li><strong>Preview Mode (<kbd>&#8984;&#9166;</kbd>):</strong> Stage scene and layer edits safely while recording or streaming live. Press <kbd>&#8984;&#9166;</kbd> to <em>Publish Live</em>, or <kbd>&#8984;-esc</kbd> to revert all edits.</li>
+      <li><strong>Live Monitor (<kbd>&#8984;E</kbd>):</strong> Open from the bottom-right TV button or <em>Window &rarr; Live Monitor Window</em>. Locked strictly to the published/live feed being recorded or streamed (edits in Preview Mode are hidden here), resizable down to 320 px wide with locked aspect ratio, with a <em>Cue Preview Audio to Headphones</em> toggle and live status/mute warning indicators.</li>
+    </ul>
+    <a class="back-top" href="#top">&uarr; Back to top</a>
+  </section>
+
+  <section id="streaming">
+    <h2>3. Live Streaming, Live Comments &amp; Web Widgets</h2>
+    <ul>
+      <li><strong>Go Live (<kbd>&#8984;&#8997;&#8679;L</kbd>) &amp; End Stream (<kbd>&#8984;&#8997;L</kbd>):</strong> Stream live via native RTMP/RTMPS to <strong>YouTube Live</strong> (one-click broadcast creation with title, privacy, and live viewer count) or any <strong>Custom RTMP/RTMPS</strong> server (stream key stored securely in macOS Keychain). Optionally co-record locally while streaming.</li>
+      <li><strong>Connection Speed Test (<kbd>&#8984;&#8997;T</kbd>):</strong> Open from <em>Stream &rarr; Test Connection...</em> or the Stream Setup sheet to measure upload bandwidth and receive a recommended resolution, frame rate, and bitrate tier before going live.</li>
+      <li><strong>Adaptive Bitrate (ABR) &amp; Health Pill:</strong> CamSlamm monitors live ingest throughput, automatically stepping down bitrate during congestion and recovering when bandwidth stabilizes. A live status pill in the Main Window shows stream health, bitrate, dropped frames, duration, and viewer count.</li>
+      <li><strong>Live Comments (<kbd>&#8984;&#8997;C</kbd>):</strong> Open <em>Window &rarr; Live Comments Window</em> to view live YouTube chat (including Host/Mod/Member badges and Super Chats). Add a <strong>Scrolling Live Chat</strong> layer in Compositing, or click any comment in the panel to pop it onto the live canvas as a lower-third highlight card.</li>
+      <li><strong>Web Widgets (Ecamm Live / OBS Compatible):</strong> Add a <em>Web Widget</em> layer in Compositing to render transparent HTML/JS overlays from remote URLs (StreamElements, Streamlabs, etc.) or local <code>.html</code> files, with configurable viewport size, refresh rate (1&ndash;30 fps), transparent background, and custom CSS.</li>
     </ul>
     <a class="back-top" href="#top">&uarr; Back to top</a>
   </section>
 
   <section id="scenes">
-    <h2>3. Scenes, Folders &amp; Transitions</h2>
+    <h2>4. Scenes, Folders &amp; Transitions</h2>
     <ul>
       <li><strong>Scenes Panel (<kbd>&#8984;&#8997;[</kbd>):</strong> Create scenes (<kbd>&#8984;B</kbd>), duplicate (<kbd>&#8984;D</kbd>), organize into folders, drag-to-reorder, or <strong>Option-drag</strong> to copy.</li>
       <li><strong>Unique Naming &amp; Multi-Select:</strong> Right-click &rarr; <em>Rename Scene...</em> for unique scene names. Use <kbd>&#8984;</kbd>-click or <kbd>&#8679;</kbd>-click to multi-select scenes, then drag onto the Trash icon to delete immediately (undoable with <kbd>&#8984;Z</kbd>).</li>
-      <li><strong>Hotkeys &amp; Transitions:</strong> New scenes auto-assign <kbd>&#8984;&#8997;1</kbd>&ndash;<kbd>&#8984;&#8997;0</kbd>; click <kbd>&#8984;</kbd> on any row to customize. Double-click any scene to open the resizable sticky <strong>Scene Transitions</strong> panel (Cut, Cross Dissolve, Fade, Slide with live A/B preview).</li>
-      <li><strong>Scene Files:</strong> Use the bottom file menu or right-click menu to <em>Save Selected Scene(s) as File(s)&hellip;</em>, <em>Load Scene File(s)...</em>, or <em>Save All Scenes as Files...</em>.</li>
+      <li><strong>Hotkeys &amp; Transitions:</strong> New scenes auto-assign <kbd>&#8984;&#8997;1</kbd>&ndash;<kbd>&#8984;&#8997;0</kbd>; click <kbd>&#8984;</kbd> on any row to customize (press <kbd>esc</kbd> or <em>Cancel</em> to revert). Double-click any scene to open the resizable sticky <strong>Scene Transitions</strong> panel (Cut, Cross Dissolve, Fade, Slide with live scrubbable preview).</li>
+      <li><strong>Scene Files:</strong> Use the <em>Scene</em> menu or right-click menu to <em>Save Current Scene to File...</em>, <em>Open Scene from File...</em>, <em>Save All Scenes to File...</em>, or <em>Open Scenes from File...</em>.</li>
     </ul>
     <a class="back-top" href="#top">&uarr; Back to top</a>
   </section>
 
   <section id="compositing">
-    <h2>4. Compositing Layers &amp; Sticky Panels</h2>
+    <h2>5. Compositing Layers, Alignment &amp; Sticky Panels</h2>
     <ul>
-      <li><strong>Compositing Panel (<kbd>&#8984;&#8997;]</kbd>):</strong> Manage <em>Show in Current Scene</em> and <em>Show in All Scenes</em> layers (Cameras, Desktops/Windows, Images, Animated GIFs, Movies, Rich Text, Rectangles, and Circles/Ovals).</li>
+      <li><strong>Compositing Panel (<kbd>&#8984;&#8997;]</kbd>):</strong> Manage <em>Show in Current Scene</em> and <em>Show in All Scenes</em> layers (Cameras, Desktops/Windows, Images, Animated GIFs, Movies, Rich Text, Shapes, Live Chat, and Web Widgets).</li>
+      <li><strong>Cross-Scope Multi-Select &amp; Selection Handles:</strong> Click selects a single layer; <kbd>&#8679;</kbd>-click toggles layers across both <em>Show in Current Scene</em> (solid green circle handles) and <em>Show in All Scenes</em> (hollow green handles filled with black). Handles and edges take click priority over intersecting layers; press <kbd>esc</kbd> to deselect all layers. Dragging, resizing, cropping, or nudging moves all selected unlocked layers together.</li>
+      <li><strong>Off-Canvas Placement &amp; Alignment Hint Lines:</strong> Layer edges can be placed freely outside the recordable canvas. While dragging, solid yellow lines mark the center of the recordable area and 50% transparent dashed lines mark matching centers of other visible layers. While resizing or cropping handles/edges, 50% transparent dashed lines highlight all matching peer centers and edges (respecting cropped bounds and multi-select).</li>
       <li><strong>Drag, Ordering &amp; Playback:</strong> Drag layers to reorder or drop onto the Trash icon to delete (undoable). Move selected layer(s) Up/Down (<kbd>&#8984;[</kbd> / <kbd>&#8984;]</kbd>), Send to Front/Back (<kbd>&#8984;&#8679;[</kbd> / <kbd>&#8984;&#8679;]</kbd>), or Hide/Show (<kbd>&#8984;&#8679;H</kbd>). Movies and GIFs include inline Play/Pause/Stop controls and playback hotkeys.</li>
-      <li><strong>Crop &amp; Size:</strong> Right-click a layer &rarr; <em>Edit Size</em> or <em>Edit Crop</em> (or hold <kbd>&#8984;&#8997;</kbd> while dragging any handle for instant crop), or edit numeric values in Inspect and the sticky <strong>Crop</strong> / <strong>Size &amp; Position</strong> panels.</li>
+      <li><strong>Crop &amp; Size &amp; Position:</strong> Right-click a layer &rarr; <em>Edit Size</em> or <em>Edit Crop</em> (or hold <kbd>&#8984;&#8997;</kbd> while dragging any handle for instant crop). The <strong>Size &amp; Position</strong> panel includes a <em>Location (Top-Left)</em> box with negative/off-canvas <code>X</code>/<code>Y</code> coordinates, a 4-way nudge cluster (switches live between <code>1px</code> and <code>10px</code> while holding <kbd>&#8679;</kbd>), a <strong>Put Center</strong> button to rescue offscreen layers, and a <em>Size</em> box with <strong>Lock Aspect Ratio</strong> (enabled by default across Top, Left, Bottom, Right, Width, and Height).</li>
       <li><strong>Drop Shadow:</strong> Every non-text layer includes an Inspect <em>Drop Shadow</em> toggle and gear icon opening the sticky <strong>Drop Shadow</strong> panel (Color, Angle, Size/Blur, Offset, Intensity 0&ndash;200%).</li>
-      <li><strong>Layer Transitions &amp; Custom Curves:</strong> Click the translucent icon on any layer row to open the sticky <strong>Layer Transitions</strong> panel with separate <em>In</em> and <em>Out</em> sections (None, Fade, Slide In From / Slide Out To), <code>SS.ss</code> duration, 6 cubic-bezier curves (including Overshoot), live Car-on-black-stage previews, a gear button for the interactive <strong>Custom Cubic-Bezier Curve Editor</strong>, global curve presets (Save/Rename/Delete), and <code>.camslammcurve</code> file import/export.</li>
+      <li><strong>Layer Transitions &amp; Custom Curves:</strong> Click the translucent icon on any layer row to open the sticky <strong>Layer Transitions</strong> panel with separate <em>In</em> and <em>Out</em> sections (None, Fade, Slide In From / Slide Out To), <code>SS.ss</code> duration, 6 cubic-bezier curves (including Overshoot), live Car-on-black-stage previews with a zero-lag scrubbable progress bar, a gear button for the interactive <strong>Custom Cubic-Bezier Curve Editor</strong>, global curve presets (Save/Rename/Delete), and <code>.camslammcurve</code> file import/export.</li>
       <li><strong>Layer Actions:</strong> Click the action icon on any layer row to open the sticky <strong>Layer Actions</strong> panel. Trigger actions on <strong>Option-Click</strong> (Option-clicking on the canvas runs the action without selecting the layer), Scene Opened/Exited, End of In/Out Transition, or End of Movie/GIF Playback. Actions include Option-Click Layer, Hide/Show Layer, Go to Scene, Next/Previous Scene, Pause/Resume Recording, and End Recording.</li>
-      <li><strong>Sticky Panel Controls:</strong> All settings panels (Text, Green Screen, Crop, Size, Movie, Drop Shadow, Layer Transitions, Layer Actions, Scene Transitions) update live and use <kbd>Revert &#8984;R</kbd>, <kbd>Discard - esc</kbd>, and <kbd>Apply &#8679;&#9166;</kbd>, prompting before discarding unapplied edits.</li>
+      <li><strong>Universal Sticky Panel Shortcuts:</strong> All floating editor panels (Text, Green Screen, Crop, Size, Movie, Drop Shadow, Layer Transitions, Layer Actions, Scene Transitions, Camera Effects, and Web Widget Settings) respond directly to <kbd>esc</kbd> (Discard &amp; close), <kbd>&#8679;&#9166;</kbd> (Apply &amp; close), and <kbd>&#8984;R</kbd> (Revert) whenever front-most, and prompt before switching away from unapplied edits.</li>
     </ul>
     <a class="back-top" href="#top">&uarr; Back to top</a>
   </section>
 
   <section id="text-settings">
-    <h2>5. Rich Text &amp; Lower Thirds (<kbd>&#8984;T</kbd>)</h2>
+    <h2>6. Rich Text &amp; Lower Thirds (<kbd>&#8984;T</kbd>)</h2>
     <ul>
       <li>Double-click a text layer (or press <kbd>&#8984;T</kbd>) to open the resizable sticky <strong>Text Settings</strong> panel.</li>
-      <li>Features a WYSIWYG font menu with <kbd>&#9650;</kbd>/<kbd>&#9660;</kbd> wrap-around font steppers, per-selection Size, Bold, Italic, Underline, Strikethrough, Color, Alignment, Line Height, Drop Shadow (Angle, Size, Offset, Intensity), Background Box, and macOS Emoji &amp; Symbols (<kbd>&#8984;&#8963;Space</kbd>).</li>
+      <li>Features a WYSIWYG font menu with <kbd>&#9650;</kbd>/<kbd>&#9660;</kbd> wrap-around font steppers, per-selection Size, Bold, Italic, Underline, Strikethrough, Color, Alignment, Line Height, Drop Shadow (Angle, Size, Offset, Intensity), tight per-text Background Box wrapping across lines, <strong>Background Preview</strong> (Checkerboard toggle or custom preview Color), and macOS Emoji &amp; Symbols (<kbd>&#8984;&#8963;Space</kbd>).</li>
     </ul>
     <a class="back-top" href="#top">&uarr; Back to top</a>
   </section>
 
   <section id="camera-effects">
-    <h2>6. Camera Effects &amp; Green Screen</h2>
+    <h2>7. Camera Effects &amp; Green Screen</h2>
     <ul>
       <li><strong>Camera Effects (<kbd>&#8984;;</kbd>):</strong> Configure Digital Zoom &amp; drag-to-pan preview (<em>Immediate</em> or <em>On Apply</em> mode), Brightness, Temperature, Tint, Saturation, Gamma, Black &amp; White, Sepia, Blur, Mirror, 90&deg; Rotate, and <em>Apply to All Scenes</em>.</li>
       <li><strong>Green Screen (Chroma Key):</strong> Available on Cameras and compositing media layers. Choose <em>Transparent</em> or <em>Blur Background</em>, pick an opaque key color (Green/Blue presets or Eyedropper), adjust Fade Level, Smoothness, Spill Suppression, and optional 1080p30 output cap.</li>
@@ -165,9 +182,10 @@
   </section>
 
   <section id="audio">
-    <h2>7. Sound Levels, Echo Cancellation &amp; Sound Effects</h2>
+    <h2>8. Sound Levels, Mute Warnings &amp; Sound Effects</h2>
     <ul>
-      <li><strong>Sound Levels (<kbd>&#8984;'</kbd>):</strong> Mix multiple USB/Bluetooth microphones and system audio with Green/Yellow/Red master metering, arrow-steppable level fields, and square <code>MUTE</code> toggles.</li>
+      <li><strong>Sound Levels (<kbd>&#8984;'</kbd>):</strong> Mix multiple USB/Bluetooth microphones and system audio with Green/Yellow/Red master metering, arrow-steppable level fields, square <code>MUTE</code> toggles, and a <strong>Primary</strong> selector to designate your primary microphone.</li>
+      <li><strong>Quick Mute &amp; Clickable Warnings:</strong> Toggle <em>Mute / Unmute Master Mix Audio</em> (<kbd>&#8984;&#8997;M</kbd>) or <em>Mute / Unmute Primary Mic Audio</em> (<kbd>&#8984;&#8679;M</kbd>) from the <strong>Camera &amp; Sound</strong> menu. Whenever either is muted, a prominent warning appears in both the Main Window and Live Monitor (clicking the warning opens <em>Sound Levels</em>).</li>
       <li><strong>Echo Cancellation:</strong> Enable per microphone per profile (automatically uses hardware VoiceProcessingIO for single wired mics, or 48 kHz Bluetooth/multi-mic safe software AEC).</li>
       <li><strong>Sound Effects (<kbd>&#8984;=</kbd>):</strong> Organize clips in folders with trim, volume, mute, and custom hotkeys. Stop recent sound effects, active transitions &amp; layer actions with <kbd>&#8984;.</kbd>, or pause/resume sound effects with <kbd>&#8984;&#8997;.</kbd>.</li>
     </ul>
@@ -175,9 +193,9 @@
   </section>
 
   <section id="profiles">
-    <h2>8. Profiles &amp; Preferences</h2>
+    <h2>9. Profiles &amp; Preferences</h2>
     <ul>
-      <li>Each <strong>Profile</strong> stores its own YouTube channel connection, scenes, resolution, recordings folder, per-profile Upload Queue presets, and AI prompt defaults.</li>
+      <li>Each <strong>Profile</strong> stores its own YouTube channel connection, scenes, resolution, recordings folder, live stream settings, per-profile Upload Queue presets, and AI prompt defaults.</li>
       <li>Use <em>File &rarr; Choose Profile...</em> (or Preferences <kbd>&#8984;,</kbd> &rarr; <em>Profiles</em>) to switch profiles, or <em>Save Profile to file...</em> / <em>Open Profile from file...</em> to export and import.</li>
       <li>Check for Mac App Store / TestFlight updates anytime via <em>CamSlamm &rarr; Check for Update...</em> (also checks silently on launch).</li>
     </ul>
@@ -185,26 +203,29 @@
   </section>
 
   <section id="upload-queue">
-    <h2>9. Upload Queue, AI Metadata &amp; Thumbnails</h2>
+    <h2>10. Upload Queue, AI Metadata &amp; Thumbnails</h2>
     <ul>
-      <li><strong>Upload Queue (<kbd>&#8984;&#8679;U</kbd>):</strong> Recordings land here as local drafts&mdash;nothing uploads until you click Upload. Edit Title (100-char counter + presets), Description (YouTube character validator + presets), Category, Tags (presets), Privacy, or <strong>Release at Future Date</strong> (calendar/time or Days/Hours/Minutes offset). Save drafts with <kbd>&#8984;&#8997;S</kbd>.</li>
-      <li><strong>Transcribe &amp; Draft Metadata (<kbd>&#8984;&#8679;T</kbd>):</strong> Runs timestamped on-device speech transcription and drafts Title, Description (with chapters), and Synopsis using your Gemini or OpenAI API key. Click the gear next to the button to inspect, edit, Save/Load draft files, or customize the global metadata prompt.</li>
-      <li><strong>AI Thumbnails:</strong> Use <strong>Auto-Generate AI Thumbnail (<kbd>&#8984;&#8997;G</kbd>)</strong> (with editable per-provider prompt scripts for This Video, Profile, or All Profiles) or <strong>Generate AI Thumbnail (<kbd>&#8984;G</kbd>)</strong> with custom prompts, per-profile presets, and up to 10 reference images.</li>
+      <li><strong>Upload Queue (<kbd>&#8984;&#8679;U</kbd>):</strong> Recordings land here as local drafts&mdash;nothing uploads until you click Upload (<kbd>&#8984;&#9166;</kbd>). Edit Title (100-char counter + presets), Video Content Description (YouTube character validator + presets), Category, Tags (presets), Privacy, or <strong>Release at Future Date</strong>. Every preset menu supports auto-numbering, Rename, and Save/Load as text files. Save drafts with <kbd>&#8984;&#8997;S</kbd>.</li>
+      <li><strong>Transcribe &amp; Draft Metadata (<kbd>&#8984;&#8679;T</kbd>):</strong> Runs timestamped on-device speech transcription and drafts Title, Description (with chapters), and Synopsis using your Gemini or OpenAI API key. Click the gear in the resizable drafts dialog to edit the global metadata prompt.</li>
+      <li><strong>AI Thumbnails:</strong> Use <strong>Auto-Generate AI Thumbnail (<kbd>&#8984;&#8997;G</kbd>)</strong> (resizable dialog with editable per-provider prompt scripts for This Video, Profile, or All Profiles) or <strong>Generate AI Thumbnail (<kbd>&#8984;G</kbd>)</strong> with custom prompts, per-profile presets, 1&ndash;5 variations, and up to 10 reference images.</li>
     </ul>
     <a class="back-top" href="#top">&uarr; Back to top</a>
   </section>
 
   <section id="shortcuts">
-    <h2>10. Essential Keyboard Shortcuts</h2>
+    <h2>11. Essential Keyboard Shortcuts</h2>
     <table>
       <thead><tr><th>Action</th><th>Shortcut</th></tr></thead>
       <tbody>
-        <tr><td>Start / Stop Recording</td><td><kbd>&#8984;&#8997;&#8679;N</kbd></td></tr>
-        <tr><td>Pause / Resume Recording</td><td><kbd>&#8984;P</kbd></td></tr>
-        <tr><td>Preview Mode / Publish / Cancel Edits</td><td><kbd>&#8984;&#9166;</kbd> / <kbd>&#9166;</kbd> / <kbd>&#8984;-esc</kbd></td></tr>
+        <tr><td>Start Recording / Pause-Resume / End Recording</td><td><kbd>&#8984;&#8997;&#8679;N</kbd> / <kbd>&#8984;P</kbd> / <kbd>&#8984;&#8997;N</kbd></td></tr>
+        <tr><td>Go Live / End Stream / Test Connection</td><td><kbd>&#8984;&#8997;&#8679;L</kbd> / <kbd>&#8984;&#8997;L</kbd> / <kbd>&#8984;&#8997;T</kbd></td></tr>
+        <tr><td>Preview Mode &amp; Publish / Cancel Preview Edits</td><td><kbd>&#8984;&#9166;</kbd> / <kbd>&#8984;-esc</kbd></td></tr>
         <tr><td>Save Still Photo Frame</td><td><kbd>&#8984;&#8679;G</kbd></td></tr>
-        <tr><td>Scenes / Compositing / Sound Levels / Sound Effects / Text Settings</td><td><kbd>&#8984;&#8997;[</kbd> / <kbd>&#8984;&#8997;]</kbd> / <kbd>&#8984;'</kbd> / <kbd>&#8984;=</kbd> / <kbd>&#8984;T</kbd></td></tr>
-        <tr><td>Move Layer(s) Up / Down / Front / Back / Hide-Show</td><td><kbd>&#8984;[</kbd> / <kbd>&#8984;]</kbd> / <kbd>&#8984;&#8679;[</kbd> / <kbd>&#8984;&#8679;]</kbd> / <kbd>&#8984;&#8679;H</kbd></td></tr>
+        <tr><td>Source Modes: Blank / Camera / Screen / Composite</td><td><kbd>&#8984;&#8679;B</kbd> / <kbd>&#8984;L</kbd> / <kbd>&#8984;S</kbd> / <kbd>&#8984;&#8679;C</kbd></td></tr>
+        <tr><td>Scenes / Compositing / Live Monitor / Live Comments</td><td><kbd>&#8984;&#8997;[</kbd> / <kbd>&#8984;&#8997;]</kbd> / <kbd>&#8984;E</kbd> / <kbd>&#8984;&#8997;C</kbd></td></tr>
+        <tr><td>Sound Levels / Sound Effects / Text Settings</td><td><kbd>&#8984;'</kbd> / <kbd>&#8984;=</kbd> / <kbd>&#8984;T</kbd></td></tr>
+        <tr><td>Mute-Unmute Master Mix / Primary Mic</td><td><kbd>&#8984;&#8997;M</kbd> / <kbd>&#8984;&#8679;M</kbd></td></tr>
+        <tr><td>Move Layer(s) Up / Down / Front / Back / Hide-Show / Deselect</td><td><kbd>&#8984;[</kbd> / <kbd>&#8984;]</kbd> / <kbd>&#8984;&#8679;[</kbd> / <kbd>&#8984;&#8679;]</kbd> / <kbd>&#8984;&#8679;H</kbd> / <kbd>esc</kbd></td></tr>
         <tr><td>Camera Effects / Camera Switcher / Upload Queue</td><td><kbd>&#8984;;</kbd> / <kbd>&#8984;&#8679;;</kbd> / <kbd>&#8984;&#8679;U</kbd></td></tr>
         <tr><td>Stop Sound Effect, Active Transitions &amp; Layer Actions</td><td><kbd>&#8984;.</kbd></td></tr>
         <tr><td>Sticky Panel: Revert / Discard / Apply</td><td><kbd>&#8984;R</kbd> / <kbd>esc</kbd> / <kbd>&#8679;&#9166;</kbd></td></tr>

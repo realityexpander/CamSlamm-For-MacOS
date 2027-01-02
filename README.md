@@ -1,32 +1,35 @@
 # CamSlamm for YouTube Creators
 
-**[Visit the CamSlamm website](https://realityexpander.github.io/CamSlamm-For-MacOS/index.html)** · [User guide](https://realityexpander.github.io/CamSlamm-For-MacOS/USER_DOCS.html) · [Product & technical specification v4](docs/SPEC_v4.md)
+**[Visit the CamSlamm website](https://realityexpander.github.io/CamSlamm-For-MacOS/index.html)** · [User guide](https://realityexpander.github.io/CamSlamm-For-MacOS/USER_DOCS.html) · [Product & technical specification v5](docs/SPEC_v5.md)
 
-CamSlamm is a native macOS recording studio for YouTube videos and Shorts. Combine cameras, screen captures, microphones, and graphics in one recording. Switch scenes as you present, then review the local draft and decide when to upload it.
+CamSlamm is a native macOS live streaming and video recording studio for YouTube videos, Shorts, and live broadcasts. Combine cameras, screen captures, microphones, web widgets, live chat, and graphics in one GPU-composited feed. Stream live to YouTube or custom RTMP/RTMPS servers, or record locally and decide when to upload from the queue.
 
-**macOS 14 Sonoma or later** · **v0.1.1 (Build 64)** · **7-day free trial, then $7.99/month**
+**macOS 14 Sonoma or later** · **v0.3 (Build 77)** · **7-day free trial, then $7.99/month**
 
-## Record your first video
+## Record or stream your first video
 
-1. **Choose a profile.** Set the recording folder and select landscape or vertical output. Each profile keeps its own scenes, presets, and YouTube channel connection.
-2. **Build a scene.** Start with a camera, screen share, video file, or blank canvas. In **Compositing**, add a second camera or a lower third. Use **Show in All Scenes** for a persistent logo.
-3. **Check Sound Levels.** Select your microphones, adjust each input, and enable system audio if you want to capture a call or demo. Grant macOS permissions as prompted.
-4. **Click Record** (⌘⌥⇧N). Switch scenes as you go. Pause or resume with ⌘P. To adjust layers during a take, enter **Preview Mode** (⌘Return), then press Return to **Publish** the changes to the recording or ⌘Esc to discard them.
-5. **Stop recording** (⌘⌥⇧N). Open the **Upload Queue** (⌘⇧U) to review the local draft, edit its details, and choose visibility or a future release date. Confirm the destination channel before clicking **Upload**.
+1. **Choose a profile.** Set the recording folder and select landscape or vertical output. Each profile keeps its own scenes, presets, stream defaults, and YouTube channel connection.
+2. **Build a scene.** Start with a camera, screen share, blank canvas, or **Composite** mode (⌘⇧C). In **Compositing**, add cameras, movies, images, rich text, YouTube Live Chat, or HTML/JS Web Widgets. Use **Show in All Scenes** for persistent overlays.
+3. **Check Sound Levels.** Select your microphones, designate a **Primary** mic, adjust each input, and enable system audio if you want to capture a call or demo. Mute/unmute the Master Mix (⌘⌥M) or Primary Mic (⌘⇧M) anytime—clickable mute warnings appear in the Main Window and **Live Monitor** (⌘E).
+4. **Record or Go Live.** Click **Record** (⌘⌥⇧N) to record locally, or **Go Live** (⌘⌥⇧L) to stream to YouTube Live or custom RTMP/RTMPS with optional simultaneous local recording and pre-stream speed testing (⌘⌥T). Pause or resume recording with ⌘P and end recording with ⌘⌥N. To adjust layers safely during a take or stream, enter **Preview Mode** (⌘⏎), watch the published feed in **Live Monitor** (⌘E), then press ⌘⏎ to **Publish** live or ⌘-esc to revert.
+5. **Review and upload.** Open the **Upload Queue** (⌘⇧U) to review local drafts, transcribe on-device, draft metadata or AI thumbnails, and choose visibility or a scheduled release date. Confirm the destination channel before clicking **Upload**.
 
-> **Publish** in Preview Mode applies your edits to the studio output. Only **Upload** in the queue sends the recording to YouTube.
+> **Publish** in Preview Mode applies your edits to the live studio output. Only **Upload** in the queue sends a recorded video to YouTube.
 
 ## Inside the studio
 
+- **Live Streaming & YouTube Live.** Stream over native RTMP/RTMPS with Adaptive Bitrate (ABR) that degrades gracefully on poor networks and recovers automatically. Run a quick pre-stream **Connection Speed Test** (⌘⌥T), start one-click **YouTube Live** broadcasts with live viewer counts, and bring viewer chat on screen with **Live Comments** (⌘⌥C) as a scrolling chat layer or click-to-highlight lower-third cards.
+- **Live Monitor.** Keep a locked, resizable **Live Monitor** window (⌘E) showing the exact published feed being recorded or streamed while you stage edits in Preview Mode, with optional preview audio cueing to headphones.
 - **Capture multiple sources.** Combine built-in and USB cameras with display or window capture, including Zoom and Google Meet. Mix multiple microphones, system sound, and movie audio without a virtual audio driver or macOS Aggregate Device.
-- **Control the mix.** Monitor through headphones, adjust gain and mute, and enable echo cancellation per microphone. Trim sound effects, organize them into folders, and trigger them with custom shortcuts.
-- **Reuse scenes.** Organize scenes in folders, assign shortcuts, and import or export scene files. Preview cuts, cross dissolves, fades, and directional slides before applying them.
-- **Design overlays.** Crop, resize, rotate, and stack images, movies, animated GIFs, shapes, and rich text. Add shadows, preview text against a checkerboard, or use chroma key to blur or remove a camera background.
-- **Animate and automate layers.** Give each layer separate entrance and exit transitions. Scrub through the animation and save custom Bézier curves. Layer Actions can switch scenes, toggle overlays, or control recording. For example, set an intro movie to switch to your camera scene when playback ends.
+- **Web Widgets (Ecamm Live / OBS compatible).** Add transparent HTML/JS browser overlays from remote URLs (StreamElements, Streamlabs, etc.) or local `.html` files with configurable viewport resolution, refresh rate, and custom CSS.
+- **Control the mix.** Monitor through headphones, designate a Primary mic, adjust gain and mute, and enable echo cancellation per microphone. Trim sound effects, organize them into folders, and trigger them with custom shortcuts.
+- **Reuse scenes.** Organize scenes in folders, assign shortcuts (displayed right-aligned in the top-left Scene selector), and import or export scene files. Preview cuts, cross dissolves, fades, and directional slides before applying them.
+- **Design overlays with precision.** Multi-select layers across Current Scene and All Scenes (distinguished by solid vs. hollow green handles), place layer edges off-canvas, and align effortlessly with solid canvas-center and 50% dashed peer center/edge hint lines during drag, resize, and crop. Fine-tune coordinates in the **Size & Position** panel (with negative coordinates, Shift `1px`/`10px` nudging, **Put Center**, and aspect ratio lock), add drop shadows, preview text against a checkerboard or custom color, or use chroma key to blur or remove a background.
+- **Animate and automate layers.** Give each layer separate entrance and exit transitions. Scrub through the animation at display refresh rate and save custom Bézier curves. Layer Actions can switch scenes, toggle overlays, or control recording. All floating editor panels support `Esc` to discard and `Shift-Return` to apply.
 
-CamSlamm composites the scene as you record. For timeline editing, open the saved file in your preferred video editor.
+CamSlamm composites the scene in real time as you stream or record. For timeline editing, open the saved file in your preferred video editor.
 
-## Recording formats
+## Recording & streaming formats
 
 | Output | Frame size | Frame rate |
 | --- | --- | --- |
@@ -40,18 +43,18 @@ Record in fragmented MOV by default or choose MP4. Video uses H.264 (default) or
 
 ## From local draft to YouTube
 
-- **Prepare the listing.** Save reusable titles, descriptions, tags, and thumbnail prompts per profile. Edit the draft now or return to it later.
+- **Prepare the listing.** Save reusable titles, descriptions, tags, and thumbnail prompts per profile, or import/export presets as text files. Edit the draft now or return to it later.
 - **Transcribe on your Mac.** Generate a timestamped transcript with Apple speech recognition. CamSlamm uses SpeechAnalyzer on macOS 26 and later and SFSpeechRecognizer on earlier supported versions.
-- **Optionally use Gemini or OpenAI.** Bring your own API key to draft a title, description, and synopsis or generate thumbnail variations. Customize thumbnail prompts by provider, globally, per profile, or for one video. Review the results before uploading.
+- **Optionally use Gemini or OpenAI.** Bring your own API key to draft a title, description, and synopsis (with an editable global metadata prompt) or generate thumbnail variations. Customize thumbnail prompts by provider, globally, per profile, or for one video. Review the results before uploading.
 - **Upload or schedule.** Connect a YouTube channel, including a Brand Account, and start a resumable upload. For a scheduled release, CamSlamm uploads the video as private and tells YouTube when to make it public.
 
-**Privacy.** Capture, compositing, encoding, and transcription run on your Mac. CamSlamm stores API keys and YouTube credentials in macOS Keychain. AI generation sends the relevant inputs to your chosen provider. Uploads go directly to YouTube.
+**Privacy.** Capture, compositing, encoding, and transcription run on your Mac. CamSlamm stores API keys, stream keys, and YouTube credentials in macOS Keychain. AI generation sends the relevant inputs to your chosen provider. Streams and uploads go directly to YouTube or your configured RTMP server.
 
-**Subscription.** Recording, uploading, and AI generation require an active trial or subscription. If it expires, you can still browse your local recordings and use **Reveal in Finder**.
+**Subscription.** Recording, live streaming, uploading, and AI generation require an active trial or subscription. If it expires, you can still browse your local recordings and use **Reveal in Finder**.
 
 ## Build and test
 
-CamSlamm uses Swift 6, SwiftUI, AVFoundation, ScreenCaptureKit, Core Image, Metal, and StoreKit 2. XcodeGen creates the Xcode project from [project.yml](project.yml).
+CamSlamm uses Swift 6, SwiftUI, AVFoundation, ScreenCaptureKit, VideoToolbox, Network.framework, WebKit, Core Image, Metal, and StoreKit 2. XcodeGen creates the Xcode project from [project.yml](project.yml).
 
 ### Local development
 

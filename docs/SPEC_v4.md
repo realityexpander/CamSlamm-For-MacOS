@@ -1,6 +1,7 @@
 # CamSlamm — Product & Technical Specification (v4)
 
-> **Status:** Implemented and shipping through **Build 77 (`v0.3`)** on `main` (CI + App Store Connect release pipeline active).
+> **⚠️ Superseded:** This document has been superseded by [**`docs/SPEC_v5.md`**](SPEC_v5.md) (covering through **Build 77, `v0.3`**). Please refer to `SPEC_v5.md` as the current canonical specification.
+> **Status:** Historical reference through **Build 77 (`v0.3`)**.
 > **Supersedes:** [`docs/SPEC_v3.md`](SPEC_v3.md) (v3), [`docs/SPEC_v2.md`](SPEC_v2.md) (v2), and v1 PDF.
 > **User Guide:** [`docs/USER_DOCS.html`](USER_DOCS.html) (published at `https://realityexpander.github.io/CamSlamm-For-MacOS/USER_DOCS.html`, linked from **Help → CamSlamm Help**).
 > **Updated:** January 1, 2027
