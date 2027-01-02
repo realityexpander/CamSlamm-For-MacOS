@@ -469,6 +469,10 @@ private struct CamSlammCommands: Commands {
             }
                 .keyboardShortcut("t", modifiers: [.command])
 
+            Button("Live Monitor") {
+                FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.liveMonitor, appState: appState)
+            }
+
             Button("Hide / Show Window Controls") {
                 appState.isChromeHiddenByToggle.toggle()
             }

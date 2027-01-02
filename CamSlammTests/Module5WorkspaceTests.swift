@@ -3563,6 +3563,56 @@ final class Module5WorkspaceTests: XCTestCase {
             "End Recording"
         )
     }
+
+    @MainActor
+    func testBuild67LiveMonitorGeometryAndPreviewAudioCueIsolation() throws {
+        // 1. Live Monitor panel is registered as a floating panel
+        XCTAssertTrue(FloatingPanelManager.floatingWindowIDs.contains(CamSlammWindowID.liveMonitor))
+
+        // 2. Resizable down to 320 pt width while retaining 16:9 aspect ratio + header height
+        let minSize = LiveMonitorPanelGeometry.constrainedContentSize(forProposedWidth: 200, outputAspect: 16.0 / 9.0)
+        XCTAssertEqual(minSize.width, 320, accuracy: 0.5)
+        XCTAssertEqual(minSize.height, 180 + LiveMonitorPanelGeometry.headerHeight, accuracy: 0.5)
+
+        let largeSize = LiveMonitorPanelGeometry.constrainedContentSize(forProposedWidth: 640, outputAspect: 16.0 / 9.0)
+        XCTAssertEqual(largeSize.width, 640, accuracy: 0.5)
+        XCTAssertEqual(largeSize.height, 360 + LiveMonitorPanelGeometry.headerHeight, accuracy: 0.5)
+
+        // 3. Preview-only audio never leaks into recorded live master, but cues to headphones when enabled
+        let mixer = AudioMixerEngine()
+        let previewVideoID = UUID()
+        let previewSource = AudioSourceKind.videoFile(layerID: previewVideoID)
+        let samples = [Float](repeating: 0.4, count: 480 * 2)
+
+        try mixer.setPreviewAudioRouting(
+            previewOnlySourceKeys: [previewSource.key],
+            cueToHeadphones: true,
+            startOutputEngine: false
+        )
+        mixer.ingestInterleavedStereo(samples, source: previewSource)
+        let block = mixer.mixNextBlock(frameCount: 480)
+
+        // Recorded live master must remain completely silent
+        let masterPeak = block.interleavedSamples.map { abs($0) }.max() ?? 0
+        XCTAssertEqual(masterPeak, 0, accuracy: 0.0001)
+
+        // Headphone monitor buffer must receive the cued preview audio
+        let monitorOut = mixer.readMonitorBufferForTesting(frameCount: 480)
+        let monitorPeak = monitorOut.map { abs($0) }.max() ?? 0
+        XCTAssertGreaterThan(monitorPeak, 0.25)
+
+        // 4. Disabling cueToHeadphones silences headphone monitor while keeping live master silent
+        try mixer.setPreviewAudioRouting(
+            previewOnlySourceKeys: [previewSource.key],
+            cueToHeadphones: false,
+            startOutputEngine: false
+        )
+        mixer.ingestInterleavedStereo(samples, source: previewSource)
+        let block2 = mixer.mixNextBlock(frameCount: 480)
+        XCTAssertEqual(block2.interleavedSamples.map { abs($0) }.max() ?? 0, 0, accuracy: 0.0001)
+        let monitorOut2 = mixer.readMonitorBufferForTesting(frameCount: 480)
+        XCTAssertEqual(monitorOut2.map { abs($0) }.max() ?? 0, 0, accuracy: 0.0001)
+    }
 }
 
 

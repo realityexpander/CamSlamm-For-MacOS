@@ -259,6 +259,15 @@ public struct MainStudioWindowView: View {
             }
             .menuStyle(.borderedButton)
 
+            // Live Monitor button (SF Symbols "tv") to the left of Queue
+            Button {
+                FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.liveMonitor, appState: appState)
+            } label: {
+                Image(systemName: "tv")
+            }
+            .buttonStyle(.bordered)
+            .help("Show Live Monitor (Published / Live recording feed)")
+
             // Upload Queue badge button
             Button {
                 openWindow(id: CamSlammWindowID.uploadQueue)

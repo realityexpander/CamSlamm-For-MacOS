@@ -11543,5 +11543,170 @@ public struct LayerActionsSettingsWindowView: View {
     }
 }
 
+// MARK: - Live Monitor Panel (Strictly Locked to Published / Live Feed)
+
+public enum LiveMonitorPanelGeometry {
+    public static let minWidth: CGFloat = 320
+    public static let headerHeight: CGFloat = 32
+
+    public static func constrainedContentSize(
+        forProposedWidth width: CGFloat,
+        outputAspect: CGFloat
+    ) -> CGSize {
+        let clampedW = max(minWidth, width.rounded())
+        let safeAspect = max(0.2, outputAspect)
+        let videoH = (clampedW / safeAspect).rounded()
+        return CGSize(width: clampedW, height: videoH + headerHeight)
+    }
+}
+
+public struct LiveMonitorWindowView: View {
+    @Bindable var appState: AppState
+
+    public init(appState: AppState) {
+        self.appState = appState
+    }
+
+    private var feedStatusLabel: String {
+        appState.presentation.isPreviewMode ? "Previewing" : "Published"
+    }
+
+    private var feedStatusIcon: String {
+        appState.presentation.isPreviewMode ? "eye.fill" : "checkmark.circle.fill"
+    }
+
+    private var feedStatusColor: Color {
+        appState.presentation.isPreviewMode ? Color.orange : Color.green
+    }
+
+    private var recordingStatusLabel: String {
+        switch appState.recordingSnapshot.state {
+        case .idle:
+            return "Not Recording"
+        case .recording:
+            return "Recording"
+        case .paused:
+            return "Paused"
+        }
+    }
+
+    private var recordingStatusIcon: String {
+        switch appState.recordingSnapshot.state {
+        case .idle:
+            return "circle"
+        case .recording:
+            return "record.circle.fill"
+        case .paused:
+            return "pause.circle.fill"
+        }
+    }
+
+    private var recordingStatusColor: Color {
+        switch appState.recordingSnapshot.state {
+        case .idle:
+            return Color.secondary
+        case .recording:
+            return Color.red
+        case .paused:
+            return Color.orange
+        }
+    }
+
+    public var body: some View {
+        let outputPx = appState.effectiveOutputResolution.pixelSize
+        let aspect = outputPx.width / max(1, outputPx.height)
+
+        VStack(spacing: 0) {
+            // Top status bar: Previewing / Published • Not Recording / Recording / Paused + Cue Preview audio checkbox
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Image(systemName: feedStatusIcon)
+                        .font(.caption)
+                        .foregroundStyle(feedStatusColor)
+                    Text(feedStatusLabel)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(feedStatusColor)
+                }
+
+                Text("•")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 4) {
+                    Image(systemName: recordingStatusIcon)
+                        .font(.caption)
+                        .foregroundStyle(recordingStatusColor)
+                    Text(recordingStatusLabel)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(recordingStatusColor)
+                }
+
+                Spacer(minLength: 6)
+
+                Toggle(isOn: Binding(
+                    get: { appState.cuePreviewAudioToHeadphones },
+                    set: { appState.setCuePreviewAudioToHeadphones($0) }
+                )) {
+                    Label("Cue Preview audio to headphones", systemImage: "headphones")
+                        .font(.caption2)
+                        .lineLimit(1)
+                }
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .help("Route staged Preview Mode audio to headphones only without affecting the recorded Live feed")
+            }
+            .padding(.horizontal, 10)
+            .frame(height: LiveMonitorPanelGeometry.headerHeight)
+            .background(.bar)
+
+            Divider()
+
+            // Strictly locked Published / Live recording feed (never shows staged Preview edits)
+            ZStack {
+                Color.black
+
+                if !appState.hasLiveMonitorFrame {
+                    if appState.presentation.liveScene.sourceMode == .blank {
+                        Color(nsColor: TextLayerRenderer.parseHexColor(appState.presentation.liveScene.blankColorHex) ?? .black)
+                    } else {
+                        VStack(spacing: 6) {
+                            Image(systemName: "tv")
+                                .font(.title2)
+                                .foregroundStyle(.secondary)
+                            Text(appState.presentation.liveScene.name)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                LivePreviewLayerView(controller: appState.liveMonitorSurfaceController)
+                    .opacity(appState.hasLiveMonitorFrame ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
+            .aspectRatio(aspect, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+        }
+        .frame(minWidth: LiveMonitorPanelGeometry.minWidth)
+        .onAppear {
+            appState.setLiveMonitorActive(true)
+        }
+        .onDisappear {
+            appState.setLiveMonitorActive(false)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            guard let win = notification.object as? NSWindow,
+                  win.identifier?.rawValue == CamSlammWindowID.liveMonitor else { return }
+            appState.setLiveMonitorActive(true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
+            guard let win = notification.object as? NSWindow,
+                  win.identifier?.rawValue == CamSlammWindowID.liveMonitor else { return }
+            appState.setLiveMonitorActive(false)
+        }
+    }
+}
+
 
 

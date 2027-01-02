@@ -112,6 +112,10 @@ public final class AppState {
     public private(set) var hasLivePreviewFrame: Bool = false
     /// Zero-copy `IOSurface` preview controller driving `LivePreviewLayerView`'s `CALayer` directly off the `@Observable` graph.
     @ObservationIgnored public let previewSurfaceController = LivePreviewSurfaceController()
+    /// One-time flag flipped when the first live-monitor frame arrives for `LiveMonitorWindowView`.
+    public private(set) var hasLiveMonitorFrame: Bool = false
+    /// Zero-copy `IOSurface` controller strictly locked to the Published/Live recording feed (`onLiveFrame`).
+    @ObservationIgnored public let liveMonitorSurfaceController = LivePreviewSurfaceController()
     public private(set) var audioSnapshot: AudioMixerSnapshot = .empty
     public private(set) var recordingSnapshot: RecordingStatusSnapshot = .idle
     public var isChromeHiddenByToggle: Bool = false
@@ -131,6 +135,8 @@ public final class AppState {
     public private(set) var screenRecordingGranted: Bool = false
     public var statusBannerMessage: String?
     public var isHeadphoneMonitoringEnabled: Bool = false
+    /// When true during Preview Mode, staged preview-only audio sources are cued to headphones without entering the recorded live mix.
+    public var cuePreviewAudioToHeadphones: Bool = UserDefaults.standard.bool(forKey: "com.camslamm.cuePreviewAudioToHeadphones")
     public var activeSceneSearchText: String = ""
     public var activeOverlaySearchText: String = ""
     public var activeSoundEffectSearchText: String = ""
@@ -200,6 +206,8 @@ public final class AppState {
     @ObservationIgnored private var actionGeneration: UInt64 = 0
     @ObservationIgnored private var pendingActionTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private nonisolated let previewBusy = OSAllocatedUnfairLock<Bool>(initialState: false)
+    @ObservationIgnored private nonisolated let liveMonitorBusy = OSAllocatedUnfairLock<Bool>(initialState: false)
+    @ObservationIgnored private nonisolated let isLiveMonitorActive = OSAllocatedUnfairLock<Bool>(initialState: false)
     public private(set) var executedLayerActionLog: [UUID] = []
     public static let maxLayerActionChainDepth: Int = 8
 
@@ -3613,7 +3621,23 @@ public final class AppState {
     private func wireCallbacks() {
         compositorEngine.setCallbacks(
             onLiveFrame: { [weak self] frame in
-                self?.recordingEngine.appendVideoFrame(frame)
+                guard let self else { return }
+                self.recordingEngine.appendVideoFrame(frame)
+                guard self.isLiveMonitorActive.withLock({ $0 }) else { return }
+                let acquired = self.liveMonitorBusy.withLock { busy -> Bool in
+                    if busy { return false }
+                    busy = true
+                    return true
+                }
+                guard acquired else { return }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.liveMonitorSurfaceController.present(frame)
+                    if !self.hasLiveMonitorFrame {
+                        self.hasLiveMonitorFrame = true
+                    }
+                    self.liveMonitorBusy.withLock { $0 = false }
+                }
             },
             onPreviewFrame: { [weak self] frame in
                 guard let self else { return }
@@ -4038,6 +4062,46 @@ public final class AppState {
             crossDissolve: presentation.activeCrossDissolve
         )
         compositorEngine.updateRenderPlan(plan)
+        syncPreviewAudioCueRouting()
+    }
+
+    public func setLiveMonitorActive(_ active: Bool) {
+        isLiveMonitorActive.withLock { $0 = active }
+    }
+
+    public func setCuePreviewAudioToHeadphones(_ enabled: Bool) {
+        cuePreviewAudioToHeadphones = enabled
+        UserDefaults.standard.set(enabled, forKey: "com.camslamm.cuePreviewAudioToHeadphones")
+        syncPreviewAudioCueRouting()
+    }
+
+    public func syncPreviewAudioCueRouting() {
+        if presentation.isPreviewMode {
+            let liveLayers = presentation.liveScene.layers + (previewLiveGlobalLayers ?? activeProfile.globalLayers)
+            let stagedLayers = editableScene.layers + activeProfile.globalLayers
+            let liveVideoIDs = Set(liveLayers.compactMap { layer -> UUID? in
+                if case .video = layer.sourceType { return layer.id }
+                return nil
+            })
+            let stagedVideoIDs = Set(stagedLayers.compactMap { layer -> UUID? in
+                if case .video = layer.sourceType { return layer.id }
+                return nil
+            })
+            let previewOnlyKeys = Set(
+                stagedVideoIDs.subtracting(liveVideoIDs).map { AudioSourceKind.videoFile(layerID: $0).key }
+            )
+            try? audioMixer.setPreviewAudioRouting(
+                previewOnlySourceKeys: previewOnlyKeys,
+                cueToHeadphones: cuePreviewAudioToHeadphones,
+                startOutputEngine: startHardwareEnabled
+            )
+        } else {
+            try? audioMixer.setPreviewAudioRouting(
+                previewOnlySourceKeys: [],
+                cueToHeadphones: false,
+                startOutputEngine: startHardwareEnabled
+            )
+        }
     }
 
     public func syncHardwareForActiveScene() async {

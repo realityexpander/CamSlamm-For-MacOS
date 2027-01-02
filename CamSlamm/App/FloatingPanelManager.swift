@@ -55,12 +55,14 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
         CamSlammWindowID.dropShadowSettings,
         CamSlammWindowID.layerTransitions,
         CamSlammWindowID.layerActions,
-        CamSlammWindowID.sceneTransitions
+        CamSlammWindowID.sceneTransitions,
+        CamSlammWindowID.liveMonitor
     ]
 
     private var panels: [String: NonEscClosablePanel] = [:]
     private var shouldCloseHandlers: [String: @MainActor () -> Bool] = [:]
     private var keyDownHandlers: [String: @MainActor (NSEvent) -> Bool] = [:]
+    private weak var liveMonitorAppState: AppState?
 
     private override init() {
         super.init()
@@ -142,7 +144,25 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
         return true
     }
 
+    public func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        guard sender.identifier?.rawValue == CamSlammWindowID.liveMonitor else {
+            return frameSize
+        }
+        let outputPx = liveMonitorAppState?.effectiveOutputResolution.pixelSize ?? CGSize(width: 1920, height: 1080)
+        let aspect = outputPx.width / max(1, outputPx.height)
+        let chromeDeltaH = sender.frame.height - sender.contentLayoutRect.height
+        let contentSize = LiveMonitorPanelGeometry.constrainedContentSize(
+            forProposedWidth: frameSize.width,
+            outputAspect: aspect
+        )
+        return NSSize(width: contentSize.width, height: contentSize.height + chromeDeltaH)
+    }
+
     public func showPanel(id: String, appState: AppState) {
+        if id == CamSlammWindowID.liveMonitor {
+            liveMonitorAppState = appState
+            appState.setLiveMonitorActive(true)
+        }
         if let existing = panels[id] {
             existing.makeKeyAndOrderFront(nil)
             return
@@ -170,6 +190,14 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
         panel.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
         panel.contentViewController = NSHostingController(rootView: descriptor.rootView)
         panel.setContentSize(descriptor.defaultSize)
+        if id == CamSlammWindowID.liveMonitor {
+            let outputPx = appState.effectiveOutputResolution.pixelSize
+            let aspect = outputPx.width / max(1, outputPx.height)
+            panel.contentMinSize = LiveMonitorPanelGeometry.constrainedContentSize(
+                forProposedWidth: LiveMonitorPanelGeometry.minWidth,
+                outputAspect: aspect
+            )
+        }
 
         let autosaveName = "CamSlammFloatingPanel.\(id)"
         if !panel.setFrameUsingName(autosaveName) {
@@ -278,6 +306,15 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
                 title: "Scene Transitions",
                 defaultSize: NSSize(width: 480, height: 500),
                 rootView: AnyView(SceneTransitionsSettingsWindowView(appState: appState))
+            )
+        case CamSlammWindowID.liveMonitor:
+            let outputPx = appState.effectiveOutputResolution.pixelSize
+            let aspect = outputPx.width / max(1, outputPx.height)
+            let defaultSize = LiveMonitorPanelGeometry.constrainedContentSize(forProposedWidth: 480, outputAspect: aspect)
+            return PanelDescriptor(
+                title: "Live Monitor",
+                defaultSize: defaultSize,
+                rootView: AnyView(LiveMonitorWindowView(appState: appState))
             )
         default:
             return nil

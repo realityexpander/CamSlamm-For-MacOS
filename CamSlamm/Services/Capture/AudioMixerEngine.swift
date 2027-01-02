@@ -251,6 +251,8 @@ public final class AudioMixerEngine: Sendable {
         var monitorEngine: AVAudioEngine?
         var monitorRingBuffer = AudioRingBuffer()
         var isMonitoringEnabled: Bool = false
+        var previewOnlySourceKeys: Set<String> = []
+        var isPreviewCueToHeadphonesEnabled: Bool = false
         var onMixedAudioBlock: (@Sendable (MixedAudioBlock) -> Void)?
         var onSnapshotUpdated: (@Sendable (AudioMixerSnapshot) -> Void)?
         var latestSnapshot: AudioMixerSnapshot = .empty
@@ -406,12 +408,24 @@ public final class AudioMixerEngine: Sendable {
         var unmutedMicEnergySum: Float = 0
         var hasUnmutedMic = false
 
-        let slotSnapshots: [(slot: ChannelSlot, gain: Float, isMuted: Bool, useSoftwareAEC: Bool)] = state.withLock { st in
-            st.channels.values.map { ($0, $0.gain, $0.isMuted, $0.softwareEchoCancellationEnabled) }
+        let (slotSnapshots, previewOnlyKeys, cuePreviewToHeadphones): (
+            [(slot: ChannelSlot, gain: Float, isMuted: Bool, useSoftwareAEC: Bool)],
+            Set<String>,
+            Bool
+        ) = state.withLock { st in
+            (
+                st.channels.values.map { ($0, $0.gain, $0.isMuted, $0.softwareEchoCancellationEnabled) },
+                st.previewOnlySourceKeys,
+                st.isPreviewCueToHeadphonesEnabled
+            )
         }
+        let hasPreviewCue = cuePreviewToHeadphones && !previewOnlyKeys.isEmpty
+        var previewCue = hasPreviewCue ? [Float](repeating: 0, count: sampleCount) : []
 
         // Pass 1: Mix non-microphone playback sources (System Audio, Video Layers, Sound Effects)
         // and build the digital far-end reference signal for Software Reference AEC.
+        // Sources in `previewOnlyKeys` are NEVER added to `master` (recorded live feed);
+        // they are optionally routed only to the headphone `previewCue` bus.
         for item in slotSnapshots {
             if case .microphone = item.slot.kind { continue }
             let slot = item.slot
@@ -420,20 +434,27 @@ public final class AudioMixerEngine: Sendable {
             let effectiveGain: Float = item.isMuted ? 0.0 : item.gain
             var sumSquares: Float = 0
             var peakAbs: Float = 0
+            let isPreviewOnly = previewOnlyKeys.contains(slot.kind.key)
 
             for i in 0..<sampleCount {
                 let sample = slot.scratch[i] * effectiveGain
                 let absVal = abs(sample)
                 if absVal > peakAbs { peakAbs = absVal }
                 sumSquares += sample * sample
-                master[i] += sample
-                farEndReference[i] += sample
+                if isPreviewOnly {
+                    if hasPreviewCue {
+                        previewCue[i] += sample
+                    }
+                } else {
+                    master[i] += sample
+                    farEndReference[i] += sample
+                }
             }
 
             let rms = sqrtf(sumSquares / Float(max(1, sampleCount)))
             sourceLevels[slot.kind.key] = AudioMeterLevel.fromLinear(rms: rms, peak: peakAbs)
 
-            if case .systemAudio = slot.kind, !item.isMuted {
+            if !isPreviewOnly, case .systemAudio = slot.kind, !item.isMuted {
                 systemActive = true
                 systemEnergySum += sumSquares
             }
@@ -509,7 +530,7 @@ public final class AudioMixerEngine: Sendable {
             feedbackStatus: feedbackStatus
         )
 
-        let (callback, snapshotCallback, shouldMonitor, monitorBuffer) = state.withLock { st in
+        let (callback, snapshotCallback, shouldMonitorLive, monitorBuffer) = state.withLock { st in
             st.latestSnapshot = AudioMixerSnapshot(
                 masterLevel: masterLevel,
                 sourceLevels: finalSourceLevels,
@@ -518,8 +539,20 @@ public final class AudioMixerEngine: Sendable {
             return (st.onMixedAudioBlock, st.onSnapshotUpdated, st.isMonitoringEnabled, st.monitorRingBuffer)
         }
 
-        if shouldMonitor {
+        if shouldMonitorLive && hasPreviewCue {
+            var blended = [Float](repeating: 0, count: sampleCount)
+            for i in 0..<sampleCount {
+                blended[i] = softLimit(master[i] + previewCue[i])
+            }
+            monitorBuffer.write(interleavedStereo: blended, hostTimeSeconds: CMTimeGetSeconds(hostTime))
+        } else if shouldMonitorLive {
             monitorBuffer.write(interleavedStereo: master, hostTimeSeconds: CMTimeGetSeconds(hostTime))
+        } else if hasPreviewCue {
+            var cuedOnly = [Float](repeating: 0, count: sampleCount)
+            for i in 0..<sampleCount {
+                cuedOnly[i] = softLimit(previewCue[i])
+            }
+            monitorBuffer.write(interleavedStereo: cuedOnly, hostTimeSeconds: CMTimeGetSeconds(hostTime))
         }
 
         callback?(block)
@@ -564,24 +597,56 @@ public final class AudioMixerEngine: Sendable {
     /// Enables optional headphone monitoring through `AVAudioEngine` (output only; capture stays per-device).
     public func setHeadphoneMonitoring(enabled: Bool, assumeHeadphonesConnected: Bool = true) throws {
         feedbackDetector.setHeadphonelessMonitoringEnabled(enabled && !assumeHeadphonesConnected)
+        state.withLock { st in
+            st.isMonitoringEnabled = enabled
+        }
+        try syncMonitorEngineOutput()
+    }
 
-        if !enabled {
-            let engineToStop: AVAudioEngine? = state.withLockUnchecked { st in
-                st.isMonitoringEnabled = false
+    /// Configures which audio sources belong exclusively to Preview Mode (never mixed into the recorded live feed)
+    /// and whether those preview-only sources should be cued to headphones.
+    public func setPreviewAudioRouting(
+        previewOnlySourceKeys: Set<String>,
+        cueToHeadphones: Bool,
+        startOutputEngine: Bool = true
+    ) throws {
+        state.withLock { st in
+            st.previewOnlySourceKeys = previewOnlySourceKeys
+            st.isPreviewCueToHeadphonesEnabled = cueToHeadphones
+        }
+        if startOutputEngine {
+            try syncMonitorEngineOutput()
+        }
+    }
+
+    /// Reads interleaved stereo samples currently queued in the headphone monitor buffer (for unit testing).
+    public func readMonitorBufferForTesting(frameCount: Int) -> [Float] {
+        let monitorBuffer = state.withLock { $0.monitorRingBuffer }
+        var out = [Float](repeating: 0, count: frameCount * AudioCanonicalFormat.channelCount)
+        _ = monitorBuffer.read(frameCount: frameCount, into: &out)
+        return out
+    }
+
+    private func syncMonitorEngineOutput() throws {
+        let (needsOutput, alreadyRunning, engineToStop, monitorBuffer) = state.withLockUnchecked { st -> (Bool, Bool, AVAudioEngine?, AudioRingBuffer) in
+            let needs = st.isMonitoringEnabled || (st.isPreviewCueToHeadphonesEnabled && !st.previewOnlySourceKeys.isEmpty)
+            if !needs {
                 let eng = st.monitorEngine
                 st.monitorEngine = nil
                 st.monitorRingBuffer.reset()
-                return eng
+                return (false, false, eng, st.monitorRingBuffer)
             }
-            engineToStop?.stop()
-            return
+            if st.monitorEngine != nil {
+                return (true, true, nil, st.monitorRingBuffer)
+            }
+            st.monitorRingBuffer.reset()
+            return (true, false, nil, st.monitorRingBuffer)
         }
 
-        let monitorBuffer = state.withLock { st -> AudioRingBuffer in
-            st.monitorRingBuffer.reset()
-            st.isMonitoringEnabled = true
-            return st.monitorRingBuffer
+        if let engineToStop {
+            engineToStop.stop()
         }
+        guard needsOutput, !alreadyRunning else { return }
 
         guard let format = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
