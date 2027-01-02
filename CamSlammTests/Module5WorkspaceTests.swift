@@ -3709,6 +3709,83 @@ final class Module5WorkspaceTests: XCTestCase {
             "Live Monitor"
         )
     }
+
+    @MainActor
+    func testBuild70CrossScopeMultiSelectionZOrderNudgeHideAndDelete() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("camslamm_build70_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        state.setSourceMode(.videoFile)
+
+        // Create 2 Current Scene layers (sceneA on top, sceneB behind) and 2 All Scenes layers (globalA on top, globalB behind)
+        state.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
+        var sceneB = state.selectedLayer!
+        sceneB.name = "Scene B"
+        sceneB.frame = CGRect(x: 0.10, y: 0.10, width: 0.20, height: 0.20)
+        state.updateLayer(sceneB, scope: .scene, persist: false)
+
+        state.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
+        var sceneA = state.selectedLayer!
+        sceneA.name = "Scene A"
+        sceneA.frame = CGRect(x: 0.30, y: 0.10, width: 0.20, height: 0.20)
+        state.updateLayer(sceneA, scope: .scene, persist: false)
+
+        state.addShapeOverlay(scope: .global, shapeKind: .rectangle)
+        var globalB = state.selectedLayer!
+        globalB.name = "Global B"
+        globalB.frame = CGRect(x: 0.10, y: 0.40, width: 0.20, height: 0.20)
+        state.updateLayer(globalB, scope: .global, persist: false)
+
+        state.addShapeOverlay(scope: .global, shapeKind: .rectangle)
+        var globalA = state.selectedLayer!
+        globalA.name = "Global A"
+        globalA.frame = CGRect(x: 0.30, y: 0.40, width: 0.20, height: 0.20)
+        state.updateLayer(globalA, scope: .global, persist: false)
+
+        // 1. Cross-scope Shift-click selects sceneB (.scene) AND globalB (.global) simultaneously
+        state.handleCanvasLayerClick(id: sceneB.id, scope: .scene, commandPressed: false, shiftPressed: false)
+        state.handleCanvasLayerClick(id: globalB.id, scope: .global, commandPressed: false, shiftPressed: true)
+        XCTAssertTrue(state.isLayerSelected(sceneB.id, scope: .scene))
+        XCTAssertTrue(state.isLayerSelected(globalB.id, scope: .global))
+        XCTAssertEqual(state.selectedLayerIDs, [sceneB.id, globalB.id])
+
+        // 2. Send to Front stays within each layer's respective section
+        state.sendSelectedLayersToFront()
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).first?.id, sceneB.id)
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .global).first?.id, globalB.id)
+
+        // 3. Move Down stays within each layer's respective section
+        state.moveSelectedLayersDown()
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .scene).last?.id, sceneB.id)
+        XCTAssertEqual(state.layersInDisplayOrder(scope: .global).last?.id, globalB.id)
+
+        // 4. Nudge moves BOTH selected layers across both scopes by the same delta
+        state.nudgeSelectedOverlay(dx: 0.05, dy: 0.04)
+        let nudgedSceneB = state.layer(withID: sceneB.id, scope: .scene)!
+        let nudgedGlobalB = state.layer(withID: globalB.id, scope: .global)!
+        XCTAssertEqual(nudgedSceneB.frame.origin.x, 0.15, accuracy: 0.0001)
+        XCTAssertEqual(nudgedSceneB.frame.origin.y, 0.14, accuracy: 0.0001)
+        XCTAssertEqual(nudgedGlobalB.frame.origin.x, 0.15, accuracy: 0.0001)
+        XCTAssertEqual(nudgedGlobalB.frame.origin.y, 0.44, accuracy: 0.0001)
+
+        // 5. Toggle hide hides both layers across both scopes, then restores both
+        state.toggleHideSelectedLayers()
+        XCTAssertFalse(state.layer(withID: sceneB.id, scope: .scene)!.isVisible)
+        XCTAssertFalse(state.layer(withID: globalB.id, scope: .global)!.isVisible)
+        state.toggleHideSelectedLayers()
+        XCTAssertTrue(state.layer(withID: sceneB.id, scope: .scene)!.isVisible)
+        XCTAssertTrue(state.layer(withID: globalB.id, scope: .global)!.isVisible)
+
+        // 6. Delete removes both selected layers from their respective scopes while leaving others intact
+        state.deleteSelectedLayer()
+        XCTAssertNil(state.layer(withID: sceneB.id, scope: .scene))
+        XCTAssertNil(state.layer(withID: globalB.id, scope: .global))
+        XCTAssertNotNil(state.layer(withID: sceneA.id, scope: .scene))
+        XCTAssertNotNil(state.layer(withID: globalA.id, scope: .global))
+        XCTAssertTrue(state.selectedLayerIDs.isEmpty)
+    }
 }
 
 

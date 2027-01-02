@@ -58,11 +58,13 @@ public final class AppState {
             isSyncingSelection = true
             defer { isSyncingSelection = false }
             if let id = selectedLayerID {
-                if !selectedLayerIDs.contains(id) {
+                if selectedLayerScopesByID[id] == nil {
+                    selectedLayerScopesByID = [id: selectedLayerScope]
                     selectedLayerIDs = [id]
                     selectionAnchorLayerID = id
                 }
             } else {
+                selectedLayerScopesByID = [:]
                 selectedLayerIDs = []
                 selectionAnchorLayerID = nil
             }
@@ -73,8 +75,17 @@ public final class AppState {
         }
     }
     public var selectedLayerIDs: Set<UUID> = []
+    /// Per-layer scope mapping enabling cross-scope multi-selection across Current Scene (`.scene`) and All Scenes (`.global`).
+    public var selectedLayerScopesByID: [UUID: OverlayScope] = [:]
     public var selectionAnchorLayerID: UUID?
-    public var selectedLayerScope: OverlayScope = .scene
+    public var selectedLayerScope: OverlayScope = .scene {
+        didSet {
+            guard !isSyncingSelection else { return }
+            if let id = selectedLayerID, selectedLayerScopesByID.count == 1, selectedLayerScopesByID[id] != nil {
+                selectedLayerScopesByID[id] = selectedLayerScope
+            }
+        }
+    }
     public var croppingLayerID: UUID?
     public var croppingLayerScope: OverlayScope?
     public private(set) var cropPreEditSnapshot: LayerCropInsets?
@@ -328,8 +339,18 @@ public final class AppState {
         }
     }
 
+    public var selectedScopedLayersInDisplayOrder: [(layer: VideoLayer, scope: OverlayScope)] {
+        let sceneSelected = layersInDisplayOrder(scope: .scene)
+            .filter { selectedLayerScopesByID[$0.id] == .scene }
+            .map { ($0, OverlayScope.scene) }
+        let globalSelected = layersInDisplayOrder(scope: .global)
+            .filter { selectedLayerScopesByID[$0.id] == .global }
+            .map { ($0, OverlayScope.global) }
+        return selectedLayerScope == .global ? (globalSelected + sceneSelected) : (sceneSelected + globalSelected)
+    }
+
     public var selectedLayersInDisplayOrder: [VideoLayer] {
-        layersInDisplayOrder(scope: selectedLayerScope).filter { selectedLayerIDs.contains($0.id) }
+        selectedScopedLayersInDisplayOrder.map(\.layer)
     }
 
     public func layersInDisplayOrder(scope: OverlayScope) -> [VideoLayer] {
@@ -1956,8 +1977,7 @@ public final class AppState {
             }
             commitEditableSceneIntoProfileIfLive()
         }
-        selectedLayerID = uniqueLayer.id
-        selectedLayerScope = scope
+        setLayerSelection(ids: [uniqueLayer.id], primaryID: uniqueLayer.id, anchorID: uniqueLayer.id, scope: scope)
         syncRenderPlan()
     }
 
@@ -1966,6 +1986,7 @@ public final class AppState {
             exitCropMode(commit: true)
         }
         isSyncingSelection = true
+        selectedLayerScopesByID = [:]
         selectedLayerIDs = []
         selectedLayerID = nil
         selectionAnchorLayerID = nil
@@ -2026,7 +2047,7 @@ public final class AppState {
     }
 
     public func isLayerSelected(_ id: UUID, scope: OverlayScope) -> Bool {
-        selectedLayerScope == scope && selectedLayerIDs.contains(id)
+        selectedLayerScopesByID[id] == scope
     }
 
     public func setLayerSelection(
@@ -2035,28 +2056,62 @@ public final class AppState {
         anchorID: UUID?,
         scope: OverlayScope
     ) {
+        var map: [UUID: OverlayScope] = [:]
+        for id in ids {
+            map[id] = scope
+        }
+        setScopedLayerSelection(
+            scopesByID: map,
+            primaryID: primaryID,
+            primaryScope: scope,
+            anchorID: anchorID
+        )
+    }
+
+    public func setScopedLayerSelection(
+        scopesByID: [UUID: OverlayScope],
+        primaryID: UUID?,
+        primaryScope: OverlayScope?,
+        anchorID: UUID?
+    ) {
         if let cropID = croppingLayerID,
-           (croppingLayerScope != scope || !ids.contains(cropID)) {
+           let cropScope = croppingLayerScope,
+           scopesByID[cropID] != cropScope {
             exitCropMode(commit: true)
         }
         isSyncingSelection = true
-        selectedLayerScope = scope
-        selectedLayerIDs = ids
-        if let primary = primaryID, ids.contains(primary) {
+        selectedLayerScopesByID = scopesByID
+        selectedLayerIDs = Set(scopesByID.keys)
+
+        if let primary = primaryID, let pScope = scopesByID[primary] {
             selectedLayerID = primary
+            selectedLayerScope = pScope
+        } else if let fallbackScope = primaryScope,
+                  let firstInScope = layersInDisplayOrder(scope: fallbackScope).first(where: { scopesByID[$0.id] == fallbackScope }) {
+            selectedLayerID = firstInScope.id
+            selectedLayerScope = fallbackScope
+        } else if let firstScene = layersInDisplayOrder(scope: .scene).first(where: { scopesByID[$0.id] == .scene }) {
+            selectedLayerID = firstScene.id
+            selectedLayerScope = .scene
+        } else if let firstGlobal = layersInDisplayOrder(scope: .global).first(where: { scopesByID[$0.id] == .global }) {
+            selectedLayerID = firstGlobal.id
+            selectedLayerScope = .global
         } else {
-            selectedLayerID = layersInDisplayOrder(scope: scope).first(where: { ids.contains($0.id) })?.id
+            selectedLayerID = nil
+            if let fallbackScope = primaryScope {
+                selectedLayerScope = fallbackScope
+            }
         }
         selectionAnchorLayerID = anchorID
         isSyncingSelection = false
     }
 
-    /// Standard macOS multi-selection rules:
+    /// Standard macOS multi-selection rules with cross-scope support (Build 70):
     /// - Plain click on unselected layer: selects only that layer.
     /// - Plain click on already-selected layer: keeps it selected.
-    /// - Command-click on unselected layer: adds it to selection.
-    /// - Command-click on selected layer: removes it from selection.
-    /// - Shift-click: selects contiguous range from anchor (or first layer if none selected) to clicked layer.
+    /// - Command-click: toggles `(id, scope)` across both Current Scene and All Scenes.
+    /// - Shift-click: extends contiguous range within `scope` (preserving selections in the other scope),
+    ///   or adds `(id, scope)` if the anchor is in the other scope.
     public func handleLayerClick(
         id: UUID,
         scope: OverlayScope,
@@ -2067,50 +2122,69 @@ public final class AppState {
         guard let clickedIndex = ordered.firstIndex(where: { $0.id == id }) else { return }
 
         if shiftPressed {
-            let anchorIndex: Int
-            if selectedLayerScope == scope,
-               let anchorID = selectionAnchorLayerID ?? selectedLayerID,
-               let idx = ordered.firstIndex(where: { $0.id == anchorID }) {
-                anchorIndex = idx
+            var nextMap = selectedLayerScopesByID
+            if let anchorID = selectionAnchorLayerID ?? selectedLayerID,
+               nextMap[anchorID] == scope,
+               let anchorIndex = ordered.firstIndex(where: { $0.id == anchorID }) {
+                let lower = min(anchorIndex, clickedIndex)
+                let upper = max(anchorIndex, clickedIndex)
+                for layer in ordered[lower...upper] {
+                    nextMap[layer.id] = scope
+                }
+                setScopedLayerSelection(
+                    scopesByID: nextMap,
+                    primaryID: id,
+                    primaryScope: scope,
+                    anchorID: ordered[anchorIndex].id
+                )
             } else {
-                anchorIndex = clickedIndex
+                nextMap[id] = scope
+                setScopedLayerSelection(
+                    scopesByID: nextMap,
+                    primaryID: id,
+                    primaryScope: scope,
+                    anchorID: id
+                )
             }
-            let lower = min(anchorIndex, clickedIndex)
-            let upper = max(anchorIndex, clickedIndex)
-            let rangeIDs = Set(ordered[lower...upper].map(\.id))
-            let anchorID = ordered[anchorIndex].id
-            setLayerSelection(ids: rangeIDs, primaryID: id, anchorID: anchorID, scope: scope)
             return
         }
 
         if commandPressed {
-            if selectedLayerScope != scope {
-                setLayerSelection(ids: [id], primaryID: id, anchorID: id, scope: scope)
-                return
-            }
-            var next = selectedLayerIDs
-            if next.contains(id) {
-                next.remove(id)
-                let nextPrimary = ordered.first(where: { next.contains($0.id) })?.id
-                setLayerSelection(ids: next, primaryID: nextPrimary, anchorID: nextPrimary, scope: scope)
+            var nextMap = selectedLayerScopesByID
+            if nextMap[id] == scope {
+                nextMap.removeValue(forKey: id)
+                let nextPrimary = ordered.first(where: { nextMap[$0.id] == scope })?.id ?? nextMap.keys.first
+                let nextScope = nextPrimary.flatMap { nextMap[$0] } ?? scope
+                setScopedLayerSelection(
+                    scopesByID: nextMap,
+                    primaryID: nextPrimary,
+                    primaryScope: nextScope,
+                    anchorID: nextPrimary
+                )
             } else {
-                next.insert(id)
-                setLayerSelection(ids: next, primaryID: id, anchorID: id, scope: scope)
+                nextMap[id] = scope
+                setScopedLayerSelection(
+                    scopesByID: nextMap,
+                    primaryID: id,
+                    primaryScope: scope,
+                    anchorID: id
+                )
             }
             return
         }
 
         // Plain click: clicking an already-selected layer keeps selection unchanged.
-        if selectedLayerScope == scope && selectedLayerIDs.contains(id) {
+        if selectedLayerScopesByID[id] == scope {
             return
         }
 
         setLayerSelection(ids: [id], primaryID: id, anchorID: id, scope: scope)
     }
 
-    /// Main Window canvas click selection rules (Build 68):
+    /// Main Window canvas click selection rules (Build 70 — cross-scope enabled):
     /// - Shift-click (or Command-click) on a selected object: unselects that object.
-    /// - Shift-click (or Command-click) on an unselected object: adds it to the set of selected objects.
+    /// - Shift-click (or Command-click) on an unselected object: adds it to the set of selected objects
+    ///   (even across Current Scene `.scene` and All Scenes `.global`).
     /// - Single unmodified click: deselects all other layers and selects only the clicked object
     ///   (pass `preserveMultiSelectionIfAlreadySelected: true` when starting a multi-object drag).
     public func handleCanvasLayerClick(
@@ -2124,25 +2198,31 @@ public final class AppState {
         guard ordered.contains(where: { $0.id == id }) else { return }
 
         if shiftPressed || commandPressed {
-            if selectedLayerScope != scope {
-                setLayerSelection(ids: [id], primaryID: id, anchorID: id, scope: scope)
-                return
-            }
-            var next = selectedLayerIDs
-            if next.contains(id) {
-                next.remove(id)
-                let nextPrimary = ordered.first(where: { next.contains($0.id) })?.id
-                setLayerSelection(ids: next, primaryID: nextPrimary, anchorID: nextPrimary, scope: scope)
+            var nextMap = selectedLayerScopesByID
+            if nextMap[id] == scope {
+                nextMap.removeValue(forKey: id)
+                let nextPrimary = ordered.first(where: { nextMap[$0.id] == scope })?.id ?? nextMap.keys.first
+                let nextScope = nextPrimary.flatMap { nextMap[$0] } ?? scope
+                setScopedLayerSelection(
+                    scopesByID: nextMap,
+                    primaryID: nextPrimary,
+                    primaryScope: nextScope,
+                    anchorID: nextPrimary
+                )
             } else {
-                next.insert(id)
-                setLayerSelection(ids: next, primaryID: id, anchorID: id, scope: scope)
+                nextMap[id] = scope
+                setScopedLayerSelection(
+                    scopesByID: nextMap,
+                    primaryID: id,
+                    primaryScope: scope,
+                    anchorID: id
+                )
             }
             return
         }
 
         if preserveMultiSelectionIfAlreadySelected,
-           selectedLayerScope == scope,
-           selectedLayerIDs.contains(id) {
+           selectedLayerScopesByID[id] == scope {
             return
         }
 
@@ -2436,31 +2516,53 @@ public final class AppState {
         moveLayers(ids: [id], toDisplayIndex: index + 2, scope: scope)
     }
 
+    private func selectedIDs(in scope: OverlayScope) -> Set<UUID> {
+        Set(selectedLayerScopesByID.compactMap { $0.value == scope ? $0.key : nil })
+    }
+
     public func sendSelectedLayersToFront() {
         guard hasCompositeLayerSelection else { return }
-        moveLayers(ids: selectedLayerIDs, toDisplayIndex: 0, scope: selectedLayerScope)
+        for scope in [OverlayScope.scene, OverlayScope.global] {
+            let ids = selectedIDs(in: scope)
+            if !ids.isEmpty {
+                moveLayers(ids: ids, toDisplayIndex: 0, scope: scope)
+            }
+        }
     }
 
     public func sendSelectedLayersToBack() {
         guard hasCompositeLayerSelection else { return }
-        let count = layersInDisplayOrder(scope: selectedLayerScope).count
-        moveLayers(ids: selectedLayerIDs, toDisplayIndex: count, scope: selectedLayerScope)
+        for scope in [OverlayScope.scene, OverlayScope.global] {
+            let ids = selectedIDs(in: scope)
+            if !ids.isEmpty {
+                let count = layersInDisplayOrder(scope: scope).count
+                moveLayers(ids: ids, toDisplayIndex: count, scope: scope)
+            }
+        }
     }
 
     public func moveSelectedLayersUp() {
         guard hasCompositeLayerSelection else { return }
-        let sorted = layersInDisplayOrder(scope: selectedLayerScope)
-        let indices = sorted.enumerated().compactMap { selectedLayerIDs.contains($0.element.id) ? $0.offset : nil }
-        guard let firstIdx = indices.first, firstIdx > 0 else { return }
-        moveLayers(ids: selectedLayerIDs, toDisplayIndex: firstIdx - 1, scope: selectedLayerScope)
+        for scope in [OverlayScope.scene, OverlayScope.global] {
+            let ids = selectedIDs(in: scope)
+            guard !ids.isEmpty else { continue }
+            let sorted = layersInDisplayOrder(scope: scope)
+            let indices = sorted.enumerated().compactMap { ids.contains($0.element.id) ? $0.offset : nil }
+            guard let firstIdx = indices.first, firstIdx > 0 else { continue }
+            moveLayers(ids: ids, toDisplayIndex: firstIdx - 1, scope: scope)
+        }
     }
 
     public func moveSelectedLayersDown() {
         guard hasCompositeLayerSelection else { return }
-        let sorted = layersInDisplayOrder(scope: selectedLayerScope)
-        let indices = sorted.enumerated().compactMap { selectedLayerIDs.contains($0.element.id) ? $0.offset : nil }
-        guard let lastIdx = indices.last, lastIdx + 1 < sorted.count else { return }
-        moveLayers(ids: selectedLayerIDs, toDisplayIndex: lastIdx + 2, scope: selectedLayerScope)
+        for scope in [OverlayScope.scene, OverlayScope.global] {
+            let ids = selectedIDs(in: scope)
+            guard !ids.isEmpty else { continue }
+            let sorted = layersInDisplayOrder(scope: scope)
+            let indices = sorted.enumerated().compactMap { ids.contains($0.element.id) ? $0.offset : nil }
+            guard let lastIdx = indices.last, lastIdx + 1 < sorted.count else { continue }
+            moveLayers(ids: ids, toDisplayIndex: lastIdx + 2, scope: scope)
+        }
     }
 
     /// Hides the specified layers even if they are locked.
@@ -2476,16 +2578,30 @@ public final class AppState {
         syncRenderPlan()
     }
 
+    /// Hides all currently selected layers across both Current Scene and All Scenes (even if locked).
+    public func hideSelectedLayers() {
+        let targets = selectedScopedLayersInDisplayOrder.filter { $0.layer.isVisible }
+        guard !targets.isEmpty else { return }
+        recordUndoSnapshot()
+        for (idx, item) in targets.enumerated() {
+            var copy = item.layer
+            copy.isVisible = false
+            updateLayer(copy, scope: item.scope, persist: idx == targets.count - 1, allowLockedEdit: true)
+        }
+        syncRenderPlan()
+    }
+
     /// Hides all selected layers if any is visible, or shows them all if every selected layer is hidden (works even on locked layers).
     public func toggleHideSelectedLayers() {
         guard hasCompositeLayerSelection else { return }
-        let targets = selectedLayersInDisplayOrder
+        let targets = selectedScopedLayersInDisplayOrder
         guard !targets.isEmpty else { return }
-        let makeVisible = targets.allSatisfy { !$0.isVisible }
+        let makeVisible = targets.allSatisfy { !$0.layer.isVisible }
         recordUndoSnapshot()
-        for (idx, var layer) in targets.enumerated() {
-            layer.isVisible = makeVisible
-            updateLayer(layer, scope: selectedLayerScope, persist: idx == targets.count - 1, allowLockedEdit: true)
+        for (idx, item) in targets.enumerated() {
+            var copy = item.layer
+            copy.isVisible = makeVisible
+            updateLayer(copy, scope: item.scope, persist: idx == targets.count - 1, allowLockedEdit: true)
         }
         syncRenderPlan()
     }
@@ -2498,52 +2614,67 @@ public final class AppState {
     }
 
     public func duplicateSelectedLayer() {
-        let targets = selectedLayersInDisplayOrder
+        let targets = selectedScopedLayersInDisplayOrder
         guard !targets.isEmpty else { return }
         recordUndoSnapshot()
-        var newIDs: Set<UUID> = []
+        var newScopesByID: [UUID: OverlayScope] = [:]
         var lastID: UUID?
-        for original in targets.reversed() {
-            var copy = original
+        var lastScope: OverlayScope = selectedLayerScope
+        for item in targets.reversed() {
+            var copy = item.layer
             copy.id = UUID()
             copy.name = "\(copy.name) Copy"
             copy.isLocked = false
             copy.frame.origin.x = min(max(0, 1.0 - copy.frame.width), copy.frame.origin.x + 0.03)
             copy.frame.origin.y = min(max(0, 1.0 - copy.frame.height), copy.frame.origin.y + 0.03)
-            copy.zIndex = nextZIndex(in: selectedLayerScope)
+            copy.zIndex = nextZIndex(in: item.scope)
             preloadAssetIfNeeded(for: copy)
-            appendLayer(copy, scope: selectedLayerScope)
-            newIDs.insert(copy.id)
+            appendLayer(copy, scope: item.scope)
+            newScopesByID[copy.id] = item.scope
             lastID = copy.id
+            lastScope = item.scope
         }
-        setLayerSelection(ids: newIDs, primaryID: lastID, anchorID: lastID, scope: selectedLayerScope)
+        setScopedLayerSelection(
+            scopesByID: newScopesByID,
+            primaryID: lastID,
+            primaryScope: lastScope,
+            anchorID: lastID
+        )
     }
 
     public func deleteSelectedLayer() {
-        let unlockedIDs = Set(selectedLayersInDisplayOrder.filter { !$0.isLocked }.map(\.id))
-        guard !unlockedIDs.isEmpty else { return }
+        let unlockedTargets = selectedScopedLayersInDisplayOrder.filter { !$0.layer.isLocked }
+        guard !unlockedTargets.isEmpty else { return }
+        let sceneUnlockedIDs = Set(unlockedTargets.filter { $0.scope == .scene }.map(\.layer.id))
+        let globalUnlockedIDs = Set(unlockedTargets.filter { $0.scope == .global }.map(\.layer.id))
+        let allUnlockedIDs = sceneUnlockedIDs.union(globalUnlockedIDs)
+
         recordUndoSnapshot()
-        switch selectedLayerScope {
-        case .global:
+        if !globalUnlockedIDs.isEmpty {
             var profile = activeProfile
-            profile.globalLayers.removeAll { unlockedIDs.contains($0.id) }
+            profile.globalLayers.removeAll { globalUnlockedIDs.contains($0.id) }
             activeProfile = profile
-        case .scene:
+        }
+        if !sceneUnlockedIDs.isEmpty {
             _ = presentation.updateEditableScene { scene in
-                scene.layers.removeAll { unlockedIDs.contains($0.id) }
+                scene.layers.removeAll { sceneUnlockedIDs.contains($0.id) }
             }
             commitEditableSceneIntoProfileIfLive()
         }
-        for id in unlockedIDs {
+        for id in allUnlockedIDs {
             imageLoader.evict(layerID: id)
             videoLoader.unload(layerID: id)
         }
-        let remaining = selectedLayerIDs.subtracting(unlockedIDs)
+        var remaining = selectedLayerScopesByID
+        for id in allUnlockedIDs {
+            remaining.removeValue(forKey: id)
+        }
         if remaining.isEmpty {
             clearLayerSelection()
         } else {
-            let primary = layersInDisplayOrder(scope: selectedLayerScope).first(where: { remaining.contains($0.id) })?.id
-            setLayerSelection(ids: remaining, primaryID: primary, anchorID: primary, scope: selectedLayerScope)
+            let primary = remaining.keys.first
+            let primaryScope = primary.flatMap { remaining[$0] } ?? selectedLayerScope
+            setScopedLayerSelection(scopesByID: remaining, primaryID: primary, primaryScope: primaryScope, anchorID: primary)
         }
         syncRenderPlan()
         Task { await syncHardwareForActiveScene() }
@@ -2570,14 +2701,16 @@ public final class AppState {
             imageLoader.evict(layerID: id)
             videoLoader.unload(layerID: id)
         }
-        if selectedLayerScope == scope {
-            let remaining = selectedLayerIDs.subtracting(unlockedIDs)
-            if remaining.isEmpty {
-                clearLayerSelection()
-            } else {
-                let primary = layersInDisplayOrder(scope: scope).first(where: { remaining.contains($0.id) })?.id
-                setLayerSelection(ids: remaining, primaryID: primary, anchorID: primary, scope: scope)
-            }
+        var remaining = selectedLayerScopesByID
+        for id in unlockedIDs where remaining[id] == scope {
+            remaining.removeValue(forKey: id)
+        }
+        if remaining.isEmpty {
+            clearLayerSelection()
+        } else {
+            let primary = remaining.keys.first
+            let primaryScope = primary.flatMap { remaining[$0] } ?? selectedLayerScope
+            setScopedLayerSelection(scopesByID: remaining, primaryID: primary, primaryScope: primaryScope, anchorID: primary)
         }
         syncRenderPlan()
         Task { await syncHardwareForActiveScene() }
@@ -2607,31 +2740,54 @@ public final class AppState {
     }
 
     public func nudgeSelectedOverlay(dx: CGFloat, dy: CGFloat) {
-        let targets = selectedLayersInDisplayOrder.filter { !$0.isLocked }
+        let targets = selectedScopedLayersInDisplayOrder.filter { !$0.layer.isLocked }
         guard !targets.isEmpty else { return }
-        for (idx, var layer) in targets.enumerated() {
-            let newX = max(0, min(1.0 - layer.frame.width, layer.frame.origin.x + dx))
-            let newY = max(0, min(1.0 - layer.frame.height, layer.frame.origin.y + dy))
-            layer.frame.origin = CGPoint(x: newX, y: newY)
-            updateLayer(layer, scope: selectedLayerScope, persist: idx == targets.count - 1)
+        for (idx, item) in targets.enumerated() {
+            var copy = item.layer
+            let newX = max(0, min(1.0 - copy.frame.width, copy.frame.origin.x + dx))
+            let newY = max(0, min(1.0 - copy.frame.height, copy.frame.origin.y + dy))
+            copy.frame.origin = CGPoint(x: newX, y: newY)
+            updateLayer(copy, scope: item.scope, persist: idx == targets.count - 1)
         }
     }
 
     public func updateLayerFrames(_ framesByID: [UUID: CGRect], scope: OverlayScope, persist: Bool = false) {
+        let scopesByID = Dictionary(uniqueKeysWithValues: framesByID.keys.map { ($0, scope) })
+        updateScopedLayerFrames(framesByID, scopesByID: scopesByID, persist: persist)
+    }
+
+    public func updateScopedLayerFrames(
+        _ framesByID: [UUID: CGRect],
+        scopesByID: [UUID: OverlayScope],
+        persist: Bool = false
+    ) {
         let entries = Array(framesByID)
         guard !entries.isEmpty else { return }
         for (idx, entry) in entries.enumerated() {
-            guard var layer = layer(withID: entry.key, scope: scope), !layer.isLocked else { continue }
+            guard let scope = scopesByID[entry.key],
+                  var layer = layer(withID: entry.key, scope: scope),
+                  !layer.isLocked else { continue }
             layer.frame = entry.value
             updateLayer(layer, scope: scope, persist: persist && idx == entries.count - 1)
         }
     }
 
     public func updateLayerCrops(_ cropsByID: [UUID: LayerCropInsets], scope: OverlayScope, persist: Bool = false) {
+        let scopesByID = Dictionary(uniqueKeysWithValues: cropsByID.keys.map { ($0, scope) })
+        updateScopedLayerCrops(cropsByID, scopesByID: scopesByID, persist: persist)
+    }
+
+    public func updateScopedLayerCrops(
+        _ cropsByID: [UUID: LayerCropInsets],
+        scopesByID: [UUID: OverlayScope],
+        persist: Bool = false
+    ) {
         let entries = Array(cropsByID)
         guard !entries.isEmpty else { return }
         for (idx, entry) in entries.enumerated() {
-            guard var layer = layer(withID: entry.key, scope: scope), !layer.isLocked else { continue }
+            guard let scope = scopesByID[entry.key],
+                  var layer = layer(withID: entry.key, scope: scope),
+                  !layer.isLocked else { continue }
             layer.cropInsets = entry.value.clamped()
             updateLayer(layer, scope: scope, persist: persist && idx == entries.count - 1)
         }

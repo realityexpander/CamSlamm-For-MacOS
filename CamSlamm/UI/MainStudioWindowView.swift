@@ -536,10 +536,10 @@ private struct LiveCanvasView: View {
                                 clearMainWindowFocus()
                                 appState.recordUndoSnapshot()
                             },
-                            onUpdateFrames: { framesByID, snappedX, snappedY in
+                            onUpdateFrames: { framesByID, scopesByID, snappedX, snappedY in
                                 snapCenterX = snappedX
                                 snapCenterY = snappedY
-                                appState.updateLayerFrames(framesByID, scope: entry.scope, persist: false)
+                                appState.updateScopedLayerFrames(framesByID, scopesByID: scopesByID, persist: false)
                             },
                             onDragEnded: {
                                 snapCenterX = false
@@ -576,11 +576,11 @@ private struct LiveCanvasView: View {
                                 clearMainWindowFocus()
                                 appState.recordUndoSnapshot()
                             },
-                            onUpdateFrames: { framesByID in
-                                appState.updateLayerFrames(framesByID, scope: entry.scope, persist: false)
+                            onUpdateFrames: { framesByID, scopesByID in
+                                appState.updateScopedLayerFrames(framesByID, scopesByID: scopesByID, persist: false)
                             },
-                            onUpdateCrops: { cropsByID in
-                                appState.updateLayerCrops(cropsByID, scope: entry.scope, persist: false)
+                            onUpdateCrops: { cropsByID, scopesByID in
+                                appState.updateScopedLayerCrops(cropsByID, scopesByID: scopesByID, persist: false)
                             },
                             onDragEnded: {
                                 appState.finishLayerDrag()
@@ -1095,10 +1095,11 @@ private struct OverlayBodyBox: View {
     let onSelect: () -> Void
     let onSelectForDrag: () -> Void
     let onDragBegan: () -> Void
-    let onUpdateFrames: ([UUID: CGRect], Bool, Bool) -> Void
+    let onUpdateFrames: ([UUID: CGRect], [UUID: OverlayScope], Bool, Bool) -> Void
     let onDragEnded: () -> Void
 
     @State private var dragStartFramesByID: [UUID: CGRect]? = nil
+    @State private var dragStartScopesByID: [UUID: OverlayScope] = [:]
 
     var body: some View {
         let fullRect = CGRect(
@@ -1134,7 +1135,7 @@ private struct OverlayBodyBox: View {
                         .strokeBorder(
                             isCropping
                                 ? Color.yellow
-                                : (isSelected ? (layer.isLocked ? Color.orange : Color.accentColor) : Color.white.opacity(0.25)),
+                                : (isSelected ? (layer.isLocked ? Color.orange : Color.green) : Color.white.opacity(0.25)),
                             style: StrokeStyle(
                                 lineWidth: (isCropping || isSelected) ? 2 : 1,
                                 dash: (isCropping || (isSelected && !layer.isLocked)) ? [] : [4, 4]
@@ -1155,7 +1156,9 @@ private struct OverlayBodyBox: View {
                             if dragStartFramesByID == nil {
                                 onSelectForDrag()
                                 onDragBegan()
-                                dragStartFramesByID = captureUnlockedStartFrames()
+                                let snapshot = captureUnlockedStartFrames()
+                                dragStartFramesByID = snapshot.frames
+                                dragStartScopesByID = snapshot.scopes
                             }
                             guard let startFrames = dragStartFramesByID,
                                   let primaryStart = startFrames[layer.id] else { return }
@@ -1188,11 +1191,12 @@ private struct OverlayBodyBox: View {
                                 let clampedY = max(0, min(1.0 - start.height, start.origin.y + appliedDY))
                                 updatedFrames[id] = CGRect(x: clampedX, y: clampedY, width: start.width, height: start.height)
                             }
-                            onUpdateFrames(updatedFrames, snappedX, snappedY)
+                            onUpdateFrames(updatedFrames, dragStartScopesByID, snappedX, snappedY)
                         }
                         .onEnded { _ in
                             guard dragStartFramesByID != nil, !layer.isLocked else { return }
                             dragStartFramesByID = nil
+                            dragStartScopesByID = [:]
                             onDragEnded()
                         }
                 )
@@ -1348,7 +1352,7 @@ private struct OverlayBodyBox: View {
 
                     Button("Hide \(layerNoun)") {
                         if isMultiSelected {
-                            appState.hideLayers(ids: appState.selectedLayerIDs, scope: appState.selectedLayerScope)
+                            appState.hideSelectedLayers()
                         } else {
                             appState.hideLayers(ids: [layer.id], scope: scope)
                         }
@@ -1376,14 +1380,16 @@ private struct OverlayBodyBox: View {
         .offset(x: rect.minX, y: rect.minY)
     }
 
-    private func captureUnlockedStartFrames() -> [UUID: CGRect] {
-        var map: [UUID: CGRect] = [layer.id: layer.frame]
-        if appState.isLayerSelected(layer.id, scope: scope) && appState.selectedLayerScope == scope {
-            for selected in appState.selectedLayersInDisplayOrder where !selected.isLocked {
-                map[selected.id] = selected.frame
+    private func captureUnlockedStartFrames() -> (frames: [UUID: CGRect], scopes: [UUID: OverlayScope]) {
+        var frames: [UUID: CGRect] = [layer.id: layer.frame]
+        var scopes: [UUID: OverlayScope] = [layer.id: scope]
+        if appState.isLayerSelected(layer.id, scope: scope) {
+            for item in appState.selectedScopedLayersInDisplayOrder where !item.layer.isLocked {
+                frames[item.layer.id] = item.layer.frame
+                scopes[item.layer.id] = item.scope
             }
         }
-        return map
+        return (frames, scopes)
     }
 
     private func ensureLayerSelected() {
@@ -1405,13 +1411,14 @@ private struct OverlaySelectionHandlesView: View {
     let isCropping: Bool
     let onShiftToggle: () -> Void
     let onDragBegan: () -> Void
-    let onUpdateFrames: ([UUID: CGRect]) -> Void
-    let onUpdateCrops: ([UUID: LayerCropInsets]) -> Void
+    let onUpdateFrames: ([UUID: CGRect], [UUID: OverlayScope]) -> Void
+    let onUpdateCrops: ([UUID: LayerCropInsets], [UUID: OverlayScope]) -> Void
     let onDragEnded: () -> Void
 
     @State private var resizeStartFramesByID: [UUID: CGRect]? = nil
     @State private var cropStartInsetsByID: [UUID: LayerCropInsets]? = nil
     @State private var cropStartFramesByID: [UUID: CGRect]? = nil
+    @State private var targetScopesByID: [UUID: OverlayScope] = [:]
     @State private var isDirectModifierCropDrag: Bool = false
 
     /// 10% smaller than the original 12pt corner handles.
@@ -1475,7 +1482,7 @@ private struct OverlaySelectionHandlesView: View {
                 edgeResizeZone(anchor: .right, width: edgeHitThickness, height: innerH)
                     .position(x: rect.width, y: rect.height * 0.5)
 
-                // All 4 corner handles (10% smaller)
+                // All 4 corner handles (solid green for Current Scene; green hollow filled with black for All Scenes)
                 cornerHandle(anchor: .topLeft)
                     .position(x: 0, y: 0)
 
@@ -1501,16 +1508,18 @@ private struct OverlaySelectionHandlesView: View {
         .offset(x: rect.minX, y: rect.minY)
     }
 
-    private func captureUnlockedTargets() -> (frames: [UUID: CGRect], crops: [UUID: LayerCropInsets]) {
+    private func captureUnlockedTargets() -> (frames: [UUID: CGRect], crops: [UUID: LayerCropInsets], scopes: [UUID: OverlayScope]) {
         var frames: [UUID: CGRect] = [layer.id: layer.frame]
         var crops: [UUID: LayerCropInsets] = [layer.id: layer.cropInsets]
-        if appState.isLayerSelected(layer.id, scope: scope) && appState.selectedLayerScope == scope {
-            for selected in appState.selectedLayersInDisplayOrder where !selected.isLocked {
-                frames[selected.id] = selected.frame
-                crops[selected.id] = selected.cropInsets
+        var scopes: [UUID: OverlayScope] = [layer.id: scope]
+        if appState.isLayerSelected(layer.id, scope: scope) {
+            for item in appState.selectedScopedLayersInDisplayOrder where !item.layer.isLocked {
+                frames[item.layer.id] = item.layer.frame
+                crops[item.layer.id] = item.layer.cropInsets
+                scopes[item.layer.id] = item.scope
             }
         }
-        return (frames, crops)
+        return (frames, crops, scopes)
     }
 
     private func cornerHandle(anchor: LayerResizeAnchor) -> some View {
@@ -1518,10 +1527,19 @@ private struct OverlaySelectionHandlesView: View {
             Color.clear
                 .frame(width: handleHitSize, height: handleHitSize)
                 .contentShape(Rectangle())
-            Circle()
-                .fill(Color.accentColor)
-                .frame(width: handleVisualSize, height: handleVisualSize)
-                .overlay(Circle().stroke(Color.white, lineWidth: 1.35))
+            if scope == .global {
+                // Show in All Scenes: green hollow circle filled with black
+                Circle()
+                    .fill(Color.black)
+                    .frame(width: handleVisualSize, height: handleVisualSize)
+                    .overlay(Circle().stroke(Color.green, lineWidth: 2.0))
+            } else {
+                // Show in Current Scene: solid green circle
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: handleVisualSize, height: handleVisualSize)
+                    .overlay(Circle().stroke(Color.white, lineWidth: 1.25))
+            }
         }
         .onTapGesture {
             if NSEvent.modifierFlags.contains(.shift) {
@@ -1602,6 +1620,7 @@ private struct OverlaySelectionHandlesView: View {
                     let snapshot = captureUnlockedTargets()
                     cropStartFramesByID = snapshot.frames
                     cropStartInsetsByID = snapshot.crops
+                    targetScopesByID = snapshot.scopes
                 }
                 let updated = LayerCropMath.croppedInsetsMap(
                     startCrops: cropStartInsetsByID ?? [layer.id: layer.cropInsets],
@@ -1610,11 +1629,12 @@ private struct OverlaySelectionHandlesView: View {
                     canvasSize: canvasSize,
                     anchor: anchor
                 )
-                onUpdateCrops(updated)
+                onUpdateCrops(updated, targetScopesByID)
             }
             .onEnded { _ in
                 cropStartInsetsByID = nil
                 cropStartFramesByID = nil
+                targetScopesByID = [:]
                 onDragEnded()
             }
     }
@@ -1627,6 +1647,7 @@ private struct OverlaySelectionHandlesView: View {
                 if resizeStartFramesByID == nil && cropStartInsetsByID == nil {
                     onDragBegan()
                     let snapshot = captureUnlockedTargets()
+                    targetScopesByID = snapshot.scopes
                     if flags.contains([.command, .option]) {
                         isDirectModifierCropDrag = true
                         cropStartFramesByID = snapshot.frames
@@ -1645,7 +1666,7 @@ private struct OverlaySelectionHandlesView: View {
                         canvasSize: canvasSize,
                         anchor: anchor
                     )
-                    onUpdateCrops(updated)
+                    onUpdateCrops(updated, targetScopesByID)
                 } else {
                     let updated = LayerResizeMath.resizedFrames(
                         startFrames: resizeStartFramesByID ?? [layer.id: layer.frame],
@@ -1655,13 +1676,14 @@ private struct OverlaySelectionHandlesView: View {
                         lockAspectRatio: flags.contains(.shift),
                         fromCenter: flags.contains(.option)
                     )
-                    onUpdateFrames(updated)
+                    onUpdateFrames(updated, targetScopesByID)
                 }
             }
             .onEnded { _ in
                 resizeStartFramesByID = nil
                 cropStartInsetsByID = nil
                 cropStartFramesByID = nil
+                targetScopesByID = [:]
                 isDirectModifierCropDrag = false
                 onDragEnded()
             }
