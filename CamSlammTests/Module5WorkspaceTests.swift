@@ -3613,6 +3613,49 @@ final class Module5WorkspaceTests: XCTestCase {
         let monitorOut2 = mixer.readMonitorBufferForTesting(frameCount: 480)
         XCTAssertEqual(monitorOut2.map { abs($0) }.max() ?? 0, 0, accuracy: 0.0001)
     }
+
+    @MainActor
+    func testBuild68ExclusiveSingleClickEscDeselectAndTitleResolution() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("camslamm_build68_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        state.setSourceMode(.videoFile)
+
+        state.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
+        let id1 = state.selectedLayer!.id
+        state.addShapeOverlay(scope: .scene, shapeKind: .rectangle)
+        let id2 = state.selectedLayer!.id
+
+        // Shift-click adds both to selection
+        state.handleCanvasLayerClick(id: id1, scope: .scene, commandPressed: false, shiftPressed: true)
+        XCTAssertEqual(state.selectedLayerIDs, [id1, id2])
+
+        // Single unmodified click on an already-selected layer deselects all others and selects only that layer
+        state.handleCanvasLayerClick(id: id1, scope: .scene, commandPressed: false, shiftPressed: false)
+        XCTAssertEqual(state.selectedLayerIDs, [id1])
+
+        // Shift-click adds id2 back, then unmodified Escape deselects all layers
+        state.handleCanvasLayerClick(id: id2, scope: .scene, commandPressed: false, shiftPressed: true)
+        XCTAssertEqual(state.selectedLayerIDs, [id1, id2])
+
+        let escAction = KeyboardShortcutMonitor.resolveAction(
+            charactersIgnoringModifiers: "\u{1b}",
+            keyCode: 53,
+            modifierFlags: []
+        )
+        XCTAssertEqual(escAction, .deselectAllLayers)
+        state.handleCanvasHotkey(.deselectAllLayers)
+        XCTAssertTrue(state.selectedLayerIDs.isEmpty)
+
+        // Verify Main Window title resolution formatting
+        XCTAssertEqual(VideoResolution.fhd1080p30.titleDisplayString, "1080p 30fps")
+        XCTAssertEqual(VideoResolution.fhd1080p60.titleDisplayString, "1080p 60fps")
+        XCTAssertEqual(VideoResolution.uhd4K30.titleDisplayString, "4K 30fps")
+        XCTAssertEqual(VideoResolution.youtubeShort1080x1920p30.titleDisplayString, "1080×1920 30fps")
+        XCTAssertEqual(VideoResolution.youtubeShort1080x1920p60.titleDisplayString, "1080×1920 60fps")
+    }
 }
 
 

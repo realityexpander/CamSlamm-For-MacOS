@@ -2107,16 +2107,17 @@ public final class AppState {
         setLayerSelection(ids: [id], primaryID: id, anchorID: id, scope: scope)
     }
 
-    /// Main Window canvas click selection rules (Build 65):
+    /// Main Window canvas click selection rules (Build 68):
     /// - Shift-click (or Command-click) on a selected object: unselects that object.
     /// - Shift-click (or Command-click) on an unselected object: adds it to the set of selected objects.
-    /// - Plain click on an already-selected object: keeps selection unchanged (so multi-drag/handles stay intact).
-    /// - Plain click on an unselected object: selects only that object.
+    /// - Single unmodified click: deselects all other layers and selects only the clicked object
+    ///   (pass `preserveMultiSelectionIfAlreadySelected: true` when starting a multi-object drag).
     public func handleCanvasLayerClick(
         id: UUID,
         scope: OverlayScope,
         commandPressed: Bool,
-        shiftPressed: Bool
+        shiftPressed: Bool,
+        preserveMultiSelectionIfAlreadySelected: Bool = false
     ) {
         let ordered = layersInDisplayOrder(scope: scope)
         guard ordered.contains(where: { $0.id == id }) else { return }
@@ -2138,7 +2139,9 @@ public final class AppState {
             return
         }
 
-        if selectedLayerScope == scope && selectedLayerIDs.contains(id) {
+        if preserveMultiSelectionIfAlreadySelected,
+           selectedLayerScope == scope,
+           selectedLayerIDs.contains(id) {
             return
         }
 
@@ -4012,6 +4015,12 @@ public final class AppState {
             stopAllActionsAndTransitions()
         case .togglePauseRecentSoundEffect:
             togglePauseMostRecentSoundEffect()
+        case .deselectAllLayers:
+            if isInCropMode {
+                revertCropMode()
+            } else if !selectedLayerIDs.isEmpty {
+                clearLayerSelection()
+            }
         }
     }
 

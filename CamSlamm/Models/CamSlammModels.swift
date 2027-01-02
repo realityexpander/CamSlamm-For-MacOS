@@ -217,6 +217,16 @@ public enum VideoResolution: String, Codable, CaseIterable, Sendable {
     case uhd4K30 = "4K30"
     case youtubeShort1080x1920p30 = "1080x1920p30"
     case youtubeShort1080x1920p60 = "1080x1920p60"
+
+    public var titleDisplayString: String {
+        switch self {
+        case .fhd1080p30: return "1080p 30fps"
+        case .fhd1080p60: return "1080p 60fps"
+        case .uhd4K30: return "4K 30fps"
+        case .youtubeShort1080x1920p30: return "1080×1920 30fps"
+        case .youtubeShort1080x1920p60: return "1080×1920 60fps"
+        }
+    }
 }
 
 public enum VideoCodec: String, Codable, CaseIterable, Sendable {

@@ -44,7 +44,11 @@ public struct MainStudioWindowView: View {
         .task {
             await appState.bootstrap()
         }
-        .background(MainWindowNonClosableAccessor(title: "CamSlamm • \(appState.activeProfile.name)"))
+        .background(
+            MainWindowNonClosableAccessor(
+                title: "CamSlamm • \(appState.activeProfile.name) • \(appState.effectiveOutputResolution.titleDisplayString)"
+            )
+        )
     }
 
     // MARK: - Top Toolbar (Ecamm-Parity Order)
@@ -458,7 +462,18 @@ private struct LiveCanvasView: View {
                                     id: entry.layer.id,
                                     scope: entry.scope,
                                     commandPressed: NSEvent.modifierFlags.contains(.command),
-                                    shiftPressed: NSEvent.modifierFlags.contains(.shift)
+                                    shiftPressed: NSEvent.modifierFlags.contains(.shift),
+                                    preserveMultiSelectionIfAlreadySelected: false
+                                )
+                            },
+                            onSelectForDrag: {
+                                clearMainWindowFocus()
+                                appState.handleCanvasLayerClick(
+                                    id: entry.layer.id,
+                                    scope: entry.scope,
+                                    commandPressed: NSEvent.modifierFlags.contains(.command),
+                                    shiftPressed: NSEvent.modifierFlags.contains(.shift),
+                                    preserveMultiSelectionIfAlreadySelected: true
                                 )
                             },
                             onDragBegan: {
@@ -1022,6 +1037,7 @@ private struct OverlayBodyBox: View {
     let isSelected: Bool
     let isCropping: Bool
     let onSelect: () -> Void
+    let onSelectForDrag: () -> Void
     let onDragBegan: () -> Void
     let onUpdateFrames: ([UUID: CGRect], Bool, Bool) -> Void
     let onDragEnded: () -> Void
@@ -1081,7 +1097,7 @@ private struct OverlayBodyBox: View {
                                 return
                             }
                             if dragStartFramesByID == nil {
-                                onSelect()
+                                onSelectForDrag()
                                 onDragBegan()
                                 dragStartFramesByID = captureUnlockedStartFrames()
                             }

@@ -11,6 +11,7 @@ public enum CanvasHotkeyAction: Equatable, Sendable {
     case nudgeOverlay(dx: CGFloat, dy: CGFloat) // Shift + Arrow keys
     case stopRecentSoundEffect               // ⌘.
     case togglePauseRecentSoundEffect        // ⌘⌥.
+    case deselectAllLayers                   // esc (unmodified)
 }
 
 /// Local AppKit key-event monitor for unmodified Ecamm-parity hotkeys and `fn`-hold chrome hiding,
@@ -235,6 +236,11 @@ public final class KeyboardShortcutMonitor {
             case 126: return .nudgeOverlay(dx: 0, dy: -0.01) // Up
             default: break
             }
+        }
+
+        // Unmodified Escape (keyCode 53) -> Deselect all selected layers.
+        if relevant.isEmpty && keyCode == 53 {
+            return .deselectAllLayers
         }
 
         // Unmodified SPACE (keyCode 49) -> Video File Play / Pause.
