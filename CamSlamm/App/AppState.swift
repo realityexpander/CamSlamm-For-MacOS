@@ -4088,7 +4088,7 @@ public final class AppState {
                 return nil
             })
             let previewOnlyKeys = Set(
-                stagedVideoIDs.subtracting(liveVideoIDs).map { AudioSourceKind.videoFile(layerID: $0).key }
+                stagedVideoIDs.subtracting(liveVideoIDs).map { AudioSourceKind.videoLayer(layerID: $0).key }
             )
             try? audioMixer.setPreviewAudioRouting(
                 previewOnlySourceKeys: previewOnlyKeys,

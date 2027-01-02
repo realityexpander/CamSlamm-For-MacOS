@@ -11587,6 +11587,8 @@ public struct LiveMonitorWindowView: View {
             return "Recording"
         case .paused:
             return "Paused"
+        case .finalizing:
+            return "Saving..."
         }
     }
 
@@ -11598,12 +11600,14 @@ public struct LiveMonitorWindowView: View {
             return "record.circle.fill"
         case .paused:
             return "pause.circle.fill"
+        case .finalizing:
+            return "arrow.triangle.2.circlepath"
         }
     }
 
     private var recordingStatusColor: Color {
         switch appState.recordingSnapshot.state {
-        case .idle:
+        case .idle, .finalizing:
             return Color.secondary
         case .recording:
             return Color.red

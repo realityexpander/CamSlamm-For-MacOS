@@ -3581,7 +3581,7 @@ final class Module5WorkspaceTests: XCTestCase {
         // 3. Preview-only audio never leaks into recorded live master, but cues to headphones when enabled
         let mixer = AudioMixerEngine()
         let previewVideoID = UUID()
-        let previewSource = AudioSourceKind.videoFile(layerID: previewVideoID)
+        let previewSource = AudioSourceKind.videoLayer(layerID: previewVideoID)
         let samples = [Float](repeating: 0.4, count: 480 * 2)
 
         try mixer.setPreviewAudioRouting(
