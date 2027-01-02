@@ -207,7 +207,7 @@ public struct StreamSetupSheetView: View {
             }
             .padding(20)
         }
-        .frame(width: 590, idealHeight: 610, maxHeight: 740)
+        .frame(minWidth: 590, idealWidth: 590, maxWidth: 590, minHeight: 540, idealHeight: 620, maxHeight: 740)
         .onAppear {
             loadFromProfile()
             if appState.autoStartSpeedTestInSetupSheet {
