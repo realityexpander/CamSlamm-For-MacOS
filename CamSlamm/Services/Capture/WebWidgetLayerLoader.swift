@@ -303,7 +303,7 @@ public final class WebWidgetLayerLoader: @unchecked Sendable {
             session.lastFrameHash = hash
             session.staticFrameStreak = 1
             let ciImage = CIImage(cgImage: cgImage)
-            let wrapped = SendableCIImage(ciImage)
+            let wrapped = SendableCIImage(image: ciImage)
             self.frameStore.withLock { st in
                 st.imagesByLayerID[layerID] = wrapped
                 st.activeAnimatingLayerIDs.insert(layerID)

@@ -4479,7 +4479,7 @@ final class Module5WorkspaceTests: XCTestCase {
             scene: scene,
             globalLayers: [],
             resolution: .fhd1080p30,
-            input: CompositorFrameInput(webWidgetImages: [layer.id: SendableCIImage(syntheticWidgetCI)])
+            input: CompositorFrameInput(webWidgetImages: [layer.id: SendableCIImage(image: syntheticWidgetCI)])
         )
         XCTAssertEqual(CVPixelBufferGetWidth(widgetBuffer.pixelBuffer), 1920)
         XCTAssertEqual(CVPixelBufferGetHeight(widgetBuffer.pixelBuffer), 1080)
