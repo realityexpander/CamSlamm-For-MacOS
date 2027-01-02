@@ -182,6 +182,9 @@ public struct UploadQueueWindowView: View {
         }
         .frame(minWidth: 780, minHeight: 540)
         .onAppear {
+            DispatchQueue.main.async {
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            }
             if selectedItemID == nil {
                 selectedItemID = appState.uploadQueueManager.items.first?.id
             }
@@ -2411,8 +2414,9 @@ private struct UploadQueueItemInspector: View {
                     appState.openPreferences(tab: .aiThumbnails)
                     openWindow(id: CamSlammWindowID.preferences)
                 } label: {
-                    Text("⚙️")
-                        .font(.callout)
+                    Image(systemName: "gearshape")
+                        .symbolRenderingMode(.monochrome)
+                        .font(.body)
                 }
                 .buttonStyle(.borderless)
                 .help("Open AI & Thumbnails Preferences")
@@ -2439,8 +2443,9 @@ private struct UploadQueueItemInspector: View {
                     appState.openPreferences(tab: .aiThumbnails)
                     openWindow(id: CamSlammWindowID.preferences)
                 } label: {
-                    Text("⚙️")
-                        .font(.callout)
+                    Image(systemName: "gearshape")
+                        .symbolRenderingMode(.monochrome)
+                        .font(.body)
                 }
                 .buttonStyle(.borderless)
                 .help("Open AI & Thumbnails Preferences")
@@ -2461,8 +2466,9 @@ private struct UploadQueueItemInspector: View {
                     appState.openPreferences(tab: .aiThumbnails)
                     openWindow(id: CamSlammWindowID.preferences)
                 } label: {
-                    Text("⚙️")
-                        .font(.callout)
+                    Image(systemName: "gearshape")
+                        .symbolRenderingMode(.monochrome)
+                        .font(.body)
                 }
                 .buttonStyle(.borderless)
                 .help("Open AI & Thumbnails Preferences")
@@ -4132,7 +4138,7 @@ private struct PreferencesWindowConfigurator: NSViewRepresentable {
         let view = NSView()
         Task { @MainActor [weak view] in
             guard let window = view?.window else { return }
-            Self.configure(window)
+            Self.configure(window, clearInitialFocus: true)
         }
         return view
     }
@@ -4140,17 +4146,22 @@ private struct PreferencesWindowConfigurator: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         Task { @MainActor [weak nsView] in
             guard let window = nsView?.window else { return }
-            Self.configure(window)
+            Self.configure(window, clearInitialFocus: false)
         }
     }
 
     @MainActor
-    private static func configure(_ window: NSWindow) {
+    private static func configure(_ window: NSWindow, clearInitialFocus: Bool) {
         if window.title != "Preferences" {
             window.title = "Preferences"
         }
         if window.titleVisibility != .visible {
             window.titleVisibility = .visible
+        }
+        if clearInitialFocus {
+            DispatchQueue.main.async {
+                window.makeFirstResponder(nil)
+            }
         }
         window.titlebarAppearsTransparent = false
 
@@ -5290,7 +5301,7 @@ private struct ResizableSheetWindowAccessor: NSViewRepresentable {
         let view = NSView(frame: .zero)
         let targetMinSize = minSize
         Task { @MainActor [weak view] in
-            Self.configure(view?.window, minSize: targetMinSize)
+            Self.configure(view?.window, minSize: targetMinSize, clearInitialFocus: true)
         }
         return view
     }
@@ -5298,17 +5309,22 @@ private struct ResizableSheetWindowAccessor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         let targetMinSize = minSize
         Task { @MainActor [weak nsView] in
-            Self.configure(nsView?.window, minSize: targetMinSize)
+            Self.configure(nsView?.window, minSize: targetMinSize, clearInitialFocus: false)
         }
     }
 
     @MainActor
-    private static func configure(_ window: NSWindow?, minSize: CGSize) {
+    private static func configure(_ window: NSWindow?, minSize: CGSize, clearInitialFocus: Bool) {
         guard let window else { return }
         if !window.styleMask.contains(.resizable) {
             window.styleMask.insert(.resizable)
         }
         window.contentMinSize = minSize
+        if clearInitialFocus {
+            DispatchQueue.main.async {
+                window.makeFirstResponder(nil)
+            }
+        }
         window.minSize = minSize
     }
 }

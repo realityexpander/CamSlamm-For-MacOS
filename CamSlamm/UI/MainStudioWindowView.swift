@@ -107,7 +107,6 @@ public struct MainStudioWindowView: View {
                     .frame(minWidth: 150, alignment: .leading)
             }
             .menuStyle(.borderedButton)
-            .focusEffectDisabled()
 
             Spacer()
 
@@ -221,7 +220,6 @@ public struct MainStudioWindowView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .focusEffectDisabled()
         .help(help)
     }
 
@@ -237,7 +235,6 @@ public struct MainStudioWindowView: View {
                 .frame(width: 24, height: 22)
         }
         .buttonStyle(.bordered)
-        .focusEffectDisabled()
         .help(help)
     }
 
@@ -2070,7 +2067,7 @@ private struct MainWindowNonClosableAccessor: NSViewRepresentable {
         let view = NSView()
         let desiredTitle = title
         DispatchQueue.main.async {
-            configure(window: view.window, title: desiredTitle)
+            configure(window: view.window, title: desiredTitle, clearInitialFocus: true)
         }
         return view
     }
@@ -2078,12 +2075,12 @@ private struct MainWindowNonClosableAccessor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         let desiredTitle = title
         DispatchQueue.main.async {
-            configure(window: nsView.window, title: desiredTitle)
+            configure(window: nsView.window, title: desiredTitle, clearInitialFocus: false)
         }
     }
 
     @MainActor
-    private func configure(window: NSWindow?, title: String) {
+    private func configure(window: NSWindow?, title: String, clearInitialFocus: Bool) {
         guard let window else { return }
         window.identifier = NSUserInterfaceItemIdentifier(CamSlammWindowID.main)
         if window.title != title {
@@ -2093,5 +2090,8 @@ private struct MainWindowNonClosableAccessor: NSViewRepresentable {
             window.styleMask.remove(.closable)
         }
         window.standardWindowButton(.closeButton)?.isEnabled = false
+        if clearInitialFocus {
+            window.makeFirstResponder(nil)
+        }
     }
 }
