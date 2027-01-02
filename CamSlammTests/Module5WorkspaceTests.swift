@@ -3958,14 +3958,14 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertTrue(decoded.streamConfig.recordLocalCopy)
 
         // Quality preset resolution
-        let dataSaverPortrait = StreamQualityPreset.dataSaver720p.resolvedProfile(for: .vertical1080p30)
+        let dataSaverPortrait = StreamQualityPreset.dataSaver720p.resolvedProfile(for: .youtubeShort1080x1920p30)
         XCTAssertEqual(dataSaverPortrait.width, 720)
         XCTAssertEqual(dataSaverPortrait.height, 1280)
         XCTAssertEqual(dataSaverPortrait.targetFPS, 30)
         XCTAssertEqual(dataSaverPortrait.ceilingBitrateKbps, 2_800)
 
         let customHD = StreamQualityPreset.hd1080p.resolvedProfile(
-            for: .uhd4K60,
+            for: .fhd1080p60,
             customVideoBitrateKbps: 8_500,
             audioBitrateKbps: 192
         )
