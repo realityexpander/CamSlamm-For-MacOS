@@ -4601,7 +4601,7 @@ final class Module5WorkspaceTests: XCTestCase {
 
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("CamSlamm_Build77_\(UUID().uuidString)")
         let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
-        state.addTextOverlay(text: "OffCanvas", scope: .scene)
+        state.addTextOverlay(scope: .scene)
         let layerID = state.editableScene.layers.last!.id
         state.setLayerSelection(ids: [layerID], primaryID: layerID, anchorID: layerID, scope: .scene)
         var layer = state.layer(withID: layerID, scope: .scene)!
@@ -4614,10 +4614,16 @@ final class Module5WorkspaceTests: XCTestCase {
 
         // 4. Alignment-Indicator Hint Lines: solid canvas center + 50% dashed peer centers & edges (cropped + multi-select)
         let peerUncropped = CGRect(x: 0.10, y: 0.10, width: 0.40, height: 0.40) // full center (0.30, 0.30)
-        let peerCrop = LayerCropInsets(top: 0.0, left: 0.5, bottom: 0.0, right: 0.0) // cropped visible x: 0.30...0.50, midX: 0.40
+        let peerCrop = LayerCropInsets(top: 0.0, left: 0.5, right: 0.0, bottom: 0.0) // cropped visible x: 0.30...0.50, midX: 0.40
         let peerVisible = peerCrop.visibleCanvasFrame(for: peerUncropped)
         XCTAssertEqual(peerVisible.minX, 0.30, accuracy: 0.0001)
         XCTAssertEqual(peerVisible.midX, 0.40, accuracy: 0.0001)
+
+        func hasGuide(_ guides: [AlignmentGuideLine], axis: AlignmentGuideAxis, style: AlignmentGuideStyle, pos: CGFloat) -> Bool {
+            guides.contains { guide in
+                guide.axis == axis && guide.style == style && abs(guide.normalizedPosition - pos) < 0.001
+            }
+        }
 
         // Drag mode: active centered vertically at canvas 0.5 AND aligned horizontally with peer's cropped midX (0.40)
         let draggedActive = CGRect(x: 0.30, y: 0.40, width: 0.20, height: 0.20) // midX=0.40, midY=0.50
@@ -4626,8 +4632,8 @@ final class Module5WorkspaceTests: XCTestCase {
             peerRects: [peerVisible],
             mode: .drag
         )
-        XCTAssertTrue(dragGuides.contains(AlignmentGuideLine(axis: .horizontal, normalizedPosition: 0.5, style: .canvasCenterSolid)))
-        XCTAssertTrue(dragGuides.contains(where: { $0.axis == .vertical && $0.style == .peerDashed && abs($0.normalizedPosition - 0.40) < 0.001 }))
+        XCTAssertTrue(hasGuide(dragGuides, axis: .horizontal, style: .canvasCenterSolid, pos: 0.50))
+        XCTAssertTrue(hasGuide(dragGuides, axis: .vertical, style: .peerDashed, pos: 0.40))
 
         // Resize/Crop mode with multi-select: matches cropped peer edges AND centers across all active objects
         let activeA = CGRect(x: 0.30, y: 0.60, width: 0.15, height: 0.15) // minX matches peerVisible.minX (0.30)
@@ -4637,9 +4643,9 @@ final class Module5WorkspaceTests: XCTestCase {
             peerRects: [peerVisible],
             mode: .resizeOrCrop
         )
-        XCTAssertTrue(resizeGuides.contains(where: { $0.axis == .vertical && $0.style == .peerDashed && abs($0.normalizedPosition - 0.30) < 0.001 }))
-        XCTAssertTrue(resizeGuides.contains(where: { $0.axis == .vertical && $0.style == .peerDashed && abs($0.normalizedPosition - 0.50) < 0.001 }))
-        XCTAssertTrue(resizeGuides.contains(where: { $0.axis == .horizontal && $0.style == .peerDashed && abs($0.normalizedPosition - 0.30) < 0.001 }))
+        XCTAssertTrue(hasGuide(resizeGuides, axis: .vertical, style: .peerDashed, pos: 0.30))
+        XCTAssertTrue(hasGuide(resizeGuides, axis: .vertical, style: .peerDashed, pos: 0.50))
+        XCTAssertTrue(hasGuide(resizeGuides, axis: .horizontal, style: .peerDashed, pos: 0.30))
 
         // 5. FloatingPanelManager keyDown handler registration persists & routes Esc/Shift-Return cleanly
         let testPanelID = "camslamm.test.panel.\(UUID().uuidString)"
