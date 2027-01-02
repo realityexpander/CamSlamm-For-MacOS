@@ -4391,7 +4391,101 @@ final class Module5WorkspaceTests: XCTestCase {
             "Live Comments Window"
         )
     }
+
+    // MARK: - Build 75: Web Widget Layer (Ecamm / OBS HTML-JS Widget Support)
+
+    func testBuild75WebWidgetConfigNormalizationAndInjectionScript() throws {
+        // Clamping & Codable round-trip
+        let cfg = WebWidgetLayerConfig(
+            urlString: "https://streamelements.com/overlay/abc/123",
+            pixelWidth: 99_999,
+            pixelHeight: 10,
+            targetFPS: 120,
+            customCSS: ".banner { font-size: 32px; }",
+            transparentBackground: true
+        )
+        XCTAssertEqual(cfg.pixelWidth, 3840)
+        XCTAssertEqual(cfg.pixelHeight, 90)
+        XCTAssertEqual(cfg.targetFPS, 30)
+
+        let encoded = try JSONEncoder().encode(cfg)
+        let decoded = try JSONDecoder().decode(WebWidgetLayerConfig.self, from: encoded)
+        XCTAssertEqual(decoded, cfg)
+
+        // URL normalization accepts https, http, bare hostnames; rejects javascript/file/empty
+        XCTAssertEqual(
+            WebWidgetLayerLoader.normalizedRemoteURL(from: "https://widgets.example.com/clock.html")?.absoluteString,
+            "https://widgets.example.com/clock.html"
+        )
+        XCTAssertEqual(
+            WebWidgetLayerLoader.normalizedRemoteURL(from: "http://localhost:8080/overlay")?.absoluteString,
+            "http://localhost:8080/overlay"
+        )
+        XCTAssertEqual(
+            WebWidgetLayerLoader.normalizedRemoteURL(from: "overlay.example.com/timer")?.absoluteString,
+            "https://overlay.example.com/timer"
+        )
+        XCTAssertNil(WebWidgetLayerLoader.normalizedRemoteURL(from: "javascript:alert(1)"))
+        XCTAssertNil(WebWidgetLayerLoader.normalizedRemoteURL(from: "file:///etc/passwd"))
+        XCTAssertNil(WebWidgetLayerLoader.normalizedRemoteURL(from: "   "))
+
+        // Bootstrap script includes transparent CSS, custom CSS, and Ecamm/OBS shims
+        let script = WebWidgetLayerLoader.buildInjectionScript(config: cfg)
+        XCTAssertTrue(script.contains("window.obsstudio"))
+        XCTAssertTrue(script.contains("window.ecamm"))
+        XCTAssertTrue(script.contains("background-color: transparent !important"))
+        XCTAssertTrue(script.contains(".banner { font-size: 32px; }"))
+    }
+
+    @MainActor
+    func testBuild75WebWidgetLayerCompositorAndAppStateIntegration() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("CamSlamm_Build75_\(UUID().uuidString)")
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+
+        let cfg = WebWidgetLayerConfig(
+            urlString: "https://widgets.example.com/countdown",
+            pixelWidth: 800,
+            pixelHeight: 450,
+            targetFPS: 15,
+            transparentBackground: true
+        )
+        let layer = state.addWebWidgetOverlay(scope: .scene, config: cfg, name: "Countdown Widget")
+        XCTAssertEqual(layer.name, "Countdown Widget")
+        XCTAssertFalse(layer.sourceType.supportsChromaKey)
+        XCTAssertTrue(layer.sourceType.supportsLayerDropShadow)
+        XCTAssertTrue(FloatingPanelManager.hasObjectSettings(for: layer.sourceType))
+        XCTAssertTrue(FloatingPanelManager.floatingWindowIDs.contains(CamSlammWindowID.webWidgetSettings))
+
+        // Codable round-trip of VideoLayer with .webWidget
+        let encodedLayer = try JSONEncoder().encode(layer)
+        let decodedLayer = try JSONDecoder().decode(VideoLayer.self, from: encodedLayer)
+        XCTAssertEqual(decodedLayer.sourceType, .webWidget(cfg))
+
+        // SceneCompositor renders both placeholder (when loading) and a supplied widget frame cleanly
+        let scene = Scene(name: "Widget Scene", sourceMode: .videoFile, layers: [layer])
+        let compositor = SceneCompositor()
+        let placeholderBuffer = try compositor.renderFrame(
+            scene: scene,
+            globalLayers: [],
+            resolution: .fhd1080p30,
+            input: CompositorFrameInput()
+        )
+        XCTAssertEqual(CVPixelBufferGetWidth(placeholderBuffer.pixelBuffer), 1920)
+        XCTAssertEqual(CVPixelBufferGetHeight(placeholderBuffer.pixelBuffer), 1080)
+
+        let syntheticWidgetCI = CIImage(color: CIColor(red: 0.2, green: 0.7, blue: 0.9, alpha: 0.85))
+            .cropped(to: CGRect(x: 0, y: 0, width: 800, height: 450))
+        let widgetBuffer = try compositor.renderFrame(
+            scene: scene,
+            globalLayers: [],
+            resolution: .fhd1080p30,
+            input: CompositorFrameInput(webWidgetImages: [layer.id: SendableCIImage(syntheticWidgetCI)])
+        )
+        XCTAssertEqual(CVPixelBufferGetWidth(widgetBuffer.pixelBuffer), 1920)
+        XCTAssertEqual(CVPixelBufferGetHeight(widgetBuffer.pixelBuffer), 1080)
+    }
 }
+
 
 
 

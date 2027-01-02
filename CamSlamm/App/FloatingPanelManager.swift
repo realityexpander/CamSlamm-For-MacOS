@@ -57,7 +57,8 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
         CamSlammWindowID.layerActions,
         CamSlammWindowID.sceneTransitions,
         CamSlammWindowID.liveMonitor,
-        CamSlammWindowID.liveComments
+        CamSlammWindowID.liveComments,
+        CamSlammWindowID.webWidgetSettings
     ]
 
     private var panels: [String: NonEscClosablePanel] = [:]
@@ -104,7 +105,7 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
 
     public static func hasObjectSettings(for source: SourceType) -> Bool {
         switch source {
-        case .camera, .video, .screenShare, .text, .liveChat:
+        case .camera, .video, .screenShare, .text, .liveChat, .webWidget:
             return true
         case .image, .shape:
             return false
@@ -134,6 +135,11 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
             appState.pendingLayerSettingsRequest = PendingLayerSettingsRequest(layerID: layer.id, scope: scope)
         case .liveChat:
             showPanel(id: CamSlammWindowID.liveComments, appState: appState)
+        case .webWidget:
+            if appState.selectedLayerID != layer.id || appState.selectedLayerScope != scope {
+                appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
+            }
+            showPanel(id: CamSlammWindowID.webWidgetSettings, appState: appState)
         case .image, .shape:
             break
         }
@@ -324,6 +330,12 @@ public final class FloatingPanelManager: NSObject, NSWindowDelegate {
                 title: "Live Comments",
                 defaultSize: NSSize(width: 390, height: 520),
                 rootView: AnyView(LiveCommentsPanelView(appState: appState))
+            )
+        case CamSlammWindowID.webWidgetSettings:
+            return PanelDescriptor(
+                title: "Web Widget Settings",
+                defaultSize: NSSize(width: 480, height: 470),
+                rootView: AnyView(WebWidgetSettingsWindowView(appState: appState))
             )
         default:
             return nil

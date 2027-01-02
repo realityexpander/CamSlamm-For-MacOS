@@ -1229,6 +1229,54 @@ public struct LiveChatLayerConfig: Codable, Hashable, Sendable {
     }
 }
 
+public struct WebWidgetLayerConfig: Codable, Hashable, Sendable {
+    public var urlString: String
+    public var localFileBookmark: Data?
+    public var pixelWidth: Int
+    public var pixelHeight: Int
+    public var targetFPS: Int
+    public var customCSS: String
+    public var transparentBackground: Bool
+    public var isMuted: Bool
+
+    public init(
+        urlString: String = "",
+        localFileBookmark: Data? = nil,
+        pixelWidth: Int = 1280,
+        pixelHeight: Int = 720,
+        targetFPS: Int = 20,
+        customCSS: String = "",
+        transparentBackground: Bool = true,
+        isMuted: Bool = false
+    ) {
+        self.urlString = urlString
+        self.localFileBookmark = localFileBookmark
+        self.pixelWidth = max(160, min(3840, pixelWidth))
+        self.pixelHeight = max(90, min(2160, pixelHeight))
+        self.targetFPS = max(1, min(30, targetFPS))
+        self.customCSS = customCSS
+        self.transparentBackground = transparentBackground
+        self.isMuted = isMuted
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case urlString, localFileBookmark, pixelWidth, pixelHeight
+        case targetFPS, customCSS, transparentBackground, isMuted
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        urlString = try c.decodeIfPresent(String.self, forKey: .urlString) ?? ""
+        localFileBookmark = try c.decodeIfPresent(Data.self, forKey: .localFileBookmark)
+        pixelWidth = max(160, min(3840, try c.decodeIfPresent(Int.self, forKey: .pixelWidth) ?? 1280))
+        pixelHeight = max(90, min(2160, try c.decodeIfPresent(Int.self, forKey: .pixelHeight) ?? 720))
+        targetFPS = max(1, min(30, try c.decodeIfPresent(Int.self, forKey: .targetFPS) ?? 20))
+        customCSS = try c.decodeIfPresent(String.self, forKey: .customCSS) ?? ""
+        transparentBackground = try c.decodeIfPresent(Bool.self, forKey: .transparentBackground) ?? true
+        isMuted = try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
+    }
+}
+
 public enum SourceType: Codable, Hashable, Sendable {
     case camera(deviceID: String)
     case screenShare(displayHint: String?)
@@ -1237,13 +1285,14 @@ public enum SourceType: Codable, Hashable, Sendable {
     case text(content: String, style: TextOverlayStyle)
     case shape(fillColorHex: String)
     case liveChat(LiveChatLayerConfig)
+    case webWidget(WebWidgetLayerConfig)
 
     /// Returns `true` for media/video sources that support Green Screen (Chroma Key) transparency & background blur.
     public var supportsChromaKey: Bool {
         switch self {
         case .camera, .screenShare, .image, .video:
             return true
-        case .text, .shape, .liveChat:
+        case .text, .shape, .liveChat, .webWidget:
             return false
         }
     }

@@ -73,6 +73,7 @@ public final class CompositorEngine: Sendable {
         let planRevision: UInt64
         let imageLoaderRevision: UInt64
         let videoLoaderRevision: UInt64
+        let webWidgetLoaderRevision: UInt64
         let liveAnimRevision: UInt64
         let previewAnimRevision: UInt64
     }
@@ -115,6 +116,7 @@ public final class CompositorEngine: Sendable {
     public let screenFrameStore: LatestFrameStore<String, SendablePixelBuffer>
     public let imageLoader: ImageLayerLoader
     public let videoLoader: VideoLayerLoader
+    public let webWidgetLoader: WebWidgetLayerLoader
 
     /// Latest rendered frames for low-latency inspection or still photo capture (`⇧⌘G`).
     public let outputFrames = LatestFrameStore<String, SendablePixelBuffer>()
@@ -130,12 +132,14 @@ public final class CompositorEngine: Sendable {
         screenFrameStore: LatestFrameStore<String, SendablePixelBuffer>,
         imageLoader: ImageLayerLoader,
         videoLoader: VideoLayerLoader,
-        textRenderer: TextLayerRenderer = TextLayerRenderer()
+        textRenderer: TextLayerRenderer = TextLayerRenderer(),
+        webWidgetLoader: WebWidgetLayerLoader = WebWidgetLayerLoader()
     ) {
         self.cameraFrameStore = cameraFrameStore
         self.screenFrameStore = screenFrameStore
         self.imageLoader = imageLoader
         self.videoLoader = videoLoader
+        self.webWidgetLoader = webWidgetLoader
         let shared = SharedCompositorContext()
         let chatRenderer = LiveChatOverlayRenderer()
         self.sharedContext = shared
@@ -283,6 +287,7 @@ public final class CompositorEngine: Sendable {
                 planRevision: st.planRevision,
                 imageLoaderRevision: currentImageRev,
                 videoLoaderRevision: currentVideoRev,
+                webWidgetLoaderRevision: self.webWidgetLoader.revision,
                 liveAnimRevision: currentLiveAnimRev,
                 previewAnimRevision: currentPreviewAnimRev
             )
@@ -478,6 +483,8 @@ public final class CompositorEngine: Sendable {
                 return false
             }
             return imageLoader.gifPlaybackStatus(for: layer.id) == .playing
+        case .webWidget:
+            return webWidgetLoader.isActivelyAnimating(layerID: layer.id)
         case .text, .shape, .liveChat:
             return false
         }
@@ -544,6 +551,7 @@ public final class CompositorEngine: Sendable {
         var videoLayerFrames: [UUID: SendablePixelBuffer] = [:]
         var imageAssets: [UUID: MediaImageAsset] = [:]
         var screenLayerFrames: [String: SendablePixelBuffer] = [:]
+        var webWidgetImages: [UUID: SendableCIImage] = [:]
 
         let allLayers = scene.layers + (outgoingScene?.layers ?? []) + globalLayers
         for layer in allLayers {
@@ -568,6 +576,10 @@ public final class CompositorEngine: Sendable {
                 if videoLayerFrames[layer.id] == nil, let frame = videoLoader.currentFrame(for: layer.id) {
                     videoLayerFrames[layer.id] = frame
                 }
+            case .webWidget:
+                if webWidgetImages[layer.id] == nil, let img = webWidgetLoader.currentImage(for: layer.id) {
+                    webWidgetImages[layer.id] = img
+                }
             case .text, .shape, .liveChat:
                 break
             }
@@ -590,7 +602,8 @@ public final class CompositorEngine: Sendable {
             currentTime: currentTime,
             liveChatMessages: chatMsgs,
             liveChatRevision: chatRev,
-            highlightedChatMessage: highlightedMsg
+            highlightedChatMessage: highlightedMsg,
+            webWidgetImages: webWidgetImages
         )
     }
 }

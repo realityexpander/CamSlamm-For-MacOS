@@ -44,6 +44,7 @@ public struct CompositorFrameInput: Sendable {
     public var liveChatMessages: [LiveChatMessage]
     public var liveChatRevision: UInt64
     public var highlightedChatMessage: LiveChatMessage?
+    public var webWidgetImages: [UUID: SendableCIImage]
 
     public init(
         cameraFrames: [String: SendablePixelBuffer] = [:],
@@ -57,7 +58,8 @@ public struct CompositorFrameInput: Sendable {
         currentTime: TimeInterval? = nil,
         liveChatMessages: [LiveChatMessage] = [],
         liveChatRevision: UInt64 = 0,
-        highlightedChatMessage: LiveChatMessage? = nil
+        highlightedChatMessage: LiveChatMessage? = nil,
+        webWidgetImages: [UUID: SendableCIImage] = [:]
     ) {
         self.cameraFrames = cameraFrames
         self.screenFrame = screenFrame
@@ -71,6 +73,7 @@ public struct CompositorFrameInput: Sendable {
         self.liveChatMessages = liveChatMessages
         self.liveChatRevision = liveChatRevision
         self.highlightedChatMessage = highlightedChatMessage
+        self.webWidgetImages = webWidgetImages
     }
 }
 
@@ -498,7 +501,7 @@ public final class SceneCompositor: Sendable {
                 return nil
             }
             sourceObjectID = ObjectIdentifier(wrapped.image)
-        case .camera, .screenShare, .video, .liveChat:
+        case .camera, .screenShare, .video, .liveChat, .webWidget:
             return nil
         }
 
@@ -589,7 +592,7 @@ public final class SceneCompositor: Sendable {
             rendered = scaleAspectFill(sourceImage, into: uncroppedLocalRect)
         case .shape:
             rendered = sourceImage.cropped(to: uncroppedLocalRect)
-        case .screenShare, .image, .video, .text, .liveChat:
+        case .screenShare, .image, .video, .text, .liveChat, .webWidget:
             rendered = scaleAspectFit(sourceImage, into: uncroppedLocalRect)
         }
 
@@ -699,6 +702,16 @@ public final class SceneCompositor: Sendable {
                 config: config,
                 pixelSize: targetSize
             )
+
+        case .webWidget(let config):
+            if let captured = input.webWidgetImages[layer.id] {
+                return captured.image
+            }
+            let targetSize = CGSize(
+                width: max(160, layer.frame.width * canvasSize.width),
+                height: max(90, layer.frame.height * canvasSize.height)
+            )
+            return WebWidgetLayerLoader.makePlaceholderImage(config: config, pixelSize: targetSize)
 
         case .shape(let fillColorHex):
             let nsColor = TextLayerRenderer.parseHexColor(fillColorHex) ?? NSColor.systemBlue

@@ -208,6 +208,7 @@ public final class AppState {
     @ObservationIgnored public let imageLoader: ImageLayerLoader
     @ObservationIgnored public let videoLoader: VideoLayerLoader
     @ObservationIgnored public let textRenderer: TextLayerRenderer
+    @ObservationIgnored public let webWidgetLoader: WebWidgetLayerLoader
     @ObservationIgnored public let compositorEngine: CompositorEngine
     @ObservationIgnored public let recordingEngine: RecordingEngine
     @ObservationIgnored public let liveStreamingEngine: LiveStreamingEngine
@@ -275,12 +276,14 @@ public final class AppState {
         self.imageLoader = ImageLayerLoader()
         self.videoLoader = VideoLayerLoader(mixer: audioMixer)
         self.textRenderer = TextLayerRenderer()
+        self.webWidgetLoader = WebWidgetLayerLoader()
         self.compositorEngine = CompositorEngine(
             cameraFrameStore: cameraManager.frameStore,
             screenFrameStore: screenCaptureManager.frameStore,
             imageLoader: imageLoader,
             videoLoader: videoLoader,
-            textRenderer: textRenderer
+            textRenderer: textRenderer,
+            webWidgetLoader: webWidgetLoader
         )
         self.recordingEngine = RecordingEngine(store: store)
         self.liveStreamingEngine = LiveStreamingEngine()
@@ -496,6 +499,7 @@ public final class AppState {
         liveChatPollingTask?.cancel()
         liveChatPollingTask = nil
         liveStreamingEngine.stopStream()
+        webWidgetLoader.stopAll()
         hotkeyMonitor.stop()
         soundEffectsEngine.stopAll()
         compositorEngine.stop()
@@ -1939,6 +1943,64 @@ public final class AppState {
         return layer
     }
 
+    @discardableResult
+    public func addWebWidgetOverlay(
+        scope: OverlayScope = .scene,
+        config: WebWidgetLayerConfig = WebWidgetLayerConfig(),
+        name: String? = nil
+    ) -> VideoLayer {
+        recordUndoSnapshot()
+        let resolvedName: String
+        if let custom = name?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            resolvedName = uniqueLayerName(proposed: custom)
+        } else {
+            resolvedName = nextNumberedLayerName(baseName: "Web Widget")
+        }
+        let layer = VideoLayer(
+            name: resolvedName,
+            sourceType: .webWidget(config),
+            frame: CGRect(x: 0.10, y: 0.10, width: 0.80, height: 0.80),
+            zIndex: nextZIndex(in: scope),
+            opacity: 1.0,
+            cornerRadius: 0,
+            borderWidth: 0,
+            borderColorHex: "#FFFFFFFF"
+        )
+        appendLayer(layer, scope: scope)
+        return layer
+    }
+
+    public func chooseLocalWebWidgetFile(scope: OverlayScope = .scene) {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Local HTML Web Widget"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.html]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let bookmark = try? url.bookmarkData(
+            options: [.withSecurityScope],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) else {
+            statusBannerMessage = "Could not create bookmark for \(url.lastPathComponent)"
+            return
+        }
+        let config = WebWidgetLayerConfig(
+            urlString: "",
+            localFileBookmark: bookmark,
+            pixelWidth: 1280,
+            pixelHeight: 720,
+            targetFPS: 20,
+            transparentBackground: true
+        )
+        _ = addWebWidgetOverlay(
+            scope: scope,
+            config: config,
+            name: url.deletingPathExtension().lastPathComponent
+        )
+    }
+
     public func addDesktopOverlay(source: ShareableDesktopSource, scope: OverlayScope = .scene) {
         recordUndoSnapshot()
         let initialFrame = ScreenCaptureManager.normalizedInitialFrame(for: source.pixelSize)
@@ -2897,7 +2959,7 @@ public final class AppState {
             _ = try? imageLoader.loadImage(for: layer.id, bookmark: bookmark)
         case .video(let bookmark, let options):
             _ = try? videoLoader.loadVideo(for: layer.id, bookmark: bookmark, options: options)
-        case .camera, .screenShare, .text, .shape, .liveChat:
+        case .camera, .screenShare, .text, .shape, .liveChat, .webWidget:
             break
         }
     }
@@ -4391,7 +4453,7 @@ public final class AppState {
                 return true
             }
             return false
-        case .camera, .screenShare, .text, .shape, .liveChat:
+        case .camera, .screenShare, .text, .shape, .liveChat, .webWidget:
             return false
         }
     }
@@ -4750,6 +4812,27 @@ public final class AppState {
         )
         compositorEngine.updateRenderPlan(plan)
         syncPreviewAudioCueRouting()
+        syncWebWidgets()
+    }
+
+    public func syncWebWidgets() {
+        guard startHardwareEnabled else { return }
+        var seen = Set<UUID>()
+        var active: [(id: UUID, config: WebWidgetLayerConfig, isVisible: Bool)] = []
+        let allCandidateLayers =
+            presentation.liveScene.layers +
+            (presentation.stagedScene?.layers ?? []) +
+            activeProfile.globalLayers +
+            (previewLiveGlobalLayers ?? [])
+        let isCompositeActive = presentation.liveScene.sourceMode == .videoFile
+            || presentation.stagedScene?.sourceMode == .videoFile
+
+        for layer in allCandidateLayers where seen.insert(layer.id).inserted {
+            if case .webWidget(let cfg) = layer.sourceType {
+                active.append((id: layer.id, config: cfg, isVisible: isCompositeActive && layer.isVisible))
+            }
+        }
+        webWidgetLoader.syncWidgets(active)
     }
 
     public func setLiveMonitorActive(_ active: Bool) {
@@ -4853,7 +4936,7 @@ public final class AppState {
                 _ = try? imageLoader.loadImage(for: layer.id, bookmark: bookmark)
             case .video(let bookmark, let options):
                 _ = try? videoLoader.loadVideo(for: layer.id, bookmark: bookmark, options: options)
-            case .camera, .screenShare, .text, .shape, .liveChat:
+            case .camera, .screenShare, .text, .shape, .liveChat, .webWidget:
                 break
             }
         }

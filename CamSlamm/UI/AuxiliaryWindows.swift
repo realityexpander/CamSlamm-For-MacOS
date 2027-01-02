@@ -2172,6 +2172,27 @@ public struct OverlaysWindowView: View {
                         .help("Add Scrolling Live Chat Layer or Open Live Comments")
 
                         Menu {
+                            Button("Add Web Widget URL (Current Scene)") {
+                                let layer = appState.addWebWidgetOverlay(scope: .scene)
+                                FloatingPanelManager.shared.openObjectSettings(for: layer, scope: .scene, appState: appState)
+                            }
+                            Button("Add Web Widget URL (All Scenes)") {
+                                let layer = appState.addWebWidgetOverlay(scope: .global)
+                                FloatingPanelManager.shared.openObjectSettings(for: layer, scope: .global, appState: appState)
+                            }
+                            Divider()
+                            Button("Choose Local HTML Widget (Current Scene)…") {
+                                appState.chooseLocalWebWidgetFile(scope: .scene)
+                            }
+                            Button("Choose Local HTML Widget (All Scenes)…") {
+                                appState.chooseLocalWebWidgetFile(scope: .global)
+                            }
+                        } label: {
+                            Image(systemName: "globe")
+                        }
+                        .help("Add Web Widget Layer (Ecamm / OBS HTML-JS Widget)")
+
+                        Menu {
                             if appState.cameraManager.availableCameras.isEmpty {
                                 Text("No Cameras Detected")
                                 Button("Refresh Cameras") {
@@ -2465,6 +2486,10 @@ public struct OverlaysWindowView: View {
         }
         Button("Add Live Chat Layer") {
             appState.addLiveChatOverlay(scope: scope)
+        }
+        Button("Add Web Widget Layer…") {
+            let layer = appState.addWebWidgetOverlay(scope: scope)
+            FloatingPanelManager.shared.openObjectSettings(for: layer, scope: scope, appState: appState)
         }
         Divider()
         if appState.cameraManager.availableCameras.isEmpty {
@@ -3109,12 +3134,13 @@ public struct OverlaysWindowView: View {
         case .text: return "textformat"
         case .shape: return "rectangle"
         case .liveChat: return "bubble.left.and.text.bubble.right"
+        case .webWidget: return "globe"
         }
     }
 
     private func hasObjectSettings(for source: SourceType) -> Bool {
         switch source {
-        case .camera, .video, .screenShare, .text, .liveChat:
+        case .camera, .video, .screenShare, .text, .liveChat, .webWidget:
             return true
         case .image, .shape:
             return false
@@ -3137,6 +3163,11 @@ public struct OverlaysWindowView: View {
             presentTextStyleDialog(for: layer, scope: scope)
         case .liveChat:
             FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.liveComments, appState: appState)
+        case .webWidget:
+            if appState.selectedLayerID != layer.id || appState.selectedLayerScope != scope {
+                appState.setLayerSelection(ids: [layer.id], primaryID: layer.id, anchorID: layer.id, scope: scope)
+            }
+            FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.webWidgetSettings, appState: appState)
         case .image, .shape:
             break
         }
@@ -3417,6 +3448,19 @@ public struct OverlaysWindowView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 3)
                     .strokeBorder(Color.blue.opacity(0.45), lineWidth: 0.5)
+            )
+
+        case .webWidget:
+            ZStack {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color.purple.opacity(0.22))
+                Image(systemName: "globe")
+                    .font(.system(size: 9))
+                    .foregroundStyle(Color.purple)
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 3)
+                    .strokeBorder(Color.purple.opacity(0.45), lineWidth: 0.5)
             )
         }
     }
