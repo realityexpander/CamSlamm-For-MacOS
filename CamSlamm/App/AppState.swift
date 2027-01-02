@@ -1099,6 +1099,7 @@ public final class AppState {
             BuiltInEntry(keyCode: 41, mask: cmd, description: "Show Camera Effects Window"),
             BuiltInEntry(keyCode: 0,  mask: opt | cmd, description: "Select All Cameras (Split Screen)"),
             BuiltInEntry(keyCode: 35, mask: shift | cmd, description: "Add Camera Picture-in-Picture"),
+            BuiltInEntry(keyCode: 46, mask: opt | cmd, description: "Mute / Unmute Master Mix Audio"),
             BuiltInEntry(keyCode: 46, mask: shift | cmd, description: "Mute / Unmute Primary Microphone"),
             BuiltInEntry(keyCode: 47, mask: cmd, description: "Stop Recent Sound Effect"),
             BuiltInEntry(keyCode: 47, mask: opt | cmd, description: "Pause / Continue Recent Sound Effect"),
@@ -2996,6 +2997,31 @@ public final class AppState {
 
     public var isLivePrimaryMicMuted: Bool {
         presentation.liveScene.isPrimaryMicrophoneMuted
+    }
+
+    public static func audioMuteWarningText(isPrimaryMuted: Bool, isMasterMuted: Bool) -> String? {
+        switch (isPrimaryMuted, isMasterMuted) {
+        case (true, true):
+            return "⚠️ Primary & Master Mix Audio is Muted (⌘⌥M / ⌘⇧M)"
+        case (false, true):
+            return "⚠️ Master Mix Audio is Muted (⌘⌥M)"
+        case (true, false):
+            return "⚠️ Primary Mic Muted (⌘⇧M)"
+        case (false, false):
+            return nil
+        }
+    }
+
+    public var audioMuteWarningMessage: String? {
+        Self.audioMuteWarningText(isPrimaryMuted: isPrimaryMicMuted, isMasterMuted: isMasterMixMuted)
+    }
+
+    public var liveAudioMuteWarningMessage: String? {
+        Self.audioMuteWarningText(isPrimaryMuted: isLivePrimaryMicMuted, isMasterMuted: isMasterMixMuted)
+    }
+
+    public func toggleMuteMasterMix() {
+        setMasterMix(gain: masterMixGain, isMuted: !isMasterMixMuted)
     }
 
     public func isPrimaryMicrophone(deviceID: String) -> Bool {

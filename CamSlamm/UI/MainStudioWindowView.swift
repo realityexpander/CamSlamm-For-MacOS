@@ -73,20 +73,7 @@ public struct MainStudioWindowView: View {
             // Top Left: Active Scene Selector dropdown
             Menu {
                 ForEach(appState.activeProfile.scenes) { scene in
-                    Button {
-                        appState.selectScene(scene)
-                    } label: {
-                        HStack {
-                            if let hotkey = scene.hotkey {
-                                Text("\(scene.name)  (\(hotkey.displayString))")
-                            } else {
-                                Text(scene.name)
-                            }
-                            if scene.id == appState.editableScene.id {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
+                    sceneMenuButton(for: scene)
                 }
                 Divider()
                 Button("Previous Scene") {
@@ -105,12 +92,15 @@ public struct MainStudioWindowView: View {
                 .keyboardShortcut(.delete, modifiers: [.command])
 
                 Divider()
-                Button("New Empty Scene (⌘B)") {
+                Button("New Empty Scene") {
                     appState.createEmptyScene()
                 }
+                .keyboardShortcut("b", modifiers: [.command])
+
                 Button("Open Scenes Window") {
                     FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.scenes, appState: appState)
                 }
+                .keyboardShortcut("[", modifiers: [.option, .command])
             } label: {
                 Label(appState.editableScene.name, systemImage: "rectangle.stack")
                     .lineLimit(1)
@@ -126,11 +116,11 @@ public struct MainStudioWindowView: View {
                 sourceModeTabButton(title: "Blank", icon: nil, mode: .blank, help: "Blank Mode (⌘⇧B)")
                 sourceModeTabButton(title: "Camera", icon: "video.fill", mode: .camera, help: "Camera Mode (⌘L)")
                 sourceModeTabButton(title: "Screen", icon: "display", mode: .screenShare, help: "Screen Share Mode (⌘S)")
-                sourceModeTabButton(title: "Composite", icon: nil, mode: .videoFile, help: "Composite Mode (⌘⇧C)")
+                sourceModeTabButton(title: "Composite", icon: "square.3.layers.3d", mode: .videoFile, help: "Composite Mode (⌘⇧C)")
             }
             .padding(2)
             .background(RoundedRectangle(cornerRadius: 7).fill(Color.secondary.opacity(0.16)))
-            .frame(maxWidth: 380)
+            .frame(maxWidth: 410)
 
             Spacer()
 
@@ -149,6 +139,57 @@ public struct MainStudioWindowView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.bar)
+    }
+
+    @ViewBuilder
+    private func sceneMenuButton(for scene: Scene) -> some View {
+        let base = Button {
+            appState.selectScene(scene)
+        } label: {
+            HStack {
+                Text(scene.name)
+                if scene.id == appState.editableScene.id {
+                    Image(systemName: "checkmark")
+                }
+            }
+        }
+        if let hotkey = scene.hotkey,
+           let shortcut = Self.swiftUIKeyboardShortcut(for: hotkey) {
+            base.keyboardShortcut(shortcut)
+        } else {
+            base
+        }
+    }
+
+    internal static func swiftUIKeyboardShortcut(for hotkey: SoundEffectHotkey) -> KeyboardShortcut? {
+        var modifiers: EventModifiers = []
+        if (hotkey.modifierMask & SoundEffectHotkey.commandBit) != 0 { modifiers.insert(.command) }
+        if (hotkey.modifierMask & SoundEffectHotkey.optionBit) != 0 { modifiers.insert(.option) }
+        if (hotkey.modifierMask & SoundEffectHotkey.shiftBit) != 0 { modifiers.insert(.shift) }
+        if (hotkey.modifierMask & SoundEffectHotkey.controlBit) != 0 { modifiers.insert(.control) }
+
+        let keyEquivalent: KeyEquivalent?
+        switch hotkey.keyCode {
+        case 36, 76: keyEquivalent = .return
+        case 48:     keyEquivalent = .tab
+        case 49:     keyEquivalent = .space
+        case 51:     keyEquivalent = .delete
+        case 53:     keyEquivalent = .escape
+        case 117:    keyEquivalent = .deleteForward
+        case 123:    keyEquivalent = .leftArrow
+        case 124:    keyEquivalent = .rightArrow
+        case 125:    keyEquivalent = .downArrow
+        case 126:    keyEquivalent = .upArrow
+        default:
+            let lowered = hotkey.keyLabel.lowercased()
+            if lowered.count == 1, let ch = lowered.first {
+                keyEquivalent = KeyEquivalent(ch)
+            } else {
+                keyEquivalent = nil
+            }
+        }
+        guard let keyEquivalent else { return nil }
+        return KeyboardShortcut(keyEquivalent, modifiers: modifiers)
     }
 
     private func sourceModeTabButton(
@@ -398,11 +439,17 @@ public struct MainStudioWindowView: View {
                 .help("End Live Stream (⌘⌥L)")
             }
 
-            if appState.isPrimaryMicMuted {
-                Text("⚠️ Primary Mic Muted")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.orange)
-                    .lineLimit(1)
+            if let muteWarning = appState.audioMuteWarningMessage {
+                Button {
+                    FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.soundLevels, appState: appState)
+                } label: {
+                    Text(muteWarning)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.orange)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .help("Click to open Sound Levels Window")
             }
 
             if let message = appState.statusBannerMessage {

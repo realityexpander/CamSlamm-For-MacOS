@@ -383,17 +383,33 @@ private struct CamSlammCommands: Commands {
 
         // Source Menu
         CommandMenu("Source") {
-            Button("Blank Mode") { appState.setSourceMode(.blank) }
-                .keyboardShortcut("b", modifiers: [.shift, .command])
+            Button {
+                appState.setSourceMode(.blank)
+            } label: {
+                Label("Blank Mode", systemImage: "rectangle.inset.filled")
+            }
+            .keyboardShortcut("b", modifiers: [.shift, .command])
 
-            Button("Camera Mode") { appState.setSourceMode(.camera) }
-                .keyboardShortcut("l", modifiers: [.command])
+            Button {
+                appState.setSourceMode(.camera)
+            } label: {
+                Label("Camera Mode", systemImage: "video.fill")
+            }
+            .keyboardShortcut("l", modifiers: [.command])
 
-            Button("Screen Share Mode") { appState.setSourceMode(.screenShare) }
-                .keyboardShortcut("s", modifiers: [.command])
+            Button {
+                appState.setSourceMode(.screenShare)
+            } label: {
+                Label("Screen Share Mode", systemImage: "display")
+            }
+            .keyboardShortcut("s", modifiers: [.command])
 
-            Button("Composite Mode") { appState.setSourceMode(.videoFile) }
-                .keyboardShortcut("c", modifiers: [.shift, .command])
+            Button {
+                appState.setSourceMode(.videoFile)
+            } label: {
+                Label("Composite Mode", systemImage: "square.3.layers.3d")
+            }
+            .keyboardShortcut("c", modifiers: [.shift, .command])
 
             Divider()
 
@@ -409,36 +425,55 @@ private struct CamSlammCommands: Commands {
 
         // Camera & Sound Menu
         CommandMenu("Camera & Sound") {
-            Button("Show Camera Switcher Window") {
+            Button {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.cameraSwitcher, appState: appState)
+            } label: {
+                Label("Show Camera Switcher Window", systemImage: "video.fill")
             }
-                .keyboardShortcut(";", modifiers: [.shift, .command])
+            .keyboardShortcut(";", modifiers: [.shift, .command])
 
-            Button("Show Camera Effects Window") {
+            Button {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.cameraEffects, appState: appState)
+            } label: {
+                Label("Show Camera Effects Window", systemImage: "camera.filters")
             }
-                .keyboardShortcut(";", modifiers: [.command])
+            .keyboardShortcut(";", modifiers: [.command])
 
             Button("Select All Cameras (Split Screen)") { appState.selectAllCamerasSplitScreen() }
                 .keyboardShortcut("a", modifiers: [.option, .command])
 
-            Button("Add Camera Picture-in-Picture") { appState.addCameraPiPOverlay(scope: .scene) }
-                .keyboardShortcut("p", modifiers: [.shift, .command])
+            Button {
+                appState.addCameraPiPOverlay(scope: .scene)
+            } label: {
+                Label("Add Camera Picture-in-Picture", systemImage: "pip")
+            }
+            .keyboardShortcut("p", modifiers: [.shift, .command])
 
             Divider()
 
-            Button("Show Sound Effects") {
+            Button {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.soundEffects, appState: appState)
+            } label: {
+                Label("Show Sound Effects Window", systemImage: "music.note.list")
             }
 
-            Button("Show Sound Levels") {
+            Button {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.soundLevels, appState: appState)
+            } label: {
+                Label("Show Sound Levels Window", systemImage: "waveform")
             }
 
             Divider()
 
-            Button("Mute / Unmute Primary Microphone") { appState.toggleMutePrimaryMic() }
-                .keyboardShortcut("m", modifiers: [.shift, .command])
+            Button(appState.isMasterMixMuted ? "Unmute Master Mix Audio" : "Mute Master Mix Audio") {
+                appState.toggleMuteMasterMix()
+            }
+            .keyboardShortcut("m", modifiers: [.option, .command])
+
+            Button(appState.isPrimaryMicMuted ? "Unmute Primary Mic Audio" : "Mute Primary Mic Audio") {
+                appState.toggleMutePrimaryMic()
+            }
+            .keyboardShortcut("m", modifiers: [.shift, .command])
 
             Button("Stop Sound Effect, Actions & Transitions") { appState.stopAllActionsAndTransitions() }
                 .keyboardShortcut(".", modifiers: [.command])
@@ -451,35 +486,47 @@ private struct CamSlammCommands: Commands {
         CommandGroup(after: .windowList) {
             Divider()
 
-            Button("Scenes Window") {
+            Button {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.scenes, appState: appState)
+            } label: {
+                Label("Scenes Window", systemImage: "rectangle.stack")
             }
-                .keyboardShortcut("[", modifiers: [.option, .command])
+            .keyboardShortcut("[", modifiers: [.option, .command])
 
-            Button("Compositing Window") {
+            Button {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.overlays, appState: appState)
+            } label: {
+                Label("Compositing Window", systemImage: "square.3.layers.3d")
             }
-                .keyboardShortcut("]", modifiers: [.option, .command])
+            .keyboardShortcut("]", modifiers: [.option, .command])
 
-            Button("Sound Levels Window") {
+            Button {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.soundLevels, appState: appState)
+            } label: {
+                Label("Sound Levels Window", systemImage: "waveform")
             }
-                .keyboardShortcut("'", modifiers: [.command])
+            .keyboardShortcut("'", modifiers: [.command])
 
-            Button("Sound Effects Window") {
+            Button {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.soundEffects, appState: appState)
+            } label: {
+                Label("Sound Effects Window", systemImage: "music.note.list")
             }
-                .keyboardShortcut("=", modifiers: [.command])
+            .keyboardShortcut("=", modifiers: [.command])
 
-            Button("Text Settings Window") {
+            Button {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.textSettings, appState: appState)
+            } label: {
+                Label("Text Settings Window", systemImage: "character.textbox")
             }
-                .keyboardShortcut("t", modifiers: [.command])
+            .keyboardShortcut("t", modifiers: [.command])
 
-            Button("Live Monitor Window") {
+            Button {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.liveMonitor, appState: appState)
+            } label: {
+                Label("Live Monitor Window", systemImage: "tv")
             }
-                .keyboardShortcut("e", modifiers: [.command])
+            .keyboardShortcut("e", modifiers: [.command])
 
             Button("Live Comments Window") {
                 FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.liveComments, appState: appState)

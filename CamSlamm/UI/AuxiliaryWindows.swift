@@ -11806,27 +11806,32 @@ public struct LiveMonitorWindowView: View {
                     .opacity(appState.hasLiveMonitorFrame ? 1 : 0)
                     .allowsHitTesting(false)
 
-                if appState.isLivePrimaryMicMuted {
+                if let warningText = appState.liveAudioMuteWarningMessage {
                     VStack {
                         Spacer()
-                        HStack(spacing: 6) {
-                            Text("⚠️ Primary Mic Muted")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.yellow)
+                        Button {
+                            FloatingPanelManager.shared.showPanel(id: CamSlammWindowID.soundLevels, appState: appState)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(warningText)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.yellow)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(
+                                Capsule()
+                                    .fill(Color.black.opacity(0.84))
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(Color.yellow.opacity(0.45), lineWidth: 1)
+                                    )
+                            )
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(
-                            Capsule()
-                                .fill(Color.black.opacity(0.84))
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(Color.yellow.opacity(0.45), lineWidth: 1)
-                                )
-                        )
+                        .buttonStyle(.plain)
+                        .help("Click to open Sound Levels Window")
                         .padding(.bottom, 10)
                     }
-                    .allowsHitTesting(false)
                 }
             }
             .aspectRatio(aspect, contentMode: .fit)

@@ -4484,7 +4484,57 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertEqual(CVPixelBufferGetWidth(widgetBuffer.pixelBuffer), 1920)
         XCTAssertEqual(CVPixelBufferGetHeight(widgetBuffer.pixelBuffer), 1080)
     }
+
+    // MARK: - Build 76 (v0.3): Menu Icons, Master Mix Mute Warning & Right-Aligned Scene Pop-Up Shortcuts
+
+    @MainActor
+    func testBuild76AudioMuteWarningsMasterToggleAndSceneShortcuts() {
+        // Warning text permutations & shortcut ordering (Master Mix first when both muted)
+        XCTAssertNil(AppState.audioMuteWarningText(isPrimaryMuted: false, isMasterMuted: false))
+        XCTAssertEqual(
+            AppState.audioMuteWarningText(isPrimaryMuted: true, isMasterMuted: false),
+            "⚠️ Primary Mic Muted (⌘⇧M)"
+        )
+        XCTAssertEqual(
+            AppState.audioMuteWarningText(isPrimaryMuted: false, isMasterMuted: true),
+            "⚠️ Master Mix Audio is Muted (⌘⌥M)"
+        )
+        XCTAssertEqual(
+            AppState.audioMuteWarningText(isPrimaryMuted: true, isMasterMuted: true),
+            "⚠️ Primary & Master Mix Audio is Muted (⌘⌥M / ⌘⇧M)"
+        )
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("CamSlamm_Build76_\(UUID().uuidString)")
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+        XCTAssertFalse(state.isMasterMixMuted)
+        XCTAssertNil(state.audioMuteWarningMessage)
+
+        state.toggleMuteMasterMix()
+        XCTAssertTrue(state.isMasterMixMuted)
+        XCTAssertEqual(state.audioMuteWarningMessage, "⚠️ Master Mix Audio is Muted (⌘⌥M)")
+        XCTAssertEqual(state.liveAudioMuteWarningMessage, "⚠️ Master Mix Audio is Muted (⌘⌥M)")
+
+        state.toggleMuteMasterMix()
+        XCTAssertFalse(state.isMasterMixMuted)
+        XCTAssertNil(state.audioMuteWarningMessage)
+
+        // Built-in ⌘⌥M shortcut registered for Mute / Unmute Master Mix Audio
+        let cmd = SoundEffectHotkey.commandBit
+        let opt = SoundEffectHotkey.optionBit
+        XCTAssertEqual(
+            AppState.builtInHotkeyConflictDescription(keyCode: 46, modifierMask: opt | cmd),
+            "Mute / Unmute Master Mix Audio"
+        )
+
+        // Scene hotkey -> SwiftUI KeyboardShortcut conversion for native right-aligned menu column
+        let sceneHotkey0 = SoundEffectHotkey(keyCode: 29, modifierMask: cmd | opt, keyLabel: "0")
+        let swiftUIShortcut = MainStudioWindowView.swiftUIKeyboardShortcut(for: sceneHotkey0)
+        XCTAssertNotNil(swiftUIShortcut)
+        XCTAssertEqual(swiftUIShortcut?.key, "0")
+        XCTAssertEqual(swiftUIShortcut?.modifiers, [.command, .option])
+    }
 }
+
 
 
 
