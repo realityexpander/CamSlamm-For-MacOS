@@ -88,7 +88,8 @@ public struct GoogleOAuthConfig: Sendable, Equatable {
 
     public static let defaultScopes: [String] = [
         "https://www.googleapis.com/auth/youtube.upload",
-        "https://www.googleapis.com/auth/youtube.readonly"
+        "https://www.googleapis.com/auth/youtube.readonly",
+        "https://www.googleapis.com/auth/youtube"
     ]
 
     public init(

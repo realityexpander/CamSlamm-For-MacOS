@@ -132,6 +132,13 @@ public final class AppState {
     public private(set) var streamSnapshot: StreamStatusSnapshot = .idle
     public var showStreamSetupSheet: Bool = false
     public var showEndStreamConfirmation: Bool = false
+    public var autoStartSpeedTestInSetupSheet: Bool = false
+    public var streamSpeedTestResult: StreamSpeedTestResult?
+    public var streamSpeedTestProgress: StreamSpeedTestProgress?
+    public var isTestingStreamConnection: Bool = false
+    public var streamSpeedTestError: String?
+    public private(set) var activeYouTubeLiveSession: YouTubeLiveBroadcastSession?
+    public private(set) var liveConcurrentViewers: Int?
     public var isChromeHiddenByToggle: Bool = false
     public var isFnHeld: Bool = false
     public var showPaywallSheet: Bool = false
@@ -199,6 +206,8 @@ public final class AppState {
     @ObservationIgnored public let compositorEngine: CompositorEngine
     @ObservationIgnored public let recordingEngine: RecordingEngine
     @ObservationIgnored public let liveStreamingEngine: LiveStreamingEngine
+    @ObservationIgnored public let youtubeLiveService: YouTubeLiveService
+    @ObservationIgnored public let streamConnectionTester: StreamConnectionTester
     @ObservationIgnored public let oauthManager: GoogleOAuthManager
     @ObservationIgnored public let uploadQueueManager: UploadQueueManager
     @ObservationIgnored public let subscriptionManager: SubscriptionManager
@@ -222,6 +231,8 @@ public final class AppState {
     @ObservationIgnored private var pendingActionTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var didStartCoRecordingForStream: Bool = false
     @ObservationIgnored private var inMemoryStreamKeys: [UUID: String] = [:]
+    @ObservationIgnored private var streamSpeedTestTask: Task<Void, Never>?
+    @ObservationIgnored private var liveViewerPollingTask: Task<Void, Never>?
     @ObservationIgnored private nonisolated let previewBusy = OSAllocatedUnfairLock<Bool>(initialState: false)
     @ObservationIgnored private nonisolated let liveMonitorBusy = OSAllocatedUnfairLock<Bool>(initialState: false)
     @ObservationIgnored private nonisolated let isLiveMonitorActive = OSAllocatedUnfairLock<Bool>(initialState: false)
@@ -264,6 +275,8 @@ public final class AppState {
         )
         self.recordingEngine = RecordingEngine(store: store)
         self.liveStreamingEngine = LiveStreamingEngine()
+        self.youtubeLiveService = YouTubeLiveService()
+        self.streamConnectionTester = StreamConnectionTester()
 
         let oauthConfig = GoogleOAuthConfig.fromMainBundle()
             ?? GoogleOAuthConfig(clientID: "CONFIGURE_CLIENT_ID.apps.googleusercontent.com")
@@ -467,6 +480,10 @@ public final class AppState {
     }
 
     public func stopEngines() {
+        streamSpeedTestTask?.cancel()
+        streamSpeedTestTask = nil
+        liveViewerPollingTask?.cancel()
+        liveViewerPollingTask = nil
         liveStreamingEngine.stopStream()
         hotkeyMonitor.stop()
         soundEffectsEngine.stopAll()
@@ -1024,6 +1041,7 @@ public final class AppState {
             BuiltInEntry(keyCode: 35, mask: cmd, description: "Pause / Resume Recording"),
             BuiltInEntry(keyCode: 37, mask: opt | shift | cmd, description: "Go Live"),
             BuiltInEntry(keyCode: 37, mask: opt | cmd, description: "End Stream"),
+            BuiltInEntry(keyCode: 17, mask: opt | cmd, description: "Test Stream Connection"),
             BuiltInEntry(keyCode: 36, mask: cmd, description: "Enter / Publish Preview Mode"),
             BuiltInEntry(keyCode: 53, mask: cmd, description: "Cancel Preview Edits"),
             BuiltInEntry(keyCode: 5,  mask: shift | cmd, description: "Save Still Photo Frame"),
@@ -3207,6 +3225,14 @@ public final class AppState {
 
     public func confirmEndLiveStream() {
         showEndStreamConfirmation = false
+        liveViewerPollingTask?.cancel()
+        liveViewerPollingTask = nil
+        liveConcurrentViewers = nil
+
+        let sessionToComplete = activeYouTubeLiveSession
+        let profileIDForComplete = activeProfileID
+        activeYouTubeLiveSession = nil
+
         liveStreamingEngine.stopStream()
         let isStillRecording = recordingEngine.status.state == .recording
         compositorEngine.setRecordingActive(isStillRecording)
@@ -3217,6 +3243,163 @@ public final class AppState {
             }
         }
         statusBannerMessage = "Live stream ended"
+
+        if let sessionToComplete {
+            let oauth = oauthManager
+            let ytLive = youtubeLiveService
+            Task {
+                if let token = try? await oauth.validAccessToken(forProfileID: profileIDForComplete) {
+                    try? await ytLive.transitionBroadcast(
+                        accessToken: token,
+                        broadcastID: sessionToComplete.broadcastID,
+                        status: "complete"
+                    )
+                }
+            }
+        }
+    }
+
+    /// One-Click YouTube Live: creates & binds a YouTube Live broadcast/stream using the active Profile's OAuth token,
+    /// starts the RTMPS encoder + optional local co-recording, and begins polling live concurrent viewers.
+    @discardableResult
+    public func startYouTubeOneClickLiveStream(config: StreamConfig) async throws -> Bool {
+        guard requireProAccess() else {
+            return false
+        }
+        guard activeProfile.youtubeChannel != nil else {
+            throw YouTubeLiveError.notConnectedToYouTube
+        }
+        let trimmedTitle = config.youtubeLiveTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty else {
+            throw YouTubeLiveError.emptyBroadcastTitle
+        }
+
+        let profileID = activeProfileID
+        let encodingProfile = config.qualityPreset.resolvedProfile(
+            for: effectiveOutputResolution,
+            customVideoBitrateKbps: config.customVideoBitrateKbps,
+            audioBitrateKbps: config.audioBitrateKbps
+        )
+
+        let session: YouTubeLiveBroadcastSession
+        do {
+            let token = try await oauthManager.validAccessToken(forProfileID: profileID)
+            session = try await youtubeLiveService.createAndBindBroadcast(
+                accessToken: token,
+                title: trimmedTitle,
+                description: config.youtubeLiveDescription,
+                privacy: config.youtubeLivePrivacy,
+                encodingProfile: encodingProfile
+            )
+        } catch YouTubeLiveError.unauthorized {
+            let refreshedToken = try await oauthManager.validAccessToken(forProfileID: profileID, forceRefresh: true)
+            session = try await youtubeLiveService.createAndBindBroadcast(
+                accessToken: refreshedToken,
+                title: trimmedTitle,
+                description: config.youtubeLiveDescription,
+                privacy: config.youtubeLivePrivacy,
+                encodingProfile: encodingProfile
+            )
+        }
+
+        var updatedConfig = config
+        updatedConfig.destinationMode = .youtubeOneClick
+        updateStreamConfig(updatedConfig)
+
+        let shouldCoRecord = updatedConfig.recordLocalCopy && recordingSnapshot.state == .idle
+        try liveStreamingEngine.startStream(
+            serverURL: session.rtmpsURL,
+            streamKey: session.streamKey,
+            outputResolution: effectiveOutputResolution,
+            config: updatedConfig,
+            isCoRecordingLocal: updatedConfig.recordLocalCopy
+        )
+        compositorEngine.setRecordingActive(true)
+        activeYouTubeLiveSession = session
+        liveConcurrentViewers = 0
+
+        if shouldCoRecord {
+            startRecording()
+            didStartCoRecordingForStream = (recordingEngine.status.state != .idle)
+        } else {
+            didStartCoRecordingForStream = false
+        }
+
+        startLiveViewerPolling(broadcastID: session.broadcastID, profileID: profileID)
+        statusBannerMessage = "Going live on YouTube: \(session.title)"
+        return true
+    }
+
+    private func startLiveViewerPolling(broadcastID: String, profileID: UUID) {
+        liveViewerPollingTask?.cancel()
+        let oauth = oauthManager
+        let ytLive = youtubeLiveService
+        liveViewerPollingTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled, let self, self.streamSnapshot.state.isActive else { break }
+                if let token = try? await oauth.validAccessToken(forProfileID: profileID),
+                   let stats = try? await ytLive.fetchLiveBroadcastStats(accessToken: token, broadcastID: broadcastID) {
+                    if let viewers = stats.concurrentViewers {
+                        self.liveConcurrentViewers = viewers
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Pre-Stream Connection Speed Test
+
+    public func openStreamConnectionTest() {
+        autoStartSpeedTestInSetupSheet = true
+        showStreamSetupSheet = true
+    }
+
+    public func startStreamConnectionTest() {
+        streamSpeedTestTask?.cancel()
+        isTestingStreamConnection = true
+        streamSpeedTestError = nil
+        streamSpeedTestProgress = StreamSpeedTestProgress(fractionCompleted: 0.02, statusText: "Starting connection test…")
+        let tester = streamConnectionTester
+
+        streamSpeedTestTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await tester.runSpeedTest { [weak self] progress in
+                    Task { @MainActor [weak self] in
+                        self?.streamSpeedTestProgress = progress
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                self.streamSpeedTestResult = result
+                self.isTestingStreamConnection = false
+                self.streamSpeedTestProgress = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.isTestingStreamConnection = false
+                self.streamSpeedTestProgress = nil
+                if case StreamConnectionTester.SpeedTestError.cancelled = error {
+                    return
+                }
+                self.streamSpeedTestError = error.localizedDescription
+            }
+        }
+    }
+
+    public func cancelStreamConnectionTest() {
+        streamSpeedTestTask?.cancel()
+        streamSpeedTestTask = nil
+        isTestingStreamConnection = false
+        streamSpeedTestProgress = nil
+    }
+
+    public func applyRecommendedSpeedTestSettings() {
+        guard let result = streamSpeedTestResult else { return }
+        var cfg = activeProfile.streamConfig
+        cfg.qualityPreset = result.recommendedQualityPreset
+        cfg.customVideoBitrateKbps = result.recommendedVideoBitrateKbps
+        updateStreamConfig(cfg)
+        statusBannerMessage = "Applied recommended stream preset: \(result.recommendedResolutionLabel) (\(result.recommendedVideoBitrateKbps) kbps)"
     }
 
     // MARK: - AI Key Detection, Default Category & Queue Automation

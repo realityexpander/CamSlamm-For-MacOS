@@ -4051,7 +4051,180 @@ final class Module5WorkspaceTests: XCTestCase {
         XCTAssertGreaterThan(packets[0].rawAACData.count, 0)
         XCTAssertEqual(packets[0].timestampMs, 0)
     }
+
+    // MARK: - Build 73: One-Click YouTube Live & Pre-Stream Connection Speed Test
+
+    func testBuild73StreamConnectionTesterBandwidthAndJitterRecommendations() {
+        let fiber = StreamConnectionTester.evaluate(uploadMbps: 22.0, rttMs: 18, jitterMs: 4)
+        XCTAssertEqual(fiber.grade, .good)
+        XCTAssertEqual(fiber.recommendedQualityPreset, .auto)
+        XCTAssertTrue(fiber.recommendedResolutionLabel.contains("4K 30fps"))
+        XCTAssertGreaterThanOrEqual(fiber.recommendedVideoBitrateKbps, 13_000)
+        XCTAssertLessThanOrEqual(fiber.recommendedVideoBitrateKbps, 15_000)
+
+        let fastHD = StreamConnectionTester.evaluate(uploadMbps: 11.0, rttMs: 24, jitterMs: 6)
+        XCTAssertEqual(fastHD.grade, .good)
+        XCTAssertEqual(fastHD.recommendedQualityPreset, .hd1080p)
+        XCTAssertEqual(fastHD.recommendedResolutionLabel, "1080p 60fps")
+        XCTAssertGreaterThanOrEqual(fastHD.recommendedVideoBitrateKbps, 6_000)
+        XCTAssertLessThanOrEqual(fastHD.recommendedVideoBitrateKbps, 8_000)
+
+        let standardHD = StreamConnectionTester.evaluate(uploadMbps: 6.5, rttMs: 32, jitterMs: 9)
+        XCTAssertEqual(standardHD.grade, .good)
+        XCTAssertEqual(standardHD.recommendedQualityPreset, .hd1080p)
+        XCTAssertEqual(standardHD.recommendedResolutionLabel, "1080p 30fps")
+
+        let dataSaver = StreamConnectionTester.evaluate(uploadMbps: 3.6, rttMs: 45, jitterMs: 12)
+        XCTAssertEqual(dataSaver.grade, .fair)
+        XCTAssertEqual(dataSaver.recommendedQualityPreset, .dataSaver720p)
+        XCTAssertEqual(dataSaver.recommendedResolutionLabel, "720p 30fps")
+
+        let tooSlow = StreamConnectionTester.evaluate(uploadMbps: 1.8, rttMs: 65, jitterMs: 15)
+        XCTAssertEqual(tooSlow.grade, .poor)
+        XCTAssertEqual(tooSlow.recommendedQualityPreset, .dataSaver720p)
+        XCTAssertTrue(tooSlow.summaryMessage.lowercased().contains("too low"))
+
+        // High jitter downgrades an otherwise fast link from .good -> .fair
+        let jittery = StreamConnectionTester.evaluate(uploadMbps: 20.0, rttMs: 55, jitterMs: 95)
+        XCTAssertEqual(jittery.grade, .fair)
+        XCTAssertTrue(jittery.summaryMessage.lowercased().contains("jitter"))
+
+        XCTAssertEqual(StreamConnectionTester.median([30, 10, 20]), 20)
+        XCTAssertEqual(StreamConnectionTester.median([10, 20, 30, 40]), 25)
+        XCTAssertEqual(StreamConnectionTester.computeJitterMs([20, 30, 25]), 7.5)
+    }
+
+    func testBuild73YouTubeLiveServiceCreateBindStatsAndTransition() async throws {
+        final class MockTransport: YouTubeLiveHTTPTransport, @unchecked Sendable {
+            let requestedPaths = OSAllocatedUnfairLock<[String]>(initialState: [])
+
+            func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                let url = request.url!
+                let pathAndQuery = url.path + (url.query.map { "?\($0)" } ?? "")
+                requestedPaths.withLock { $0.append("\(request.httpMethod ?? "GET") \(pathAndQuery)") }
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
+
+                let json: [String: Any]
+                if pathAndQuery.contains("/liveBroadcasts/bind") {
+                    json = ["id": "bc_123"]
+                } else if pathAndQuery.contains("/liveBroadcasts/transition") {
+                    json = ["id": "bc_123", "status": ["lifeCycleStatus": "complete"]]
+                } else if pathAndQuery.contains("/liveBroadcasts") {
+                    json = [
+                        "id": "bc_123",
+                        "snippet": ["liveChatId": "chat_789"]
+                    ]
+                } else if pathAndQuery.contains("/liveStreams") {
+                    json = [
+                        "id": "st_456",
+                        "cdn": [
+                            "ingestionInfo": [
+                                "rtmpsIngestionAddress": "rtmps://a.rtmps.youtube.com/live2",
+                                "streamName": "yt-secret-key-999"
+                            ]
+                        ]
+                    ]
+                } else if pathAndQuery.contains("/videos") {
+                    json = [
+                        "items": [
+                            [
+                                "id": "bc_123",
+                                "liveStreamingDetails": [
+                                    "concurrentViewers": "42",
+                                    "activeLiveChatId": "chat_789"
+                                ]
+                            ]
+                        ]
+                    ]
+                } else {
+                    json = [:]
+                }
+
+                let data = try JSONSerialization.data(withJSONObject: json)
+                let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (data, response)
+            }
+        }
+
+        let transport = MockTransport()
+        let service = YouTubeLiveService(transport: transport)
+        let encProfile = StreamQualityPreset.hd1080p.resolvedProfile(for: .fhd1080p60)
+        let cdnFmt = YouTubeLiveService.cdnFormat(for: encProfile)
+        XCTAssertEqual(cdnFmt.resolution, "1080p")
+        XCTAssertEqual(cdnFmt.frameRate, "60fps")
+
+        let session = try await service.createAndBindBroadcast(
+            accessToken: "test-token",
+            title: "CamSlamm Live Q&A",
+            description: "Testing One-Click Live",
+            privacy: .unlisted,
+            encodingProfile: encProfile
+        )
+        XCTAssertEqual(session.broadcastID, "bc_123")
+        XCTAssertEqual(session.streamID, "st_456")
+        XCTAssertEqual(session.liveChatID, "chat_789")
+        XCTAssertEqual(session.rtmpsURL, "rtmps://a.rtmps.youtube.com/live2")
+        XCTAssertEqual(session.streamKey, "yt-secret-key-999")
+        XCTAssertEqual(session.watchURL?.absoluteString, "https://youtube.com/watch?v=bc_123")
+
+        let stats = try await service.fetchLiveBroadcastStats(accessToken: "test-token", broadcastID: "bc_123")
+        XCTAssertEqual(stats.concurrentViewers, 42)
+        XCTAssertEqual(stats.activeLiveChatID, "chat_789")
+
+        try await service.transitionBroadcast(accessToken: "test-token", broadcastID: "bc_123", status: "complete")
+
+        let calls = transport.requestedPaths.withLock { $0 }
+        XCTAssertEqual(calls.count, 5)
+        XCTAssertTrue(calls[0].hasPrefix("POST /youtube/v3/liveBroadcasts?"))
+        XCTAssertTrue(calls[1].hasPrefix("POST /youtube/v3/liveStreams?"))
+        XCTAssertTrue(calls[2].hasPrefix("POST /youtube/v3/liveBroadcasts/bind?"))
+        XCTAssertTrue(calls[3].hasPrefix("GET /youtube/v3/videos?"))
+        XCTAssertTrue(calls[4].hasPrefix("POST /youtube/v3/liveBroadcasts/transition?"))
+
+        // Error classification for YouTube 403 Live errors
+        let notEnabledBody = #"{"error":{"errors":[{"reason":"liveStreamingNotEnabled"}],"message":"The user is not enabled for live streaming."}}"#.data(using: .utf8)!
+        XCTAssertEqual(YouTubeLiveService.classifyAPIError(statusCode: 403, data: notEnabledBody), .liveStreamingNotEnabled)
+
+        let scopeBody = #"{"error":{"details":[{"reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}],"message":"Request had insufficient authentication scopes."}}"#.data(using: .utf8)!
+        XCTAssertEqual(YouTubeLiveService.classifyAPIError(statusCode: 403, data: scopeBody), .insufficientPermissions)
+    }
+
+    @MainActor
+    func testBuild73OAuthScopeSpeedTestApplyAndTestConnectionShortcut() throws {
+        // OAuth default scopes include full YouTube Live Streaming access
+        XCTAssertTrue(GoogleOAuthConfig.defaultScopes.contains("https://www.googleapis.com/auth/youtube"))
+
+        // Legacy Build 72 StreamConfig JSON without One-Click YouTube fields decodes safely
+        let legacyJSON = #"{"platformPreset":"Twitch","serverURL":"rtmp://live.twitch.tv/app","qualityPreset":"HD (1080p)","recordLocalCopy":true,"audioBitrateKbps":160}"#
+        let decoded = try JSONDecoder().decode(StreamConfig.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.destinationMode, .youtubeOneClick)
+        XCTAssertEqual(decoded.youtubeLivePrivacy, .unlisted)
+        XCTAssertEqual(decoded.platformPreset, .twitchRTMP)
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("CamSlamm_Build73_\(UUID().uuidString)")
+        let state = AppState(store: JSONStore(baseDirectory: tempDir), startHardware: false)
+
+        // openStreamConnectionTest flags setup sheet to auto-run test
+        state.openStreamConnectionTest()
+        XCTAssertTrue(state.showStreamSetupSheet)
+        XCTAssertTrue(state.autoStartSpeedTestInSetupSheet)
+
+        // Applying recommended speed test settings persists qualityPreset & ceiling bitrate
+        state.streamSpeedTestResult = StreamConnectionTester.evaluate(uploadMbps: 3.4, rttMs: 38, jitterMs: 9)
+        state.applyRecommendedSpeedTestSettings()
+        XCTAssertEqual(state.activeProfile.streamConfig.qualityPreset, .dataSaver720p)
+        XCTAssertEqual(state.activeProfile.streamConfig.customVideoBitrateKbps, state.streamSpeedTestResult?.recommendedVideoBitrateKbps)
+
+        // Built-in Stream -> Test Connection... shortcut (⌘⌥T)
+        let cmd = SoundEffectHotkey.commandBit
+        let opt = SoundEffectHotkey.optionBit
+        XCTAssertEqual(
+            AppState.builtInHotkeyConflictDescription(keyCode: 17, modifierMask: opt | cmd),
+            "Test Stream Connection"
+        )
+    }
 }
+
 
 
 

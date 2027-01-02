@@ -531,6 +531,14 @@ private struct CamSlammStreamCommands: Commands {
             }
             .keyboardShortcut("l", modifiers: [.option, .command])
             .disabled(!appState.streamSnapshot.state.isActive)
+
+            Divider()
+
+            Button("Test Connection...") {
+                appState.openStreamConnectionTest()
+            }
+            .keyboardShortcut("t", modifiers: [.option, .command])
+            .disabled(appState.streamSnapshot.state.isActive)
         }
     }
 }

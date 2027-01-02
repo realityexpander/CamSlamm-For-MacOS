@@ -1,6 +1,6 @@
 # CamSlamm — Live Streaming & Web Widgets Specification (v1)
 
-> **Status:** In Progress — **Build 72 Implemented** (Builds 73–75 planned)
+> **Status:** In Progress — **Builds 72–73 Implemented** (Builds 74–75 planned)
 > **Related Spec:** [`docs/SPEC_v4.md`](SPEC_v4.md)
 > **Updated:** January 1, 2027
 
@@ -99,6 +99,6 @@ Bring **easy-to-use, broadcast-reliable live streaming** to CamSlamm with a mini
 | Build | Scope | Recommended AI Effort |
 | :--- | :--- | :--- |
 | **Build 72** ✅ | **Core RTMP/RTMPS Live Streaming Engine + ABR + Local Co-Recording** (`VTCompressionSession` H.264 + AAC + RTMP/RTMPS publisher, adaptive bitrate degradation/recovery, auto-reconnect, Stream Setup UI & Custom RTMP) | **High** |
-| **Build 73** | **One-Click YouTube Live + Pre-Stream Connection Speed Test** (YouTube Live Broadcast/Stream API integration, live viewer count, 5–8s upload/jitter probe with quality recommendation) | **High** |
+| **Build 73** ✅ | **One-Click YouTube Live + Pre-Stream Connection Speed Test** (YouTube Live Broadcast/Stream API integration, live viewer count, 5–8s upload/jitter probe with quality recommendation) | **High** |
 | **Build 74** | **Live Comments Panel & YouTube Chat Overlay Layer** (Live chat polling, scrolling chat layer object, click-to-overlay comment card) | **Medium** |
 | **Build 75** | **Web Widget Layer (Ecamm / OBS HTML/JS Widget Support)** (Transparent offscreen `WKWebView` layer source for remote URLs & local HTML widgets) | **Medium** |

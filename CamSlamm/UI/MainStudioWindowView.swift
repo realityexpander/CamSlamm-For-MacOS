@@ -241,6 +241,16 @@ public struct MainStudioWindowView: View {
                 Text(Self.formatDuration(snap.elapsedSeconds))
                     .font(.system(.caption, design: .monospaced).weight(.semibold))
 
+                if let viewers = appState.liveConcurrentViewers {
+                    HStack(spacing: 3) {
+                        Image(systemName: "eye.fill")
+                            .font(.caption2)
+                        Text("\(viewers)")
+                            .font(.system(.caption, design: .monospaced).weight(.semibold))
+                    }
+                    .foregroundStyle(.secondary)
+                }
+
                 Circle()
                     .fill(healthColor)
                     .frame(width: 8, height: 8)
@@ -248,6 +258,17 @@ public struct MainStudioWindowView: View {
                 Text(snap.health.rawValue)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(healthColor)
+
+                if let watchURL = appState.activeYouTubeLiveSession?.watchURL {
+                    Button {
+                        NSWorkspace.shared.open(watchURL)
+                    } label: {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open Live Broadcast on YouTube")
+                }
 
             case .stopping:
                 Circle()
